@@ -1,4 +1,5 @@
 import type { RasterElement } from "../types";
+import { apply, labelToBox } from "./transform";
 
 /** Pixel layers are created at print resolution. */
 export const RASTER_DPI = 300;
@@ -77,6 +78,9 @@ export const decodeRaster = (src: string): Promise<Decoded | null> => {
 
 export const decodedRaster = (src: string): Decoded | null => decoded.get(src) ?? null;
 
+/** Whether a pixel layer's alpha is known, so `rasterHit` can answer for real. */
+export const isRasterDecoded = (el: RasterElement): boolean => !!el.src && !!decoded.get(el.src)?.alpha;
+
 /**
  * Whether a label point (mm) lands on painted pixels of the layer. Unknown
  * (not decoded yet) counts as a miss, so empty-looking layers never steal
@@ -86,8 +90,11 @@ export const rasterHit = (el: RasterElement, xMm: number, yMm: number, threshold
   if (!el.src) return false;
   const d = decoded.get(el.src);
   if (!d?.alpha) return false;
-  const u = (xMm - el.x) / el.width;
-  const v = (yMm - el.y) / el.height;
+  // Undo the layer's rotation, flips and distortion: the bitmap is stretched over its box.
+  const inv = labelToBox(el);
+  const p = inv ? apply(inv, { x: xMm, y: yMm }) : { x: xMm, y: yMm };
+  const u = (p.x - el.x) / el.width;
+  const v = (p.y - el.y) / el.height;
   if (u < 0 || v < 0 || u >= 1 || v >= 1) return false;
   const px = Math.floor(u * d.width);
   const py = Math.floor(v * d.height);

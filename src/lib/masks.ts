@@ -17,6 +17,7 @@ import { fullFrame } from "./imageEdit";
 import type { Selection, SelectionSize } from "./selection/mask";
 import { emptySelection, sampleGray } from "./selection/mask";
 import { encodeGrayPng } from "./selection/pixels";
+import { apply, boxToLabel, labelToBox } from "./transform";
 
 /** Masks are stored at print resolution, capped like pixel layers but smaller. */
 export const MASK_DPI = 300;
@@ -36,27 +37,20 @@ export const maskPixelSize = (frame: Rect) => {
   };
 };
 
+/** Images mirror the picture (and its mask) inside the frame; other layers mirror the whole frame. */
 const flipsOf = (el: LabelElement) =>
   el.type === "image" ? { fx: !!el.flipX, fy: !!el.flipY } : { fx: false, fy: false };
 
 /**
- * A label point (mm) as mask UV (0–1 over the mask frame). Rotation is about
- * the element box's centre, as it is rendered.
+ * A label point (mm) as mask UV (0–1 over the mask frame), undoing the
+ * layer's rotation, frame flips and distortion exactly as it is rendered.
+ * (Warp is not undone: a warped layer's mask is addressed in its flat box.)
  */
 export const labelToMaskUv = (el: LabelElement, frame: Rect, x: number, y: number) => {
-  const cx = el.x + el.width / 2;
-  const cy = el.y + el.height / 2;
-  let px = x;
-  let py = y;
-  if (el.rotation) {
-    const a = (-el.rotation * Math.PI) / 180;
-    const dx = x - cx;
-    const dy = y - cy;
-    px = cx + dx * Math.cos(a) - dy * Math.sin(a);
-    py = cy + dx * Math.sin(a) + dy * Math.cos(a);
-  }
-  let u = (px - frame.x) / frame.width;
-  let v = (py - frame.y) / frame.height;
+  const inv = labelToBox(el);
+  const p = inv ? apply(inv, { x, y }) : { x, y };
+  let u = (p.x - frame.x) / frame.width;
+  let v = (p.y - frame.y) / frame.height;
   const { fx, fy } = flipsOf(el);
   // The mask sits on the flipped <img>, so it is mirrored with the picture.
   if (fx) u = 1 - u;
@@ -69,15 +63,7 @@ export const maskUvToLabel = (el: LabelElement, frame: Rect, u: number, v: numbe
   const { fx, fy } = flipsOf(el);
   const uu = fx ? 1 - u : u;
   const vv = fy ? 1 - v : v;
-  const px = frame.x + uu * frame.width;
-  const py = frame.y + vv * frame.height;
-  if (!el.rotation) return { x: px, y: py };
-  const cx = el.x + el.width / 2;
-  const cy = el.y + el.height / 2;
-  const a = (el.rotation * Math.PI) / 180;
-  const dx = px - cx;
-  const dy = py - cy;
-  return { x: cx + dx * Math.cos(a) - dy * Math.sin(a), y: cy + dx * Math.sin(a) + dy * Math.cos(a) };
+  return apply(boxToLabel(el), { x: frame.x + uu * frame.width, y: frame.y + vv * frame.height });
 };
 
 /**

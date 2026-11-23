@@ -6,6 +6,7 @@ import { effectDef } from "../lib/effects";
 import { isCropped } from "../lib/imageEdit";
 import { SHAPE_ICONS } from "../lib/shapes";
 import { Icon } from "./icons";
+import { blendModeLabel, enabledStyles, styleLabel } from "../lib/layerStyle";
 import type { IconName } from "./icons";
 
 const TYPE_ICON: Record<ElementType, IconName> = {
@@ -14,6 +15,7 @@ const TYPE_ICON: Record<ElementType, IconName> = {
   image: "image",
   shape: "shape",
   raster: "pixels",
+  adjustment: "adjust",
 };
 
 /** Kind filters. Icons only — the name shows on hover. */
@@ -23,6 +25,7 @@ const FILTERS: { type: ElementType; label: string; icon: IconName }[] = [
   { type: "shape", label: "Shapes", icon: "shape" },
   { type: "image", label: "Images", icon: "image" },
   { type: "raster", label: "Pixel (brush) layers", icon: "pixels" },
+  { type: "adjustment", label: "Fill & adjustment layers", icon: "adjust" },
 ];
 
 const iconFor = (el: LabelElement): IconName =>
@@ -43,6 +46,8 @@ export interface LayerListProps {
   onContextMenu: (event: React.MouseEvent, id: string) => void;
   onGroup: () => void;
   onNewPixelLayer: () => void;
+  /** Open the "new fill or adjustment layer" menu at the button. */
+  onNewAdjustment?: (event: React.MouseEvent) => void;
   onDelete: () => void;
   onEffectToggle: (elementId: string, effectId: string | null) => void;
   onEffectDuplicate: (elementId: string, effectId: string) => void;
@@ -113,6 +118,7 @@ const LayerList = ({
   onContextMenu,
   onGroup,
   onNewPixelLayer,
+  onNewAdjustment,
   onDelete,
   onEffectToggle,
   onEffectDuplicate,
@@ -456,9 +462,28 @@ const LayerList = ({
                       >
                         <Icon name={iconFor(el)} size={13} />
                       </span>
+                      {el.type === "adjustment" && el.clip && (
+                        <span className="shrink-0 text-[var(--text-faint)]" title="Clipped to the layer below">
+                          ↓<span className="sr-only">clipped to the layer below</span>
+                        </span>
+                      )}
                       <span className={`min-w-0 truncate text-[11.5px] ${shown ? "" : "line-through opacity-50"}`}>
                         {el.name}
                       </span>
+                      {el.layerStyle && (el.layerStyle.blendMode ?? "normal") !== "normal" && (
+                        <span className="shrink-0 text-[10px] text-[var(--text-faint)]" title={`Blend mode: ${blendModeLabel(el.layerStyle.blendMode ?? "normal")}`}>
+                          {blendModeLabel(el.layerStyle.blendMode ?? "normal")}
+                        </span>
+                      )}
+                      {enabledStyles(el.layerStyle).length > 0 && (
+                        <span
+                          className="shrink-0 text-[var(--accent)]"
+                          title={`Layer styles: ${enabledStyles(el.layerStyle).map(styleLabel).join(", ")}`}
+                        >
+                          <Icon name="fx" size={11} />
+                          <span className="sr-only">has layer styles</span>
+                        </span>
+                      )}
                       {el.type === "image" && el.generative && (
                         <span className="shrink-0 text-[var(--accent)]" title={`Generated (${el.generative.kind})`}>
                           <Icon name="sparkle" size={11} />
@@ -539,6 +564,18 @@ const LayerList = ({
           onClick={onAddMask}
           disabled={selectedIds.length !== 1 || !elements.some((e) => e.id === selectedIds[0])}
         />
+        {onNewAdjustment && (
+          <button
+            type="button"
+            aria-label="New fill or adjustment layer"
+            data-tip="New fill or adjustment layer"
+            aria-haspopup="menu"
+            onClick={(e) => onNewAdjustment(e)}
+            className="tip flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-dim)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+          >
+            <Icon name="adjust" size={13} />
+          </button>
+        )}
         <IconTip label="New pixel layer" icon="newLayer" onClick={onNewPixelLayer} />
         <IconTip label="Delete selected layers" icon="trash" onClick={onDelete} disabled={selectedIds.length === 0} danger />
       </div>

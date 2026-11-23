@@ -19,6 +19,7 @@ const Svg = ({ children, size = 16 }: { children: ReactNode; size?: number }) =>
 );
 
 export type IconName =
+  | "adjust"
   | "move"
   | "hand"
   | "zoom"
@@ -183,6 +184,7 @@ const PATHS: Record<IconName, ReactNode> = {
     <path d="M1.5 4.5a1 1 0 011-1h3.2l1.4 1.5h6.4a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1z M8 7v4 M6 9h4" />
   ),
   newLayer: <path d="M3 2.5h6.5L13 6v7.5H3z M9.5 2.5V6H13 M8 8v4 M6 10h4" />,
+  adjust: <path d="M8 2a6 6 0 100 12A6 6 0 008 2z M8 2v12 M8 2a6 6 0 010 12z" />,
   fx: <path d="M3.5 13l1.6-8.2c.3-1.4 1-2.3 2.4-2.3 M3 7h4 M8.5 7.5l4 5 M12.5 7.5l-4 5" />,
   brush: (
     <path d="M13.5 2.5L7.2 8.8 M8.6 10.2l5-5.3-2.6-2.4-5.2 5.1z M7.2 8.8C5 8.3 3.6 9.6 3.4 11.4c-.2 1.3-.9 1.8-1.9 2.1 3 .9 5.6.3 6.6-1.4.5-.9.4-1.9-.1-2.6" />

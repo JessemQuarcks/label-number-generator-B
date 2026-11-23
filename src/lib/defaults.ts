@@ -1,3 +1,4 @@
+import { createAdjustment } from "./adjustments";
 import type {
   Border,
   ElementType,
@@ -121,6 +122,18 @@ export const createElement = (
         height: design.height,
         src: "",
         ...rasterPixelSize(design.width, design.height),
+      };
+    case "adjustment":
+      // Fill and adjustment layers cover the whole label, as in Photoshop.
+      return {
+        ...base,
+        type: "adjustment",
+        name: "Adjustment",
+        x: 0,
+        y: 0,
+        width: design.width,
+        height: design.height,
+        adjustment: createAdjustment("hueSaturation"),
       };
   }
 };

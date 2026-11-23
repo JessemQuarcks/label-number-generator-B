@@ -35,7 +35,12 @@ import { isCropped } from "../lib/imageEdit";
 import { supportsEffects } from "../lib/effects";
 import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_ICONS, SHAPES } from "../lib/shapes";
 import EffectsEditor from "./EffectsEditor";
+import AdjustmentEditor from "./AdjustmentEditor";
+import BlendingEditor from "./BlendingEditor";
+import { isAdjustmentLayer } from "../lib/adjustments";
+import type { Histogram } from "../lib/histogram";
 import type { EffectsEditorProps } from "./EffectsEditor";
+import { hasDistort, hasWarp } from "../lib/transform";
 
 /* -------------------------------------------------------------------------
  * Shared field groups
@@ -280,6 +285,8 @@ export interface PropertiesProps {
   onDuplicateGroup: (id: string) => void;
   /** Effect stack actions for the selected layer. */
   effects: Omit<EffectsEditorProps, "layerName" | "effects">;
+  /** Histogram of the visible layers beneath a layer (for Auto corrections). */
+  onSampleBelow?: (id: string) => Promise<Histogram | null>;
 }
 
 /** A fill colour with an explicit "No fill" choice (transparent, stroke stays). */
@@ -337,6 +344,7 @@ const Properties = ({
   onDeleteGroup,
   onDuplicateGroup,
   effects: fx,
+  onSampleBelow,
 }: PropertiesProps) => {
   const unit = design.unit;
   const kind = kindOf(selectedCount, selected, !!selectedGroup);
@@ -546,6 +554,38 @@ const Properties = ({
             allowMin
             onChange={(rotation) => onElementChange(selected.id, { rotation })}
           />
+          {selected.type !== "image" && selected.type !== "adjustment" && (
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--text-dim)]">Flip</span>
+              <div className="flex gap-1">
+                <ToolButton
+                  size="sm"
+                  title="Flip layer horizontally"
+                  pressed={!!selected.flipX}
+                  onClick={() => onElementChange(selected.id, { flipX: selected.flipX ? undefined : true })}
+                >
+                  <Icon name="flipH" />
+                </ToolButton>
+                <ToolButton
+                  size="sm"
+                  title="Flip layer vertically"
+                  pressed={!!selected.flipY}
+                  onClick={() => onElementChange(selected.id, { flipY: selected.flipY ? undefined : true })}
+                >
+                  <Icon name="flipV" />
+                </ToolButton>
+              </div>
+            </div>
+          )}
+          {(hasDistort(selected) || hasWarp(selected)) && (
+            <Button
+              full
+              onClick={() => onElementChange(selected.id, { distort: undefined, warp: undefined })}
+              title="Remove skew, distortion, perspective and warp; keep size, rotation and flips"
+            >
+              Clear skew, distort &amp; warp
+            </Button>
+          )}
           <Toggle
             label="Visible"
             checked={selected.visible}
@@ -691,6 +731,30 @@ const Properties = ({
             />
           </Disclosure>
         </Group>
+      );
+    }
+
+    if (category === "adjustment" && selected.type === "adjustment") {
+      return (
+        <AdjustmentEditor
+          adjustment={selected.adjustment}
+          onChange={(adjustment) => onElementChange(selected.id, { adjustment } as Partial<LabelElement>)}
+          clip={!!selected.clip}
+          onClipChange={(clip) => onElementChange(selected.id, { clip: clip || undefined } as Partial<LabelElement>)}
+          onSampleBelow={onSampleBelow ? () => onSampleBelow(selected.id) : undefined}
+        />
+      );
+    }
+
+    if (category === "blending") {
+      return (
+        <BlendingEditor
+          style={selected.layerStyle}
+          opacity={selected.opacity ?? 100}
+          onOpacityChange={(opacity) => onElementChange(selected.id, { opacity: opacity === 100 ? undefined : opacity })}
+          onChange={(layerStyle) => onElementChange(selected.id, { layerStyle })}
+          stylesAllowed={!isAdjustmentLayer(selected)}
+        />
       );
     }
 

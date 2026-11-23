@@ -31,7 +31,7 @@ export const TOOLS: ToolDef[] = [
     id: "move",
     label: "Move",
     shortcut: "V",
-    hint: "Click to select · Shift-click to add · drag empty space to marquee · Shift-drag a handle to keep proportions, Alt to resize from the centre",
+    hint: "Click to select · Shift-click to add · drag empty space to marquee · right-click to pick from the layers under the pointer · Ctrl+T to transform",
   },
   {
     id: "hand",

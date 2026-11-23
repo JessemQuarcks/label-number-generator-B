@@ -82,6 +82,22 @@ export interface AiPrefs {
   negativePrompt: string;
 }
 
+/** Move tool options, as in Photoshop's options bar. */
+export interface MoveToolPrefs {
+  /** Clicking the canvas picks the layer under the pointer. Off: clicks never change the selection. */
+  autoSelect: boolean;
+  /** What auto-select picks: the layer itself, or its outermost group. */
+  autoSelectTarget: "layer" | "group";
+  /** Outline and handles around the selected layers. Free Transform always shows its own. */
+  showTransformControls: boolean;
+}
+
+export const DEFAULT_MOVE_TOOL: MoveToolPrefs = {
+  autoSelect: true,
+  autoSelectTarget: "layer",
+  showTransformControls: true,
+};
+
 export interface WorkspacePrefs {
   panels: Record<PanelId, PanelPrefs>;
   /** Top-to-bottom order of panels within whichever dock they sit in. */
@@ -105,6 +121,7 @@ export interface WorkspacePrefs {
   alignTarget: "selection" | "canvas";
   toolDefaults: ToolDefaults;
   ai: AiPrefs;
+  moveTool: MoveToolPrefs;
 }
 
 export const DOCK_MIN = 200;
@@ -172,6 +189,7 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   alignTarget: "selection",
   toolDefaults: structuredCloneSafe(DEFAULT_TOOL_DEFAULTS),
   ai: structuredCloneSafe(DEFAULT_AI),
+  moveTool: { ...DEFAULT_MOVE_TOOL },
 });
 
 function structuredCloneSafe<T>(value: T): T {
@@ -286,6 +304,16 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
       select: normalizeSelect(td.select),
     },
     ai: normalizeAi(value.ai),
+    moveTool: normalizeMoveTool(value.moveTool),
+  };
+};
+
+export const normalizeMoveTool = (value: unknown): MoveToolPrefs => {
+  if (!isRecord(value)) return { ...DEFAULT_MOVE_TOOL };
+  return {
+    autoSelect: asBoolean(value.autoSelect, DEFAULT_MOVE_TOOL.autoSelect),
+    autoSelectTarget: asEnum(value.autoSelectTarget, ["layer", "group"] as const, DEFAULT_MOVE_TOOL.autoSelectTarget),
+    showTransformControls: asBoolean(value.showTransformControls, DEFAULT_MOVE_TOOL.showTransformControls),
   };
 };
 

@@ -22,7 +22,9 @@ export type CategoryId =
   | "shape"
   | "fill"
   | "border"
-  | "group";
+  | "group"
+  | "adjustment"
+  | "blending";
 
 export interface Category {
   id: CategoryId;
@@ -46,6 +48,7 @@ const CATEGORIES: Record<PropertiesKind, Category[]> = {
     { id: "character", label: "Character", icon: "text" },
     { id: "paragraph", label: "Paragraph", icon: "alignLeft" },
     { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],
   number: [
@@ -53,12 +56,14 @@ const CATEGORIES: Record<PropertiesKind, Category[]> = {
     { id: "character", label: "Character", icon: "text" },
     { id: "paragraph", label: "Paragraph", icon: "alignLeft" },
     { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],
   image: [
     { id: "image", label: "Image", icon: "image" },
     { id: "effects", label: "Effects", icon: "fx" },
     { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],
   shape: [
@@ -66,10 +71,18 @@ const CATEGORIES: Record<PropertiesKind, Category[]> = {
     { id: "fill", label: "Fill", icon: "shape" },
     { id: "border", label: "Stroke", icon: "shape" },
     { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
+    { id: "arrange", label: "Arrange", icon: "alignHCenter" },
+  ],
+  adjustment: [
+    { id: "adjustment", label: "Adjust", icon: "adjust" },
+    { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],
   raster: [
     { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "effects", label: "Effects", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],

@@ -30,6 +30,13 @@ import type { Pt } from "../lib/selection/shapes";
 import { marqueeRect } from "../lib/selection/shapes";
 import type { RefineView, SelectionGesture } from "../lib/selection/useSelection";
 import { isSelectionTool } from "../lib/tools";
+import { track } from "../lib/track";
+import type { MoveToolPrefs } from "../lib/workspace";
+import type { TransformSession } from "../lib/freeTransform";
+import { containsPoint, frameTransformCss, hasDistort, hasWarp, outlineOf } from "../lib/transform";
+import { layersAt } from "../lib/hitTest";
+import TransformOverlay, { ROTATE_CURSOR } from "./TransformOverlay";
+import { insideFrame, rotatesOutside, startBodyGesture } from "../lib/transformGestures";
 
 export interface CropSession {
   id: string;
@@ -90,10 +97,20 @@ interface CanvasProps {
   onStartCrop: (id: string) => void;
   onZoomStep: (direction: 1 | -1, clientX: number, clientY: number) => void;
   onZoomBy: (factor: number, clientX: number, clientY: number) => void;
-  onContextMenu: (event: React.MouseEvent, id: string | null) => void;
+  /**
+   * Right-click. `id` is the layer whose actions to offer (null for the
+   * canvas menu); with the Move tool, `hits` lists every layer under the
+   * pointer, topmost first, so one can be picked.
+   */
+  onContextMenu: (event: React.MouseEvent, id: string | null, hits?: string[]) => void;
   onDropFiles: (files: File[], at: { x: number; y: number }, targetId: string | null) => void;
-  /** Move tool: clicking a grouped layer selects the layer, or its whole group. */
-  autoSelect: "layer" | "group";
+  /** Move tool options: auto-select (and of what), and whether to show transform controls. */
+  moveOptions: MoveToolPrefs;
+  /** The Free Transform session, if one is running. `design` is already its preview. */
+  transform: TransformSession | null;
+  onTransformChange: (session: TransformSession) => void;
+  /** Right-click during Free Transform: the transform menu. */
+  onTransformMenu: (event: React.MouseEvent) => void;
   brush: BrushSettings;
   /** Find (or create) what a stroke paints on; null cancels. */
   onBeginPaint: (erase: boolean) => PaintTarget | null;
@@ -140,19 +157,6 @@ const DRAG_THRESHOLD_PX = 3;
 const SNAP_MM = 1;
 const snapTo = (value: number, on: boolean) =>
   on ? Math.round(value / SNAP_MM) * SNAP_MM : round(value, 2);
-
-/** Follow a pointer until release, on window so fast drags never escape. */
-const track = (onMove: (e: PointerEvent) => void, onEnd: (e: PointerEvent) => void) => {
-  const up = (e: PointerEvent) => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", up);
-    onEnd(e);
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", up);
-};
 
 const PAINT_TOOLS: ToolId[] = ["brush", "eraser"];
 /** Tools that work on pixels anywhere on the label, never on a layer's box. */
@@ -216,7 +220,10 @@ const Canvas = ({
   onZoomBy,
   onContextMenu,
   onDropFiles,
-  autoSelect,
+  moveOptions,
+  transform,
+  onTransformChange,
+  onTransformMenu,
   brush,
   onBeginPaint,
   onCommitPaint,
@@ -237,6 +244,8 @@ const Canvas = ({
   /** Where the last stroke ended, per layer, for Shift-click straight lines. */
   const lastPaintPoint = useRef<{ id: string; x: number; y: number } | null>(null);
   const [selDraft, setSelDraft] = useState<SelectionDraft | null>(null);
+  /** Whether the pointer is over the Free Transform frame (for the cursor). */
+  const [frameHover, setFrameHover] = useState<"inside" | "outside" | null>(null);
   /** Polygonal lasso corners placed so far, and how it will combine. */
   const poly = useRef<{ points: Pt[]; mode: SelectionMode; lastClick: number } | null>(null);
 
@@ -248,8 +257,8 @@ const Canvas = ({
   const expandedIds = useMemo(() => expandSelection(selectedIds, layerState), [selectedIds, layerState]);
 
   // Latest props for window-level handlers that outlive a render.
-  const latest = useRef({ design, selectedIds, snap, crop, expandedIds });
-  latest.current = { design, selectedIds, snap, crop, expandedIds };
+  const latest = useRef({ design, selectedIds, snap, crop, expandedIds, transform, onTransformChange });
+  latest.current = { design, selectedIds, snap, crop, expandedIds, transform, onTransformChange };
 
   const pointToMm = useCallback(
     (clientX: number, clientY: number) => {
@@ -300,6 +309,15 @@ const Canvas = ({
       if (!delta || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       const step = event.shiftKey ? 0.1 : 1;
+      // During Free Transform the arrows nudge the frame instead.
+      const session = latest.current.transform;
+      if (session) {
+        latest.current.onTransformChange({
+          ...session,
+          frame: session.frame.map((p) => ({ x: p.x + delta[0] * step, y: p.y + delta[1] * step })) as typeof session.frame,
+        });
+        return;
+      }
       const patches: Record<string, Partial<LabelElement>> = {};
       for (const el of d.elements) {
         if (!ids.includes(el.id)) continue;
@@ -316,35 +334,27 @@ const Canvas = ({
 
   /* ---------- gestures ---------- */
 
-  const startMove = (event: React.PointerEvent, element: LabelElement) => {
-    const mode: SelectMode = event.shiftKey ? "add" : event.ctrlKey || event.metaKey ? "toggle" : "replace";
-    // With auto-select set to Group, a click picks the layer's outermost group.
-    const target =
-      autoSelect === "group" ? outermostGroupOf(element.id, layerState) ?? element.id : element.id;
-    const covered = expandedIds.includes(element.id);
-    const already = selectedIds.includes(target);
-    let selection: string[];
-    if (mode === "replace") {
-      // Clicking anything already covered (say, a member of a selected group)
-      // drags the whole selection.
-      selection = covered ? selectedIds : [target];
-      if (!covered) onSelect(target, "replace");
-    } else {
-      onSelect(target, mode);
-      selection =
-        mode === "toggle" && already
-          ? selectedIds.filter((id) => id !== target)
-          : [...selectedIds.filter((id) => id !== target), target];
-    }
-    const ids = expandSelection(selection, layerState);
-    if (!ids.includes(element.id)) return;
+  /** What a click on a layer picks: the layer, or (auto-select Group) its outermost group. */
+  const pickTarget = (id: string) =>
+    moveOptions.autoSelectTarget === "group" ? outermostGroupOf(id, layerState) ?? id : id;
 
+  /**
+   * Drag the layers in `ids` together. `primary` is the one that snaps; the
+   * rest keep their offsets. `onEnd` hears whether the press became a drag.
+   */
+  const dragLayers = (
+    event: React.PointerEvent,
+    ids: string[],
+    primaryId: string,
+    onEnd?: (moved: boolean) => void
+  ) => {
     const origins = new Map(
       design.elements.filter((e) => ids.includes(e.id)).map((e) => [e.id, { x: e.x, y: e.y }])
     );
+    const primary = origins.get(primaryId);
+    if (!primary) return;
     const start = pointToMm(event.clientX, event.clientY);
     const startClient = { x: event.clientX, y: event.clientY };
-    const primary = origins.get(element.id) ?? { x: element.x, y: element.y };
     const key = `drag:${Date.now()}`;
     let moved = false;
 
@@ -356,7 +366,7 @@ const Canvas = ({
         ) {
           return;
         }
-        if (!moved) setDragging(element.id);
+        if (!moved) setDragging(primaryId);
         moved = true;
         const point = pointToMm(e.clientX, e.clientY);
         let dx = point.x - start.x;
@@ -377,12 +387,63 @@ const Canvas = ({
       },
       () => {
         setDragging(null);
-        // A plain click on one layer of a multi-selection narrows to it.
-        if (!moved && mode === "replace" && already && selectedIds.length > 1) {
-          onSelect(target, "replace");
-        }
+        onEnd?.(moved);
       }
     );
+  };
+
+  /** Select `element` from a click (auto-select), then drag the selection. */
+  const startMove = (event: React.PointerEvent, element: LabelElement, forceMode?: SelectMode) => {
+    const mode: SelectMode =
+      forceMode ?? (event.shiftKey ? "add" : event.ctrlKey || event.metaKey ? "toggle" : "replace");
+    const target = pickTarget(element.id);
+    const covered = expandedIds.includes(element.id);
+    const already = selectedIds.includes(target);
+    let selection: string[];
+    if (mode === "replace") {
+      // Clicking anything already covered (say, a member of a selected group)
+      // drags the whole selection.
+      selection = covered ? selectedIds : [target];
+      if (!covered) onSelect(target, "replace");
+    } else {
+      onSelect(target, mode);
+      selection =
+        mode === "toggle" && already
+          ? selectedIds.filter((id) => id !== target)
+          : [...selectedIds.filter((id) => id !== target), target];
+    }
+    const ids = expandSelection(selection, layerState);
+    if (!ids.includes(element.id)) return;
+    dragLayers(event, ids, element.id, (moved) => {
+      // A plain click on one layer of a multi-selection narrows to it.
+      if (!moved && mode === "replace" && already && selectedIds.length > 1) {
+        onSelect(target, "replace");
+      }
+    });
+  };
+
+  /**
+   * A Move-tool press on `element` (the layer under the pointer) or on empty
+   * canvas (null). With auto-select on, a click picks what is under it. With
+   * it off, clicks never change the selection: the selected layers stay
+   * selected and drag from anywhere, and Ctrl/Cmd-click picks a layer for
+   * that one click (Shift adds), as in Photoshop.
+   */
+  const pressMove = (event: React.PointerEvent, element: LabelElement | null) => {
+    const temporary = !moveOptions.autoSelect && (event.ctrlKey || event.metaKey);
+    if (moveOptions.autoSelect || temporary) {
+      if (element) startMove(event, element, temporary ? (event.shiftKey ? "add" : "replace") : undefined);
+      else startMarquee(event);
+      return;
+    }
+    if (expandedIds.length > 0) {
+      event.preventDefault();
+      const primary = element && expandedIds.includes(element.id) ? element.id : expandedIds[0];
+      dragLayers(event, expandedIds, primary);
+      return;
+    }
+    // Nothing selected and nothing picked by clicks: a drag on empty canvas still marquees.
+    if (!element) startMarquee(event);
   };
 
   const startResize = (event: React.PointerEvent, element: LabelElement, handle: Handle) => {
@@ -869,28 +930,27 @@ const Canvas = ({
       return;
     }
     if (tool === "move") {
+      // Free Transform: drag inside the frame to move it, outside to rotate.
+      if (transform) {
+        startBodyGesture(event, transform, pointToMm, onTransformChange);
+        return;
+      }
       // Painted pixels are clickable even though pixel layers have no hit box.
-      const raster = rasterAt(pointToMm(event.clientX, event.clientY));
+      const point = pointToMm(event.clientX, event.clientY);
+      const raster = rasterAt(point);
       if (raster) {
-        startMove(event, raster);
+        pressMove(event, raster);
         return;
       }
       // A selected pixel layer can be dragged from anywhere in its box.
-      const point = pointToMm(event.clientX, event.clientY);
       const selectedRaster = design.elements.find(
         (e) => e.type === "raster" && expandedIds.length === 1 && e.id === expandedIds[0]
       );
-      if (
-        selectedRaster &&
-        point.x >= selectedRaster.x &&
-        point.y >= selectedRaster.y &&
-        point.x <= selectedRaster.x + selectedRaster.width &&
-        point.y <= selectedRaster.y + selectedRaster.height
-      ) {
-        startMove(event, selectedRaster);
+      if (selectedRaster && containsPoint(selectedRaster, point)) {
+        pressMove(event, selectedRaster);
         return;
       }
-      startMarquee(event);
+      pressMove(event, null);
     }
   };
 
@@ -902,7 +962,7 @@ const Canvas = ({
       const raster = rasterAt(pointToMm(event.clientX, event.clientY), index);
       if (raster) {
         event.stopPropagation();
-        startMove(event, raster);
+        pressMove(event, raster);
         return;
       }
     }
@@ -923,7 +983,7 @@ const Canvas = ({
       else onSelect(element.id, "replace");
       return;
     }
-    startMove(event, element);
+    pressMove(event, element);
   };
 
   /* ---------- drag & drop files ---------- */
@@ -954,6 +1014,48 @@ const Canvas = ({
       const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-element-id]");
       onDropFiles(files, pointToMm(event.clientX, event.clientY), target?.dataset.elementId ?? null);
     },
+  };
+
+  /* ---------- right-click ---------- */
+
+  /** Layer ids under the pointer, topmost first, for the Move tool's layer picker. */
+  const hitsAt = (event: React.MouseEvent, clicked?: string) => {
+    const ids = layersAt(design, pointToMm(event.clientX, event.clientY)).map((e) => e.id);
+    // The layer the browser says was clicked is under the pointer, whatever the maths says.
+    return clicked && !ids.includes(clicked) ? [clicked, ...ids] : ids;
+  };
+
+  const handleViewportContextMenu = (event: React.MouseEvent) => {
+    event.preventDefault();
+    if (transform) {
+      onTransformMenu(event);
+      return;
+    }
+    if (tool === "move") {
+      const hits = hitsAt(event);
+      // With auto-select off the menu acts on the selection, wherever you click.
+      const id = !moveOptions.autoSelect ? selectedIds[0] ?? null : null;
+      onContextMenu(event, id, hits);
+      return;
+    }
+    onContextMenu(event, null);
+  };
+
+  const handleElementContextMenu = (event: React.MouseEvent, element: LabelElement, isSelected: boolean) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (transform) {
+      onTransformMenu(event);
+      return;
+    }
+    if (tool === "move" && !moveOptions.autoSelect) {
+      // Clicks don't select: list what is here and keep the selection.
+      onContextMenu(event, selectedIds[0] ?? null, hitsAt(event, element.id));
+      return;
+    }
+    const id = pickTarget(element.id);
+    if (!isSelected) onSelect(id, "replace");
+    onContextMenu(event, id, tool === "move" ? hitsAt(event, element.id) : undefined);
   };
 
   /* ---------- render ---------- */
@@ -988,9 +1090,27 @@ const Canvas = ({
 
   const viewportCursor = panning
     ? "grabbing"
-    : selection.busy && isSelectionTool(tool)
-      ? "progress"
-      : TOOL_CURSOR[tool] ?? "default";
+    : transform && tool === "move"
+      ? frameHover === "inside" && transform.mode !== "warp"
+        ? "move"
+        : frameHover === "outside" && rotatesOutside(transform)
+          ? ROTATE_CURSOR
+          : "default"
+      : selection.busy && isSelectionTool(tool)
+        ? "progress"
+        : TOOL_CURSOR[tool] ?? "default";
+
+  // Selection chrome: hidden while painting, cropping or transforming, or when switched off.
+  const showChrome = moveOptions.showTransformControls && !transform && !PIXEL_TOOLS.includes(tool);
+  const selectedElements = showChrome
+    ? design.elements.filter((e) => expandedIds.includes(e.id) && e.id !== crop?.id)
+    : [];
+  // With auto-select off, hovering a layer means nothing, so it gets no highlight.
+  const hoverHighlight = !(tool === "move" && !moveOptions.autoSelect) && !transform;
+  const transformPreview =
+    transform && transform.originals.length === 1
+      ? design.elements.find((e) => e.id === transform.originals[0].id) ?? null
+      : null;
 
   return (
     <div className="relative h-full w-full">
@@ -1006,15 +1126,16 @@ const Canvas = ({
         if (ROUND_CURSOR.includes(tool)) moveBrushCursor(e);
         const p = poly.current;
         if (p) setSelDraft({ kind: "poly", points: p.points.slice(), hover: at });
+        if (transform) {
+          const over = insideFrame(transform, at) ? "inside" : "outside";
+          if (over !== frameHover) setFrameHover(over);
+        }
       }}
       onPointerLeave={() => {
         setPointerMm(null);
         if (brushCursorRef.current) brushCursorRef.current.style.display = "none";
       }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onContextMenu(e, null);
-      }}
+      onContextMenu={handleViewportContextMenu}
       {...dropHandlers}
     >
       <div className="flex min-h-full min-w-full w-max p-12">
@@ -1079,7 +1200,11 @@ const Canvas = ({
                 tool === "zoom" ||
                 PIXEL_TOOLS.includes(tool) ||
                 isCropping ||
-                element.type === "raster";
+                // Free Transform takes every press itself.
+                !!transform ||
+                element.type === "raster" ||
+                // Fill and adjustment layers cover the label; pick them in Layers.
+                element.type === "adjustment";
               return (
                 <div
                   key={element.id}
@@ -1090,8 +1215,9 @@ const Canvas = ({
                     top: px(element.y),
                     width: px(element.width),
                     height: px(element.height),
-                    transform: element.rotation ? `rotate(${element.rotation}deg)` : undefined,
-                    transformOrigin: "center center",
+                    // The same rotation, flips and distortion the label renders with,
+                    // so clicks land on what you see.
+                    ...frameTransformCss(element, PX_PER_MM * scale),
                   }}
                 >
                   <div
@@ -1102,14 +1228,7 @@ const Canvas = ({
                     aria-pressed={isSelected}
                     onPointerDown={(e) => handleElementPointerDown(e, element)}
                     onDoubleClick={() => tool === "move" && onEditElement(element.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const id =
-                        autoSelect === "group" ? outermostGroupOf(element.id, layerState) ?? element.id : element.id;
-                      if (!isSelected) onSelect(id, "replace");
-                      onContextMenu(e, id);
-                    }}
+                    onContextMenu={(e) => handleElementContextMenu(e, element, isSelected)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
@@ -1118,7 +1237,7 @@ const Canvas = ({
                     }}
                     className={`layer-hit absolute inset-0 transition-[outline-color,background-color] ${
                       showLayerEdges ? "layer-hit-edges" : ""
-                    }`}
+                    } ${hoverHighlight ? "layer-hit-hover" : ""}`}
                     style={{
                       pointerEvents: passThrough ? "none" : "auto",
                       cursor:
@@ -1131,19 +1250,10 @@ const Canvas = ({
                               ? "crosshair"
                               : "default"
                             : undefined,
-                      // While painting, selection chrome would sit on top of the strokes.
-                      outline:
-                        isCropping || PIXEL_TOOLS.includes(tool)
-                          ? "none"
-                          : isSelected
-                            ? "1.5px solid var(--accent)"
-                            : undefined,
-                      // A pixel layer usually covers the whole label; tinting it
-                      // would wash out everything, so it gets an outline only.
-                      background:
-                        isSelected && !isCropping && element.type !== "raster" && !PIXEL_TOOLS.includes(tool)
-                          ? "var(--accent-soft)"
-                          : "transparent",
+                      // The selection is drawn by the outline overlay below, which
+                      // follows skew, perspective and warp and never tints the art.
+                      outline: isCropping || PIXEL_TOOLS.includes(tool) ? "none" : undefined,
+                      background: "transparent",
                       opacity: element.visible ? 1 : 0.4,
                     }}
                   />
@@ -1151,6 +1261,10 @@ const Canvas = ({
                   {single === element.id &&
                     tool === "move" &&
                     !crop &&
+                    showChrome &&
+                    // Box handles cannot follow a distorted or warped shape; Free Transform can.
+                    !hasDistort(element) &&
+                    !hasWarp(element) &&
                     HANDLES.map((handle) => (
                       <div
                         key={handle.key}
@@ -1167,7 +1281,30 @@ const Canvas = ({
               );
             })}
 
-            {selectionBox && tool === "move" && !crop && (
+            {selectedElements.length > 0 && (
+              <svg
+                aria-hidden="true"
+                data-selection-outline=""
+                className="pointer-events-none absolute left-0 top-0 overflow-visible"
+                width="1"
+                height="1"
+              >
+                {selectedElements.map((el) => {
+                  const pts = outlineOf(el)
+                    .map((p) => `${px(p.x)},${px(p.y)}`)
+                    .join(" ");
+                  return (
+                    <g key={el.id}>
+                      {/* A white halo under the accent line keeps it visible on any artwork. */}
+                      <polygon points={pts} fill="none" stroke="#fff" strokeWidth={3} strokeOpacity={0.85} strokeLinejoin="round" />
+                      <polygon points={pts} fill="none" style={{ stroke: "var(--accent)" }} strokeWidth={1.25} strokeLinejoin="round" />
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
+
+            {selectionBox && tool === "move" && !crop && showChrome && (
               <div
                 role="group"
                 aria-label="Selection bounds"
@@ -1191,6 +1328,17 @@ const Canvas = ({
                   />
                 ))}
               </div>
+            )}
+
+            {transform && (
+              <TransformOverlay
+                session={transform}
+                preview={transformPreview}
+                px={px}
+                pointToMm={pointToMm}
+                onChange={onTransformChange}
+                interactive={tool === "move"}
+              />
             )}
 
             {paint && (

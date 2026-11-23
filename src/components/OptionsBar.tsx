@@ -12,7 +12,9 @@ import type {
 } from "../types";
 import type { ToolId } from "../lib/tools";
 import { toolById } from "../lib/tools";
-import type { SelectToolDefaults, ToolDefaults } from "../lib/workspace";
+import type { MoveToolPrefs, SelectToolDefaults, ToolDefaults } from "../lib/workspace";
+import TransformOptions from "./TransformOptions";
+import type { TransformOptionsProps } from "./TransformOptions";
 import type { SelectionMode } from "../lib/selection/mask";
 import type { CategoryId } from "../lib/properties";
 import { FONT_WEIGHTS } from "../lib/fonts";
@@ -64,9 +66,13 @@ export interface OptionsBarProps {
     onReset: () => void;
     onClear: () => void;
   };
-  /** Move tool: what a click on a grouped layer selects. */
-  autoSelect: "layer" | "group";
-  onAutoSelect: (mode: "layer" | "group") => void;
+  /** Move tool options. */
+  moveTool: MoveToolPrefs;
+  onMoveTool: (patch: Partial<MoveToolPrefs>) => void;
+  /** Start Free Transform on the selection (Ctrl+T). */
+  onFreeTransform: () => void;
+  /** While Free Transform runs, the bar shows its options instead. */
+  transform: TransformOptionsProps | null;
   onShowBrushPanel: () => void;
   select: {
     hasSelection: boolean;
@@ -153,8 +159,10 @@ const OptionsBar = ({
   zoom,
   crop,
   view,
-  autoSelect,
-  onAutoSelect,
+  moveTool,
+  onMoveTool,
+  onFreeTransform,
+  transform,
   onShowBrushPanel,
   select,
 }: OptionsBarProps) => {
@@ -217,29 +225,50 @@ const OptionsBar = ({
       case "move":
         return (
           <>
-            <span className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[var(--text-faint)]">Auto-select</span>
-              <span
-                role="group"
-                aria-label="Auto-select"
-                className="flex h-6 gap-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--surface-2)] p-0.5"
-              >
-                {(["layer", "group"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={autoSelect === m}
-                    title={m === "layer" ? "Clicks select the layer itself" : "Clicks select the layer's whole group"}
-                    onClick={() => onAutoSelect(m)}
-                    className={`rounded-[4px] px-1.5 text-[10.5px] font-medium capitalize ${
-                      autoSelect === m ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-dim)] hover:text-[var(--text)]"
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </span>
+            <span title="On: clicking the canvas selects the layer under the pointer. Off: the selected layers stay selected and drag from anywhere — Ctrl-click or right-click to pick a layer.">
+              <Toggle label="Auto-select" checked={moveTool.autoSelect} onChange={(autoSelect) => onMoveTool({ autoSelect })} />
             </span>
+            <span
+              role="group"
+              aria-label="Auto-select target"
+              className={`flex h-6 gap-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--surface-2)] p-0.5 ${
+                moveTool.autoSelect ? "" : "opacity-40"
+              }`}
+            >
+              {(["layer", "group"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={moveTool.autoSelectTarget === m}
+                  disabled={!moveTool.autoSelect}
+                  title={m === "layer" ? "Clicks select the layer itself" : "Clicks select the layer's whole group"}
+                  onClick={() => onMoveTool({ autoSelectTarget: m })}
+                  className={`rounded-[4px] px-1.5 text-[10.5px] font-medium capitalize disabled:cursor-not-allowed ${
+                    moveTool.autoSelectTarget === m
+                      ? "bg-[var(--accent)] text-[var(--accent-text)]"
+                      : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </span>
+            <BarDivider />
+            <span title="Outline and handles around the selected layers. Free Transform (Ctrl+T) always shows its own.">
+              <Toggle
+                label="Show transform controls"
+                checked={moveTool.showTransformControls}
+                onChange={(showTransformControls) => onMoveTool({ showTransformControls })}
+              />
+            </span>
+            <Button
+              variant="ghost"
+              onClick={onFreeTransform}
+              disabled={selectedCount === 0}
+              title="Scale, rotate, skew, distort, perspective and warp the selection (Ctrl+T, or Ctrl+Alt+T in browsers that keep Ctrl+T)"
+            >
+              Free transform
+            </Button>
             <BarDivider />
             <AlignControls {...align} count={selectedCount} />
             {selected && selectedCount === 1 && (
@@ -694,7 +723,9 @@ const OptionsBar = ({
         </kbd>
       </span>
       <BarDivider />
-      <div className="flex min-w-0 shrink-0 items-center gap-2">{content()}</div>
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
+        {transform ? <TransformOptions {...transform} /> : content()}
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-3 pl-3">
         <Toggle label="Grid" checked={view.grid} onChange={view.onGrid} />
         <Toggle label="Snap" checked={view.snap} onChange={view.onSnap} />

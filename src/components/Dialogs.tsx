@@ -250,6 +250,21 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
     ],
   },
   {
+    title: "Move & transform",
+    items: [
+      [`${mod} + T`, `Free Transform (${mod} + Alt + T where the browser keeps ${mod} + T)`],
+      ["Enter / Esc", "Apply / cancel the transform"],
+      ["Drag a handle", "Scale (Shift: unlock proportions, Alt: from the centre)"],
+      ["Drag outside the frame", "Rotate (Shift: 15° steps)"],
+      [`${mod}-drag a corner`, "Distort"],
+      [`${mod}-drag a side`, "Skew (Alt: both sides)"],
+      [`${mod} + Alt + Shift-drag a corner`, "Perspective"],
+      ["Right-click (transforming)", "Skew, distort, perspective, warp, rotate, flip"],
+      ["Right-click (Move tool)", "Pick from the layers under the pointer"],
+      [`${mod}-click (auto-select off)`, "Select the layer under the pointer"],
+    ],
+  },
+  {
     title: "Selections",
     items: [
       ["M / L / W", "Marquee / lasso / object, quick & wand"],

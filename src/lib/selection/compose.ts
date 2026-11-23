@@ -9,6 +9,7 @@
  * label. Text is an approximation (canvas has no CSS layout), which is fine
  * for analysis but is never used for print.
  */
+import { gradientSvg, patternSvg } from "../gradients";
 import type { LabelDesign, LabelElement, Typography } from "../../types";
 import type { Rect } from "../imageEdit";
 import { cropOf, fullFrame } from "../imageEdit";
@@ -18,6 +19,8 @@ import { formatNumber } from "../numbering";
 import { isOpenShape, shapePath } from "../shapes";
 import { maskFrame } from "../masks";
 import { context2d, loadImage, makeCanvas } from "./pixels";
+import type { Pt } from "../transform";
+import { frameFlips, hasDistort, hasWarp, layerPoint, localToLabel } from "../transform";
 import type { Rgba } from "./wand";
 
 const PT_PER_MM = 72 / 25.4;
@@ -193,6 +196,26 @@ const drawLayer = async (
       cctx.restore();
       break;
     }
+    case "adjustment": {
+      // Fill layers paint; adjustment layers are not sampled here (the pixel
+      // tools see the layers beneath as they are).
+      const a = el.adjustment;
+      if (a.kind === "solidColor") {
+        cctx.fillStyle = a.color;
+        cctx.fillRect(0, 0, W, H);
+      } else if (a.kind === "gradientFill" || a.kind === "patternFill") {
+        const src =
+          a.kind === "patternFill"
+            ? patternSvg(a.pattern, W, H, a.pattern.scale * pxPerMm)
+            : gradientSvg(a.gradient, a.style === "radial" || a.style === "reflected" ? a.style : "linear", a.angle, a.scale, a.reverse, W, H);
+        const img = await loadImage(src);
+        if (!img) return null;
+        cctx.drawImage(img, 0, 0, W, H);
+      } else {
+        return null;
+      }
+      break;
+    }
     case "text":
     case "number": {
       const t = el.typography;
@@ -232,6 +255,60 @@ const drawLayer = async (
   return { canvas, frame: maskFrame(el) };
 };
 
+/**
+ * Draw `src` onto `ctx` bent by `map` (source fraction u, v → output px), as a
+ * mesh of small triangles, each an affine piece. This is how skew, distort,
+ * perspective and warp reach pixels: canvas can only draw affine transforms.
+ */
+const drawMesh = (ctx: CanvasRenderingContext2D, src: HTMLCanvasElement, map: (u: number, v: number) => Pt, n: number) => {
+  const W = src.width;
+  const H = src.height;
+  const grid: Pt[] = [];
+  for (let j = 0; j <= n; j += 1) for (let i = 0; i <= n; i += 1) grid.push(map(i / n, j / n));
+  const tri = (s0: Pt, s1: Pt, s2: Pt, d0: Pt, d1: Pt, d2: Pt) => {
+    const den = (s1.x - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (s1.y - s0.y);
+    if (Math.abs(den) < 1e-9) return;
+    const a = ((d1.x - d0.x) * (s2.y - s0.y) - (d2.x - d0.x) * (s1.y - s0.y)) / den;
+    const c = ((d2.x - d0.x) * (s1.x - s0.x) - (d1.x - d0.x) * (s2.x - s0.x)) / den;
+    const b = ((d1.y - d0.y) * (s2.y - s0.y) - (d2.y - d0.y) * (s1.y - s0.y)) / den;
+    const d = ((d2.y - d0.y) * (s1.x - s0.x) - (d1.y - d0.y) * (s2.x - s0.x)) / den;
+    const e = d0.x - a * s0.x - c * s0.y;
+    const f = d0.y - b * s0.x - d * s0.y;
+    // Grow each triangle a hair so neighbours overlap instead of leaving seams.
+    const cx = (d0.x + d1.x + d2.x) / 3;
+    const cy = (d0.y + d1.y + d2.y) / 3;
+    const grow = (p: Pt) => {
+      const l = Math.hypot(p.x - cx, p.y - cy) || 1;
+      return { x: p.x + ((p.x - cx) / l) * 0.6, y: p.y + ((p.y - cy) / l) * 0.6 };
+    };
+    const [g0, g1, g2] = [grow(d0), grow(d1), grow(d2)];
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(g0.x, g0.y);
+    ctx.lineTo(g1.x, g1.y);
+    ctx.lineTo(g2.x, g2.y);
+    ctx.closePath();
+    ctx.clip();
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(src, 0, 0);
+    ctx.restore();
+  };
+  for (let j = 0; j < n; j += 1) {
+    for (let i = 0; i < n; i += 1) {
+      const s00 = { x: (i / n) * W, y: (j / n) * H };
+      const s10 = { x: ((i + 1) / n) * W, y: (j / n) * H };
+      const s01 = { x: (i / n) * W, y: ((j + 1) / n) * H };
+      const s11 = { x: ((i + 1) / n) * W, y: ((j + 1) / n) * H };
+      const d00 = grid[j * (n + 1) + i];
+      const d10 = grid[j * (n + 1) + i + 1];
+      const d01 = grid[(j + 1) * (n + 1) + i];
+      const d11 = grid[(j + 1) * (n + 1) + i + 1];
+      tri(s00, s10, s11, d00, d10, d11);
+      tri(s00, s11, s01, d00, d11, d01);
+    }
+  }
+};
+
 /** Render to a canvas. Resolves null where there is no 2D canvas. */
 export const composeCanvas = async (design: LabelDesign, opts: ComposeOptions): Promise<HTMLCanvasElement | null> => {
   const rect = opts.rect ?? { x: 0, y: 0, width: design.width, height: design.height };
@@ -251,10 +328,30 @@ export const composeCanvas = async (design: LabelDesign, opts: ComposeOptions): 
     const layer = await drawLayer(el, pxPerMm, number);
     if (!layer) continue;
     ctx.save();
-    // Into output space, then about the element's centre for rotation.
-    ctx.translate((el.x + el.width / 2 - rect.x) * pxPerMm, (el.y + el.height / 2 - rect.y) * pxPerMm);
-    if (el.rotation) ctx.rotate((el.rotation * Math.PI) / 180);
-    ctx.drawImage(layer.canvas, (-el.width / 2) * pxPerMm, (-el.height / 2) * pxPerMm, el.width * pxPerMm, el.height * pxPerMm);
+    const mode = el.layerStyle?.blendMode;
+    if (mode && mode !== "normal" && mode !== "dissolve") {
+      ctx.globalCompositeOperation = (mode === "plus-lighter" ? "lighter" : mode) as GlobalCompositeOperation;
+    }
+    if (hasDistort(el) || hasWarp(el)) {
+      // Skewed, distorted or warped: map the layer through its real geometry.
+      const m = localToLabel(el);
+      drawMesh(
+        ctx,
+        layer.canvas,
+        (u, v) => {
+          const p = layerPoint(el, u, v, m);
+          return { x: (p.x - rect.x) * pxPerMm, y: (p.y - rect.y) * pxPerMm };
+        },
+        hasWarp(el) ? 24 : 12
+      );
+    } else {
+      // Into output space, then about the element's centre for rotation and flips.
+      ctx.translate((el.x + el.width / 2 - rect.x) * pxPerMm, (el.y + el.height / 2 - rect.y) * pxPerMm);
+      if (el.rotation) ctx.rotate((el.rotation * Math.PI) / 180);
+      const flips = frameFlips(el);
+      if (flips.x || flips.y) ctx.scale(flips.x ? -1 : 1, flips.y ? -1 : 1);
+      ctx.drawImage(layer.canvas, (-el.width / 2) * pxPerMm, (-el.height / 2) * pxPerMm, el.width * pxPerMm, el.height * pxPerMm);
+    }
     ctx.restore();
   }
   return out;

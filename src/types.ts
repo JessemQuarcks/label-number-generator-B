@@ -69,7 +69,415 @@ export interface ElementBase {
   opacity?: number;
   /** A layer mask. Optional: older saves predate masks. */
   mask?: LayerMask;
+  /**
+   * Blending options and layer styles (Photoshop's Layer Style dialog).
+   * Optional: older saves predate them, and unset means "normal, no styles".
+   */
+  layerStyle?: LayerStyle;
+  /**
+   * Mirror the layer left–right / top–bottom about its box centre. Images
+   * mirror the picture inside their (cropped) frame; every other layer
+   * mirrors as a whole. Optional: unset means not flipped.
+   */
+  flipX?: boolean;
+  flipY?: boolean;
+  /**
+   * Skew, distort and perspective (Free Transform). Where the box's four
+   * corners land — top-left, top-right, bottom-right, bottom-left — as
+   * [x0, y0, x1, y1, x2, y2, x3, y3] in FRACTIONS of the box, before
+   * rotation. The untransformed box is [0,0, 1,0, 1,1, 0,1]. Stored as
+   * fractions so resizing the box keeps the shape. Optional: unset means a
+   * plain rectangle.
+   */
+  distort?: number[];
+  /** Free Transform ▸ Warp. Optional: unset means no warp. */
+  warp?: Warp;
 }
+
+/** Warp presets, as in Photoshop's Warp Style menu. "custom" is hand-edited. */
+export type WarpStyle =
+  | "custom"
+  | "arc"
+  | "arcLower"
+  | "arcUpper"
+  | "arch"
+  | "bulge"
+  | "flag"
+  | "wave"
+  | "fish"
+  | "rise"
+  | "inflate"
+  | "squeeze"
+  | "twist";
+
+/**
+ * A warp: a bicubic Bézier patch laid over the layer's box. `grid` holds its
+ * 16 control points, row by row from the top-left, as [x, y] pairs in
+ * fractions of the box (32 numbers). The flat grid is i/3, j/3.
+ */
+export interface Warp {
+  style: WarpStyle;
+  /** -100…100, how strongly a preset style bends. Ignored for "custom". */
+  bend: number;
+  grid: number[];
+}
+
+/* -------------------------------------------------------------------------
+ * Blending options and layer styles
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Photoshop's blend modes that a browser can composite against the layers
+ * underneath. "dissolve" is drawn by the layer-style filter; the rest map
+ * onto CSS `mix-blend-mode` ("plus-lighter" is Linear Dodge (Add)).
+ */
+export type BlendMode =
+  | "normal"
+  | "dissolve"
+  | "darken"
+  | "multiply"
+  | "color-burn"
+  | "lighten"
+  | "screen"
+  | "color-dodge"
+  | "plus-lighter"
+  | "overlay"
+  | "soft-light"
+  | "hard-light"
+  | "difference"
+  | "exclusion"
+  | "hue"
+  | "saturation"
+  | "color"
+  | "luminosity";
+
+/** One colour stop of a gradient. */
+export interface GradientStop {
+  /** 0–1 along the gradient */
+  offset: number;
+  /** #rrggbb */
+  color: string;
+  /** 0–100, percent. Optional: unset means opaque. */
+  opacity?: number;
+}
+
+export interface Gradient {
+  stops: GradientStop[];
+}
+
+export type GradientStyle = "linear" | "radial" | "angle" | "reflected" | "diamond";
+
+export type PatternKind = "checker" | "stripes" | "diagonal" | "dots" | "grid" | "crosshatch" | "waves" | "triangles";
+
+export interface PatternSpec {
+  kind: PatternKind;
+  /** #rrggbb */
+  foreground: string;
+  /** #rrggbb, or "none" for a transparent ground */
+  background: string;
+  /** mm — size of one tile */
+  scale: number;
+  /** degrees */
+  angle: number;
+}
+
+/** Shared by drop shadow and inner shadow. */
+export interface ShadowStyle {
+  enabled: boolean;
+  color: string;
+  /** 0–100 */
+  opacity: number;
+  blendMode: BlendMode;
+  /** degrees — the direction the light comes from, as in Photoshop */
+  angle: number;
+  /** mm */
+  distance: number;
+  /** 0–100 — spread (drop) or choke (inner) */
+  spread: number;
+  /** mm — blur size */
+  size: number;
+}
+
+export interface GlowStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blendMode: BlendMode;
+  /** 0–100 — spread (outer) or choke (inner) */
+  spread: number;
+  /** mm */
+  size: number;
+}
+
+export interface InnerGlowStyle extends GlowStyle {
+  /** Glow in from the edges, or out from the centre. */
+  source: "edge" | "center";
+}
+
+export type BevelKind = "inner" | "outer" | "emboss" | "pillow";
+
+export interface BevelStyle {
+  enabled: boolean;
+  style: BevelKind;
+  /** 1–1000 percent */
+  depth: number;
+  direction: "up" | "down";
+  /** mm */
+  size: number;
+  /** mm */
+  soften: number;
+  /** degrees */
+  angle: number;
+  /** degrees, 0–90 */
+  altitude: number;
+  highlightColor: string;
+  highlightOpacity: number;
+  highlightMode: BlendMode;
+  shadowColor: string;
+  shadowOpacity: number;
+  shadowMode: BlendMode;
+}
+
+export interface SatinStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blendMode: BlendMode;
+  angle: number;
+  /** mm */
+  distance: number;
+  /** mm */
+  size: number;
+  invert: boolean;
+}
+
+export interface ColorOverlayStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+export interface GradientOverlayStyle {
+  enabled: boolean;
+  gradient: Gradient;
+  style: Exclude<GradientStyle, "angle" | "diamond">;
+  angle: number;
+  /** 10–150 percent */
+  scale: number;
+  reverse: boolean;
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+export interface PatternOverlayStyle {
+  enabled: boolean;
+  pattern: PatternSpec;
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+export interface StrokeStyle {
+  enabled: boolean;
+  /** mm */
+  size: number;
+  position: "outside" | "inside" | "center";
+  color: string;
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+/** "Blend If" for this layer: its own grey value decides where it shows. */
+export interface BlendIf {
+  /** 0–255: fully hidden below [0], fading in until [1]. */
+  black: [number, number];
+  /** 0–255: fading out from [0], fully hidden above [1]. */
+  white: [number, number];
+}
+
+export interface LayerStyle {
+  blendMode?: BlendMode;
+  /** percent — fades the layer's pixels but not its effects. */
+  fillOpacity?: number;
+  blendIf?: BlendIf;
+  dropShadow?: ShadowStyle;
+  innerShadow?: ShadowStyle;
+  outerGlow?: GlowStyle;
+  innerGlow?: InnerGlowStyle;
+  bevel?: BevelStyle;
+  satin?: SatinStyle;
+  colorOverlay?: ColorOverlayStyle;
+  gradientOverlay?: GradientOverlayStyle;
+  patternOverlay?: PatternOverlayStyle;
+  stroke?: StrokeStyle;
+}
+
+/* -------------------------------------------------------------------------
+ * Fill and adjustment layers
+ * ---------------------------------------------------------------------- */
+
+/** [x, y] in 0–255. */
+export type CurvePoint = [number, number];
+
+export interface LevelsChannel {
+  inBlack: number;
+  inWhite: number;
+  /** 0.1–9.99 */
+  gamma: number;
+  outBlack: number;
+  outWhite: number;
+}
+
+/** Cyan–Red, Magenta–Green, Yellow–Blue, each -100…100. */
+export type ColorBalanceTone = [number, number, number];
+
+/** One row of the channel mixer: red, green, blue and constant, in percent. */
+export type MixerRow = [number, number, number, number];
+
+export type Adjustment =
+  | { kind: "solidColor"; color: string }
+  | {
+      kind: "gradientFill";
+      gradient: Gradient;
+      style: GradientStyle;
+      angle: number;
+      /** 10–150 percent */
+      scale: number;
+      reverse: boolean;
+    }
+  | { kind: "patternFill"; pattern: PatternSpec }
+  | { kind: "brightnessContrast"; brightness: number; contrast: number; legacy: boolean }
+  | { kind: "levels"; rgb: LevelsChannel; red: LevelsChannel; green: LevelsChannel; blue: LevelsChannel }
+  | { kind: "curves"; rgb: CurvePoint[]; red: CurvePoint[]; green: CurvePoint[]; blue: CurvePoint[] }
+  | { kind: "exposure"; exposure: number; offset: number; gamma: number }
+  | { kind: "vibrance"; vibrance: number; saturation: number }
+  | {
+      kind: "hueSaturation";
+      /** Master hue/saturation/lightness. */
+      hue: number;
+      saturation: number;
+      lightness: number;
+      colorize: boolean;
+      /** Per-colour-range edits (Reds, Yellows…), as Photoshop's range menu. */
+      ranges?: Partial<Record<HueRange, HslShift>>;
+    }
+  | {
+      kind: "colorBalance";
+      shadows: ColorBalanceTone;
+      midtones: ColorBalanceTone;
+      highlights: ColorBalanceTone;
+      preserveLuminosity: boolean;
+    }
+  | {
+      kind: "blackWhite";
+      reds: number;
+      yellows: number;
+      greens: number;
+      cyans: number;
+      blues: number;
+      magentas: number;
+      tint: boolean;
+      tintColor: string;
+    }
+  | { kind: "photoFilter"; color: string; density: number; preserveLuminosity: boolean }
+  | { kind: "channelMixer"; red: MixerRow; green: MixerRow; blue: MixerRow; monochrome: boolean }
+  | {
+      kind: "colorLookup";
+      /** A built-in look, or "custom" for a loaded .cube file. */
+      look: string;
+      strength: number;
+      custom?: CustomLook;
+    }
+  | { kind: "invert" }
+  | { kind: "posterize"; levels: number }
+  | { kind: "threshold"; level: number }
+  | { kind: "gradientMap"; gradient: Gradient; reverse: boolean }
+  | {
+      kind: "selectiveColor";
+      /** Which range is shown in the editor. All ranges are stored. */
+      ranges: Record<SelectiveRange, [number, number, number, number]>;
+      relative: boolean;
+    }
+  | {
+      kind: "shadowsHighlights";
+      /** 0–100 amounts. */
+      shadows: number;
+      highlights: number;
+      /** Tonal width, 1–100: how far into the midtones each reaches. */
+      shadowTone?: number;
+      highlightTone?: number;
+      /** mm — how large an area decides whether a pixel is in shadow. */
+      shadowRadius?: number;
+      highlightRadius?: number;
+      /** -100…100 — saturation in the corrected areas. */
+      colorCorrection?: number;
+      midtoneContrast: number;
+    }
+  | { kind: "desaturate" }
+  | {
+      kind: "replaceColor";
+      /** The colour to find. */
+      color: string;
+      /** 0–200, Photoshop's Fuzziness. */
+      fuzziness: number;
+      hue: number;
+      saturation: number;
+      lightness: number;
+    }
+  | {
+      kind: "equalize";
+      /** The redistribution curve, 0–255 in → out (sampled at 64 points). */
+      lut: number[];
+    }
+  | {
+      kind: "hdrToning";
+      /** Local contrast strength, 0–100 (Photoshop's Strength / Detail). */
+      detail: number;
+      /** mm — the size of detail lifted. */
+      radius: number;
+      /** -5…5 stops. */
+      exposure: number;
+      /** 0.1–2. */
+      gamma: number;
+      shadow: number;
+      highlight: number;
+      vibrance: number;
+      saturation: number;
+    };
+
+export type HueRange = "reds" | "yellows" | "greens" | "cyans" | "blues" | "magentas";
+
+export interface HslShift {
+  hue: number;
+  saturation: number;
+  lightness: number;
+}
+
+/**
+ * A colour look loaded from a .cube file, reduced to what SVG filters can
+ * apply exactly: a 3×4 colour matrix followed by a curve per channel,
+ * least-squares fitted to the file's lookup table.
+ */
+export interface CustomLook {
+  name: string;
+  /** Row-major 3×4: [r g b offset] for each output channel. */
+  matrix: number[];
+  /** Output curves, 0–1, 33 samples each. */
+  curves: [number[], number[], number[]];
+}
+
+export type AdjustmentKind = Adjustment["kind"];
+
+export type SelectiveRange =
+  | "reds"
+  | "yellows"
+  | "greens"
+  | "cyans"
+  | "blues"
+  | "magentas"
+  | "whites"
+  | "neutrals"
+  | "blacks";
 
 /**
  * A non-destructive layer mask, as in Photoshop: white reveals the layer,
@@ -189,8 +597,6 @@ export interface ImageElement extends ElementBase {
   crop?: ImageCrop;
   /** Optional: older saves predate image editing. */
   effects?: LayerEffect[];
-  flipX?: boolean;
-  flipY?: boolean;
   /** Set on layers produced by the AI tools. */
   generative?: GenerativeInfo;
 }
@@ -236,12 +642,28 @@ export interface RasterElement extends ElementBase {
   effects?: LayerEffect[];
 }
 
+/**
+ * A fill layer (solid colour, gradient, pattern) or an adjustment layer.
+ * Fill layers paint their box like any other layer. Adjustment layers
+ * paint nothing themselves: they change the look of every visible layer
+ * beneath them — or only the one directly beneath, when `clip` is set
+ * (Photoshop's "clip to layer below"). Their mask, opacity and blend mode
+ * decide where and how strongly the adjustment applies.
+ */
+export interface AdjustmentElement extends ElementBase {
+  type: "adjustment";
+  adjustment: Adjustment;
+  /** Affect only the layer directly below. */
+  clip?: boolean;
+}
+
 export type LabelElement =
   | TextElement
   | NumberElement
   | ImageElement
   | ShapeElement
-  | RasterElement;
+  | RasterElement
+  | AdjustmentElement;
 
 export type ElementType = LabelElement["type"];
 

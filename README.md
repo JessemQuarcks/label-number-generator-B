@@ -28,6 +28,35 @@ The editor finds the server by itself (Window ▸ Generative AI shows its status
 lets you change the address). See [`ai-server/README.md`](ai-server/README.md) for
 profiles, GPU notes, model licences and the HTTP API.
 
+## Move tool & Free Transform
+
+The Move tool's options bar has **Auto-select** (on: a click picks the layer — or,
+with *Group*, its whole group — under the pointer; off: clicks never change the
+selection, the selected layers stay selected and drag from anywhere, and Ctrl-click
+picks a layer), **Show transform controls** (the outline and handles around the
+selection) and **Free transform**. Right-click with the Move tool lists every layer
+under the pointer, topmost first, so you can pick one buried under others.
+
+**Free Transform** (Ctrl+T — or Ctrl+Alt+T, since most browsers keep Ctrl+T for a new
+tab; also Edit ▸ Free Transform) frames the selection whether or not transform
+controls are shown:
+
+- Drag a handle to scale (corners keep proportions; Shift frees them, Alt scales from
+  the centre), drag outside the frame to rotate (Shift: 15° steps), drag inside to move.
+- Ctrl-drag a corner to distort, Ctrl-drag a side to skew, Ctrl+Alt+Shift-drag a
+  corner for perspective.
+- Right-click for Scale, Rotate, Skew, Distort, Perspective, Warp, Rotate 180° / 90°
+  and Flip horizontal / vertical. Warp bends one layer with a 4×4 Bézier mesh or a
+  preset (Arc, Arch, Bulge, Flag, Wave, Fish, Rise, Inflate, Squeeze, Twist…).
+- The options bar shows X / Y, W / H %, angle and skew to type exact values.
+- Enter applies (one undo step), Esc cancels. Edit ▸ Transform ▸ Rotate / Flip apply
+  straight away.
+
+Transforms are non-destructive and work on every layer type: flips, `distort` (a
+corner quad covering skew, distort and perspective) and `warp` are stored on the layer
+and rendered identically on screen, in print and in the pixel compositor
+(`src/lib/transform.ts`).
+
 ## Selections
 
 A selection is a soft (anti-aliased, featherable) pixel mask over the whole label,

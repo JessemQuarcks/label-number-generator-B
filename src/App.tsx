@@ -72,12 +72,29 @@ import {
   UNSUPPORTED_IMAGE,
 } from "./lib/imageFiles";
 import type { MenuCommands, MenuContext } from "./lib/menus";
-import { buildEffectMenu, shapeItems } from "./lib/menus";
+import { buildEffectMenu, fillOrAdjustmentItems, shapeItems } from "./lib/menus";
+import { adjustmentDef, createAdjustment } from "./lib/adjustments";
+import type { Histogram } from "./lib/histogram";
+import { computeHistogram, equalizeLut } from "./lib/histogram";
+import { composeRgba } from "./lib/selection/compose";
 import BrushPanel from "./components/BrushPanel";
-import type { EffectKind, LayerEffect, RasterElement } from "./types";
+import type { AdjustmentKind, EffectKind, LayerEffect, RasterElement } from "./types";
 import { createEffect, duplicateEffect, presetEffects, supportsEffects } from "./lib/effects";
 import { expandSelection, itemBounds, membersOf, topLevelItems } from "./lib/layers";
 import { nextShape, shapeDef } from "./lib/shapes";
+import type { TransformMode, TransformSession } from "./lib/freeTransform";
+import {
+  beginTransform,
+  canWarp,
+  flipSession,
+  isChanged,
+  previewElements,
+  resetSession,
+  rotateSession,
+  setWarpStyle,
+  transformPatches,
+} from "./lib/freeTransform";
+import type { MoveToolPrefs } from "./lib/workspace";
 
 const shapeLabel = (kind: Parameters<typeof shapeDef>[0]) => shapeDef(kind).label;
 import { stepBrushSize } from "./lib/brush";
@@ -88,6 +105,8 @@ import {
   buildMaskMenu,
   buildMenuBar,
   buildToolMenu,
+  buildTransformMenu,
+  layerPickerItems,
   newDesignItems,
 } from "./lib/menus";
 
@@ -189,7 +208,8 @@ function App() {
   const [crop, setCrop] = useState<CropSession | null>(null);
   const [cropRatioKey, setCropRatioKey] = useState("free");
   const [focusContentNonce, setFocusContentNonce] = useState(0);
-  const [autoSelect, setAutoSelect] = useState<"layer" | "group">("layer");
+  /** The running Free Transform (Ctrl+T), if any. */
+  const [transform, setTransform] = useState<TransformSession | null>(null);
 
   const importRef = useRef<HTMLInputElement>(null);
   const placeRef = useRef<HTMLInputElement>(null);
@@ -404,8 +424,9 @@ function App() {
     if (family) setFamilyTools((f) => (f[family.id] === next ? f : { ...f, [family.id]: next }));
     if (next === tool) return;
     // Leaving the crop tool keeps the crop, as switching tools does in
-    // desktop editors; Esc is the way to throw it away.
+    // desktop editors; Esc is the way to throw it away. Free Transform too.
     if (tool === "crop" && crop) commitCrop();
+    if (transform) commitTransform();
     setToolState(next);
     setContextMenu(null);
     if (next === "crop" && selected?.type === "image" && selected.src && selectedCount === 1) {
@@ -413,6 +434,88 @@ function App() {
       setCrop({ id: selected.id, crop: selected.crop ?? { ...NO_CROP }, ratio: null });
     }
   };
+
+  /* ---------------------------------------------------------------------
+   * Free Transform (Ctrl+T)
+   * ------------------------------------------------------------------ */
+
+  const moveTool = ws.moveTool;
+  const setMoveTool = (patch: Partial<MoveToolPrefs>) => updateWs((p) => ({ moveTool: { ...p.moveTool, ...patch } }));
+  const selectionKey = `${activeDesign.id}:${selectedIds.join("|")}`;
+
+  /** Write a session's result to the design as one undo step, and end it. */
+  const commitTransform = useCallback(
+    (session: TransformSession | null = transform) => {
+      if (!session) return;
+      setTransform(null);
+      if (session.designId !== activeDesign.id) return;
+      // Layers that vanished meanwhile (deleted, undone) are left alone.
+      const live = new Set(activeDesign.elements.map((e) => e.id));
+      const patches = Object.fromEntries(Object.entries(transformPatches(session)).filter(([id]) => live.has(id)));
+      if (isChanged(session) && Object.keys(patches).length) patchElements(patches, `transform:${Date.now()}`);
+    },
+    [transform, activeDesign, patchElements]
+  );
+
+  const cancelTransform = () => setTransform(null);
+
+  /** A session on the current selection, or null (with a message) if there is nothing to transform. */
+  const newSession = (mode: TransformMode): TransformSession | null => {
+    const ids = expandSelection(selectedIds, layerState);
+    if (ids.length === 0) {
+      notify("info", "Select a layer to transform.");
+      return null;
+    }
+    const session = beginTransform(activeDesign.elements, ids, { designId: activeDesign.id, selectionKey, mode });
+    if (!session) notify("info", "Adjustment layers have no box to transform — select another layer.");
+    return session;
+  };
+
+  /** Start Free Transform, or switch the running one to another mode. */
+  const startTransform = (mode: TransformMode = "free") => {
+    if (transform) {
+      if (mode === "warp" && !canWarp(transform)) {
+        notify("info", "Warp works on one layer at a time.");
+        return;
+      }
+      setTransform(mode === "warp" && !transform.warp ? setWarpStyle({ ...transform, mode }, "custom") : { ...transform, mode });
+      return;
+    }
+    if (crop) commitCrop();
+    const session = newSession(mode);
+    if (!session) return;
+    if (mode === "warp" && session.originals.length > 1) notify("info", "Warp works on one layer at a time.");
+    setToolState("move");
+    setContextMenu(null);
+    setTransform(session.mode === "warp" && !session.warp ? setWarpStyle(session, "custom") : session);
+  };
+
+  /**
+   * Rotate or flip: inside a transform it joins the session; otherwise it
+   * applies straight away, as Edit ▸ Transform ▸ Rotate 90° does.
+   */
+  const transformNow = (op: (s: TransformSession) => TransformSession) => {
+    if (transform) {
+      setTransform(op(transform));
+      return;
+    }
+    const session = newSession("free");
+    if (session) commitTransform(op(session));
+  };
+
+  // Free Transform belongs to one selection in one design: picking other
+  // layers applies it (as in Photoshop); switching designs drops it.
+  useEffect(() => {
+    if (!transform) return;
+    if (transform.designId !== activeDesign.id) setTransform(null);
+    else if (transform.selectionKey !== selectionKey) commitTransform();
+  }, [transform, activeDesign.id, selectionKey, commitTransform]);
+
+  /** The design as the canvas should show it: with the transform previewed. */
+  const canvasDesign = useMemo(
+    () => (transform ? { ...activeDesign, elements: previewElements(activeDesign.elements, transform) } : activeDesign),
+    [activeDesign, transform]
+  );
 
   /* ---------------------------------------------------------------------
    * Creating layers
@@ -683,6 +786,46 @@ function App() {
     return { ...base, id, name: `Layer ${n}` };
   };
 
+  /**
+   * The histogram of what an adjustment layer sees: the visible layers
+   * beneath it (just the one directly beneath, when clipped), or the whole
+   * label for a layer not yet added.
+   */
+  const sampleBelow = async (id?: string): Promise<Histogram | null> => {
+    const design = activeDesign;
+    const index = id ? design.elements.findIndex((e) => e.id === id) : design.elements.length;
+    if (index < 0) return null;
+    const self = design.elements[index];
+    const clipped = self?.type === "adjustment" && self.clip;
+    const pxPerMm = Math.min(4, 600 / Math.max(design.width, design.height, 1));
+    const rgba = await composeRgba(design, {
+      pxPerMm,
+      number: state.print.startNumber,
+      background: !clipped,
+      include: (_el, i) => (clipped ? i === index - 1 : i < index),
+    });
+    return rgba ? computeHistogram(rgba.data) : null;
+  };
+
+  /** A fill or adjustment layer above the selection, opened for editing. */
+  const newAdjustmentLayer = async (adjustmentKind: AdjustmentKind) => {
+    const def = adjustmentDef(adjustmentKind);
+    let adjustment = createAdjustment(adjustmentKind);
+    if (adjustment.kind === "equalize") {
+      // Equalize is computed from what it sits on.
+      const h = await sampleBelow();
+      if (h && h.total) adjustment = { ...adjustment, lut: equalizeLut(h) };
+    }
+    const n = activeDesign.elements.filter((e) => e.type === "adjustment" && e.adjustment.kind === adjustmentKind).length + 1;
+    const name = n > 1 ? `${def.label} ${n}` : def.label;
+    const id = addElement("adjustment", { name, adjustment } as Partial<LabelElement>);
+    if (!id) {
+      notify("error", "This design has reached its layer limit.");
+      return;
+    }
+    openProperties("adjustment", "adjustment");
+  };
+
   const brush = ws.toolDefaults.brush;
   const setBrush = (patch: Partial<typeof brush>) => setToolDefaults("brush", patch);
 
@@ -899,8 +1042,9 @@ function App() {
     },
     print: () => void handlePrint(),
 
-    undo,
-    redo,
+    // Undo during Free Transform throws the transform away first.
+    undo: () => (transform ? cancelTransform() : undo()),
+    redo: () => (transform ? cancelTransform() : redo()),
     duplicate: () => duplicateElements(selectedIds),
     deleteSelection,
     selectAll,
@@ -919,6 +1063,10 @@ function App() {
 
     addLayer: (type) => createLayer(type, null),
     newPixelLayer: () => void newPixelLayer(),
+    newAdjustmentLayer: (k) => void newAdjustmentLayer(k),
+    toggleClip: () => {
+      if (selected?.type === "adjustment") patchElement(selected.id, { clip: selected.clip ? undefined : true } as Partial<LabelElement>);
+    },
     group: groupSelected,
     ungroup: ungroupSelected,
     setShapeKind: (shapeKind) => {
@@ -968,6 +1116,14 @@ function App() {
     deleteMask,
     editMask: () => (maskLayer ? setMaskTarget(null) : editMask()),
 
+    transform: (mode) => startTransform(mode),
+    transformRotate: (deg) => transformNow((s) => rotateSession(s, deg)),
+    transformFlip: (axis) => transformNow((s) => flipSession(s, axis)),
+    applyTransform: () => commitTransform(),
+    cancelTransform,
+    resetTransform: () => transform && setTransform(resetSession(transform)),
+    warpStyle: (style) => transform && setTransform(setWarpStyle({ ...transform, mode: "warp" }, style)),
+
     generativeFill: () => openAiPanel(),
     generativeRemove: () => void gen.remove(),
     generativeExpand: () => selected?.type === "image" && setDialog({ kind: "expand", id: selected.id }),
@@ -995,6 +1151,9 @@ function App() {
     canReselect: sel.canReselect,
     aiCan: ai.can,
     maskTarget: maskLayer?.id ?? null,
+    transform: transform
+      ? { mode: transform.mode, canWarp: canWarp(transform), warpStyle: transform.warp?.style ?? null }
+      : null,
   };
 
   const openContextMenu = (event: React.MouseEvent, items: ContextMenuState["items"], label: string) => {
@@ -1004,24 +1163,48 @@ function App() {
 
   // The context menu reads the selection after onSelect has run, so build it
   // on the next render rather than from this render's (stale) closure.
-  const [pendingMenu, setPendingMenu] = useState<{ x: number; y: number; target: "layer" | "canvas" | "mask" } | null>(
-    null
-  );
+  const [pendingMenu, setPendingMenu] = useState<{
+    x: number;
+    y: number;
+    target: "layer" | "canvas" | "mask" | "transform";
+    /** Move tool: the layers under the pointer, offered as a picker. */
+    hits?: string[];
+  } | null>(null);
   useEffect(() => {
     if (!pendingMenu) return;
-    const items =
-      pendingMenu.target === "layer"
-        ? buildLayerMenu(menuCtx)
-        : pendingMenu.target === "mask"
-          ? buildMaskMenu(menuCtx)
-          : buildCanvasMenu(menuCtx);
+    const actions =
+      pendingMenu.target === "transform"
+        ? buildTransformMenu(menuCtx)
+        : pendingMenu.target === "layer"
+          ? buildLayerMenu(menuCtx)
+          : pendingMenu.target === "mask"
+            ? buildMaskMenu(menuCtx)
+            : buildCanvasMenu(menuCtx);
+    const picker = layerPickerItems(
+      (pendingMenu.hits ?? [])
+        .map((id) => activeDesign.elements.find((e) => e.id === id))
+        .filter((e): e is LabelElement => !!e),
+      selectedIds,
+      (id) => {
+        setMaskTarget(null);
+        setSelection([id]);
+      }
+    );
+    const items = picker.length && actions.length ? [...picker, { kind: "separator" as const }, ...actions] : [...picker, ...actions];
     setPendingMenu(null);
     if (items.length) {
       setContextMenu({
         x: pendingMenu.x,
         y: pendingMenu.y,
         items,
-        label: pendingMenu.target === "layer" ? "Layer actions" : pendingMenu.target === "mask" ? "Mask actions" : "Canvas actions",
+        label:
+          pendingMenu.target === "transform"
+            ? "Transform options"
+            : pendingMenu.target === "layer"
+              ? "Layer actions"
+              : pendingMenu.target === "mask"
+                ? "Mask actions"
+                : "Canvas actions",
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1043,9 +1226,28 @@ function App() {
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key;
 
+    // Free Transform owns Enter (apply), Esc (cancel) and undo while it runs.
+    if (transform && !mod) {
+      if (key === "Enter") {
+        event.preventDefault();
+        commitTransform();
+        return;
+      }
+      if (key === "Escape") {
+        if (contextMenu) setContextMenu(null);
+        else cancelTransform();
+        return;
+      }
+      if (key === "Delete" || key === "Backspace") return;
+    }
+
     if (mod) {
       const lower = key.toLowerCase();
       const handled = (() => {
+        // Ctrl+T, as in every design app. Browsers keep Ctrl+T for a new tab
+        // in an ordinary window, so Ctrl+Alt+T (Photopea's choice) works too.
+        if (event.code === "KeyT" && !event.shiftKey) return startTransform("free"), true;
+        if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
         if (lower === "z" && event.shiftKey) return redo(), true;
         if (lower === "z") return undo(), true;
         if (lower === "y") return redo(), true;
@@ -1291,6 +1493,7 @@ function App() {
               }}
               onGroup={groupSelected}
               onNewPixelLayer={() => void newPixelLayer()}
+              onNewAdjustment={(e) => openContextMenu(e, fillOrAdjustmentItems(cmd), "New fill or adjustment layer")}
               onDelete={deleteSelection}
               onEffectToggle={toggleEffect}
               onEffectDuplicate={copyEffect}
@@ -1337,6 +1540,7 @@ function App() {
             selectedCount > 1 ? `${selectedCount} items` : selectedGroup ? "Group" : selected ? undefined : "Label",
           content: (
             <Properties
+              onSampleBelow={sampleBelow}
               design={activeDesign}
               selected={selected}
               selectedCount={selectedCount}
@@ -1497,11 +1701,17 @@ function App() {
     );
   };
 
-  const hint = crop
+  const hint = transform
+    ? transform.mode === "warp"
+      ? "Warp: drag the points to bend the layer, or pick a style in the options bar · Enter applies · Esc cancels"
+      : "Drag a handle to scale (Shift: free, Alt: from centre) · drag outside to rotate · Ctrl-drag a corner to distort, a side to skew · right-click for more · Enter applies · Esc cancels"
+    : crop
     ? "Drag the handles to crop · drag inside to reposition · Enter applies · Esc cancels"
     : maskLayer && (effectiveTool === "brush" || effectiveTool === "eraser")
       ? `Painting on the mask of "${maskLayer.name}" · white (brush colour) reveals, black hides · X swaps · click the layer name to paint pixels`
-      : toolById(effectiveTool).hint;
+      : effectiveTool === "move" && !moveTool.autoSelect
+        ? "Auto-select is off: drag anywhere to move the selected layers · Ctrl-click picks a layer · right-click lists the layers under the pointer · Ctrl+T transforms"
+        : toolById(effectiveTool).hint;
 
   return (
     <>
@@ -1556,8 +1766,8 @@ function App() {
               type="button"
               title="Undo (Ctrl+Z)"
               aria-label="Undo"
-              disabled={!canUndo}
-              onClick={undo}
+              disabled={!canUndo && !transform}
+              onClick={cmd.undo}
               className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--text-dim)] hover:bg-[var(--surface-3)] hover:text-[var(--text)] disabled:opacity-30"
             >
               <Icon name="undo" />
@@ -1566,8 +1776,8 @@ function App() {
               type="button"
               title="Redo (Ctrl+Shift+Z)"
               aria-label="Redo"
-              disabled={!canRedo}
-              onClick={redo}
+              disabled={!canRedo && !transform}
+              onClick={cmd.redo}
               className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--text-dim)] hover:bg-[var(--surface-3)] hover:text-[var(--text)] disabled:opacity-30"
             >
               <Icon name="redo" />
@@ -1597,8 +1807,24 @@ function App() {
             selected={selected}
             selectedCount={alignBoxes.length}
             fontOptions={fontOptions}
-            autoSelect={autoSelect}
-            onAutoSelect={setAutoSelect}
+            moveTool={moveTool}
+            onMoveTool={setMoveTool}
+            onFreeTransform={() => startTransform("free")}
+            transform={
+              transform
+                ? {
+                    session: transform,
+                    onChange: setTransform,
+                    onMode: (m) => startTransform(m),
+                    onWarpStyle: (style, bend) => setTransform(setWarpStyle({ ...transform, mode: "warp" }, style, bend)),
+                    onRotate: (deg) => setTransform(rotateSession(transform, deg)),
+                    onFlip: (axis) => setTransform(flipSession(transform, axis)),
+                    onReset: () => setTransform(resetSession(transform)),
+                    onApply: () => commitTransform(),
+                    onCancel: cancelTransform,
+                  }
+                : null
+            }
             onShowBrushPanel={() => revealPanel("brush")}
             toolDefaults={ws.toolDefaults}
             onToolDefaults={setToolDefaults}
@@ -1690,7 +1916,7 @@ function App() {
             )}
             <div className="relative min-h-0 flex-1">
               <Canvas
-                design={activeDesign}
+                design={canvasDesign}
                 previewNumber={state.print.startNumber}
                 selectedIds={selectedIds}
                 scale={scale}
@@ -1711,9 +1937,14 @@ function App() {
                 onStartCrop={startCrop}
                 onZoomStep={(direction, x, y) => stepZoom(zoomOutMode ? (-direction as 1 | -1) : direction, x, y)}
                 onZoomBy={zoomBy}
-                onContextMenu={(e, id) => setPendingMenu({ x: e.clientX, y: e.clientY, target: id ? "layer" : "canvas" })}
+                onContextMenu={(e, id, hits) =>
+                  setPendingMenu({ x: e.clientX, y: e.clientY, target: id ? "layer" : "canvas", hits })
+                }
                 onDropFiles={(files, at, targetId) => void placeFiles(files, at, targetId)}
-                autoSelect={autoSelect}
+                moveOptions={moveTool}
+                transform={transform}
+                onTransformChange={setTransform}
+                onTransformMenu={(e) => setPendingMenu({ x: e.clientX, y: e.clientY, target: "transform" })}
                 brush={brush}
                 onBeginPaint={beginPaint}
                 onCommitPaint={commitPaint}

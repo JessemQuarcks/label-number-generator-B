@@ -1,4 +1,5 @@
-import type { CSSProperties } from "react";
+import { useId } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Border, LabelDesign, LabelElement, Typography } from "../types";
 import { PX_PER_MM } from "../lib/units";
 import { formatNumber } from "../lib/numbering";
@@ -8,6 +9,11 @@ import { maskStyle } from "../lib/masks";
 import { isEffectivelyVisible } from "../lib/layers";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
 import type { LayerGroup, ShapeElement } from "../types";
+import { adjustmentFilter, fillLayerStyle, isAdjustmentLayer } from "../lib/adjustments";
+import { cssBlendMode, layerStyleFilter } from "../lib/layerStyle";
+import { safeId } from "../lib/filterGraph";
+import { frameTransformCss } from "../lib/transform";
+import { warpFilter } from "../lib/warpRender";
 
 const mm = (value: number): string => `${value}mm`;
 
@@ -41,22 +47,33 @@ const typographyToCss = (t: Typography): CSSProperties => ({
 });
 
 /** Absolute placement shared by every element type. */
-const frameStyle = (el: LabelElement): CSSProperties => ({
+const frameStyle = (el: LabelElement, styleFilter?: string, warp?: string): CSSProperties => ({
   ...(el.opacity !== undefined && el.opacity !== 100 ? { opacity: el.opacity / 100 } : {}),
   // Images and pixel layers are masked on the picture inside the frame, so
   // effects such as a drop shadow follow the masked shape (Photoshop applies
   // layer styles after the mask). Other layers are masked as a whole box.
   ...(el.type !== "image" && el.type !== "raster" ? maskStyle(el.mask) : {}),
-  // Effects apply to the whole layer, after any crop.
-  ...("effects" in el && el.effects ? { filter: effectsToCss(el.effects) } : {}),
+  // Effects apply to the whole layer, after any crop; the layer style
+  // (shadows, glows, overlays, stroke…) applies after them, as in Photoshop.
+  ...(() => {
+    const parts = [
+      // A warp bends the layer first; effects and styles follow its new shape.
+      warp ? `url(#${warp})` : undefined,
+      "effects" in el && el.effects ? effectsToCss(el.effects) : undefined,
+      styleFilter ? `url(#${styleFilter})` : undefined,
+    ].filter(Boolean);
+    return parts.length ? { filter: parts.join(" ") } : {};
+  })(),
+  // The blend mode composites with everything beneath, inside the label.
+  ...(cssBlendMode(el.layerStyle?.blendMode) ? { mixBlendMode: cssBlendMode(el.layerStyle?.blendMode) as CSSProperties["mixBlendMode"] } : {}),
   position: "absolute",
   left: mm(el.x),
   top: mm(el.y),
   width: mm(el.width),
   height: mm(el.height),
-  transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
-  // Rotating about the centre keeps x/y meaning "where the box sits".
-  transformOrigin: "center center",
+  // Rotation, flips and skew/distort/perspective. Rotating about the centre
+  // keeps x/y meaning "where the box sits".
+  ...frameTransformCss(el, PX_PER_MM),
   overflow: "hidden",
 });
 
@@ -105,12 +122,16 @@ interface ElementViewProps {
   number: number;
   hidePlaceholders: boolean;
   groups?: LayerGroup[];
+  /** Id of this layer's layer-style filter, if it has one. */
+  styleFilter?: string;
+  /** Id of this layer's warp filter, if it is warped. */
+  warpFilterId?: string;
 }
 
-const ElementView = ({ element, number, hidePlaceholders, groups }: ElementViewProps) => {
+const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId }: ElementViewProps) => {
   // A hidden group hides everything inside it.
   if (!isEffectivelyVisible(element, groups)) return null;
-  const frame = frameStyle(element);
+  const frame = frameStyle(element, styleFilter, warpFilterId);
 
   switch (element.type) {
     case "text":
@@ -200,7 +221,74 @@ const ElementView = ({ element, number, hidePlaceholders, groups }: ElementViewP
           />
         </div>
       );
+    case "adjustment": {
+      // Adjustment layers draw nothing themselves — Label wraps the layers
+      // beneath them in their filter. Fill layers paint their box.
+      const fill = fillLayerStyle(element);
+      return fill ? <div style={{ ...frame, ...fill }} data-fill-layer="" /> : null;
+    }
   }
+};
+
+/**
+ * The label's layers, bottom to top, with adjustment layers applied: each
+ * one wraps everything beneath it (or, clipped, just the layer directly
+ * beneath) in its SVG filter. Returns the nodes and the filter markup.
+ */
+const renderStack = (
+  design: LabelDesign,
+  number: number,
+  hidePlaceholders: boolean,
+  uid: string
+): { nodes: ReactNode[]; defs: string[] } => {
+  const defs: string[] = [];
+  // With adjustment layers present, the paper colour becomes a real layer at
+  // the bottom so adjustments change it too (otherwise the box's own
+  // background is enough, and the DOM stays as simple as before).
+  const paper = design.elements.some((e) => isAdjustmentLayer(e) && isEffectivelyVisible(e, design.groups));
+  let nodes: ReactNode[] = paper
+    ? [<div key="__paper" aria-hidden="true" style={{ position: "absolute", inset: 0, backgroundColor: design.background }} />]
+    : [];
+  for (const element of design.elements) {
+    if (!isEffectivelyVisible(element, design.groups)) continue;
+    if (isAdjustmentLayer(element)) {
+      const id = `${uid}-adj-${safeId(element.id)}`;
+      const filter = adjustmentFilter(id, element, design.width, design.height);
+      if (!filter) continue;
+      defs.push(filter);
+      const wrap = (children: ReactNode[]) => (
+        <div key={`adj-${element.id}`} data-adjustment={element.adjustment.kind} style={{ position: "absolute", inset: 0, filter: `url(#${id})` }}>
+          {children}
+        </div>
+      );
+      if (element.clip) {
+        // Clipped: just the layer directly beneath (never the paper).
+        const below = nodes.length > 1 ? nodes.pop() : undefined;
+        if (below) nodes.push(wrap([below]));
+      } else {
+        nodes = [wrap(nodes)];
+      }
+      continue;
+    }
+    const styleId = `${uid}-ls-${safeId(element.id)}`;
+    const styleFilter = layerStyleFilter(styleId, element);
+    if (styleFilter) defs.push(styleFilter);
+    const warpId = `${uid}-wp-${safeId(element.id)}`;
+    const warp = warpFilter(warpId, element);
+    if (warp) defs.push(warp);
+    nodes.push(
+      <ElementView
+        key={element.id}
+        element={element}
+        number={number}
+        hidePlaceholders={hidePlaceholders}
+        groups={design.groups}
+        styleFilter={styleFilter ? styleId : undefined}
+        warpFilterId={warp ? warpId : undefined}
+      />
+    );
+  }
+  return { nodes, defs };
 };
 
 export interface LabelProps {
@@ -226,6 +314,8 @@ const Label = ({
   className,
 }: LabelProps) => {
   const hasBorder = design.border.style !== "none" && design.border.width > 0;
+  const uid = safeId(useId());
+  const { nodes, defs } = renderStack(design, number, hidePlaceholders, uid);
 
   const inner = (
     <div
@@ -237,17 +327,21 @@ const Label = ({
         backgroundColor: design.background,
         borderRadius: mm(design.border.radius),
         overflow: "hidden",
+        // Blend modes composite with this label's layers, never the page.
+        isolation: "isolate",
       }}
     >
-      {design.elements.map((element) => (
-        <ElementView
-          key={element.id}
-          element={element}
-          number={number}
-          hidePlaceholders={hidePlaceholders}
-          groups={design.groups}
+      {defs.length > 0 && (
+        <svg
+          aria-hidden="true"
+          width="0"
+          height="0"
+          style={{ position: "absolute", width: 0, height: 0 }}
+          // Built from validated numbers and colours only (see filterGraph).
+          dangerouslySetInnerHTML={{ __html: `<defs>${defs.join("")}</defs>` }}
         />
-      ))}
+      )}
+      {nodes}
       {/* The border is drawn as an inset overlay rather than a CSS border on
           the label box, so the label keeps its exact declared physical size
           and element coordinates stay measured from the true edge. */}

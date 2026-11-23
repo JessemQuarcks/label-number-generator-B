@@ -1,3 +1,4 @@
+import { normalizeAdjustment, normalizeLayerStyle } from "./styleStorage";
 import type {
   AppState,
   Border,
@@ -36,6 +37,8 @@ import { SHAPE_KINDS } from "./shapes";
 import { RASTER_MAX_PX } from "./raster";
 import { canonicalize } from "./layers";
 import { isMaskSrc, MASK_MAX_PX } from "./masks";
+import { hasDistort, isFlatGrid, WARP_STYLES } from "./transform";
+import type { Warp, WarpStyle } from "../types";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -205,9 +208,32 @@ const normalizeGroup = (value: unknown): LayerGroup | null => {
   };
 };
 
+/** A finite fraction of the box, within reason (a corner may be pulled well outside it). */
+const asFraction = (v: unknown) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 50;
+
+const normalizeDistort = (value: unknown): number[] | undefined => {
+  if (!Array.isArray(value) || value.length !== 8 || !value.every(asFraction)) return undefined;
+  const distort = value as number[];
+  return hasDistort({ distort }) ? distort.slice() : undefined;
+};
+
+const WARP_STYLE_VALUES = WARP_STYLES.map((w) => w.value) as WarpStyle[];
+
+const normalizeWarp = (value: unknown): Warp | undefined => {
+  if (!isRecord(value)) return undefined;
+  const grid = value.grid;
+  if (!Array.isArray(grid) || grid.length !== 32 || !grid.every(asFraction)) return undefined;
+  if (isFlatGrid(grid as number[])) return undefined;
+  return {
+    style: asEnum(value.style, WARP_STYLE_VALUES, "custom"),
+    bend: Math.min(Math.max(asNumber(value.bend, 0), -100), 100),
+    grid: (grid as number[]).slice(),
+  };
+};
+
 const normalizeElement = (value: unknown): LabelElement | null => {
   if (!isRecord(value)) return null;
-  const type = asEnum(value.type, ["text", "number", "image", "shape", "raster"] as const, "text");
+  const type = asEnum(value.type, ["text", "number", "image", "shape", "raster", "adjustment"] as const, "text");
 
   const base = {
     id: asString(value.id, newId(), 100) || newId(),
@@ -225,6 +251,21 @@ const normalizeElement = (value: unknown): LabelElement | null => {
     ...(() => {
       const mask = normalizeMask(value.mask);
       return mask ? { mask } : {};
+    })(),
+    ...(() => {
+      const layerStyle = normalizeLayerStyle(value.layerStyle);
+      return layerStyle ? { layerStyle } : {};
+    })(),
+    // Transform fields are only written when set, so plain layers round-trip unchanged.
+    ...(value.flipX === true ? { flipX: true } : {}),
+    ...(value.flipY === true ? { flipY: true } : {}),
+    ...(() => {
+      const distort = normalizeDistort(value.distort);
+      return distort ? { distort } : {};
+    })(),
+    ...(() => {
+      const warp = normalizeWarp(value.warp);
+      return warp ? { warp } : {};
     })(),
   };
 
@@ -258,8 +299,6 @@ const normalizeElement = (value: unknown): LabelElement | null => {
         // default case round-trip unchanged.
         ...(crop ? { crop } : {}),
         ...(effects ? { effects } : {}),
-        ...(value.flipX === true ? { flipX: true } : {}),
-        ...(value.flipY === true ? { flipY: true } : {}),
         ...(() => {
           const generative = normalizeGenerative(value.generative);
           return generative ? { generative } : {};
@@ -291,6 +330,17 @@ const normalizeElement = (value: unknown): LabelElement | null => {
         pxWidth: Math.min(Math.max(asInteger(value.pxWidth, 1, 1), 1), RASTER_MAX_PX),
         pxHeight: Math.min(Math.max(asInteger(value.pxHeight, 1, 1), 1), RASTER_MAX_PX),
         ...(effects ? { effects } : {}),
+      };
+    }
+    case "adjustment": {
+      const adjustment = normalizeAdjustment(value.adjustment);
+      // An adjustment layer of an unknown kind can't be drawn; drop it.
+      if (!adjustment) return null;
+      return {
+        ...base,
+        type: "adjustment",
+        adjustment,
+        ...(value.clip === true ? { clip: true } : {}),
       };
     }
   }

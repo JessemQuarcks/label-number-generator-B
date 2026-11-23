@@ -12,10 +12,16 @@ import { isCropped } from "./imageEdit";
 import { EFFECT_DEFS, EFFECT_PRESETS, supportsEffects } from "./effects";
 import type { ShapeKind } from "../types";
 import { SHAPES } from "./shapes";
+import type { AdjustmentKind } from "../types";
+import { ADJUSTMENT_GROUPS, FILL_DEFS, isAdjustmentLayer } from "./adjustments";
 import type { ModifyKind } from "./selection/useSelection";
 import type { AddMaskKind } from "./layerOps";
 import type { Capability } from "./ai/types";
 import { TOOL_FAMILIES } from "./tools";
+import type { TransformMode } from "./freeTransform";
+import { TRANSFORM_MODES } from "./freeTransform";
+import type { WarpStyle } from "../types";
+import { WARP_STYLES } from "./transform";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -57,6 +63,10 @@ export interface MenuCommands {
 
   addLayer: (type: "text" | "number" | "shape") => void;
   newPixelLayer: () => void;
+  /** Add a fill or adjustment layer above the selection. */
+  newAdjustmentLayer: (kind: AdjustmentKind) => void;
+  /** Toggle "clip to layer below" on the selected adjustment layer. */
+  toggleClip: () => void;
   group: () => void;
   ungroup: () => void;
   setShapeKind: (kind: ShapeKind) => void;
@@ -105,6 +115,17 @@ export interface MenuCommands {
   deleteMask: () => void;
   editMask: () => void;
 
+  // Free Transform.
+  /** Start Free Transform on the selection, in a mode (or switch mode mid-transform). */
+  transform: (mode: TransformMode) => void;
+  /** Rotate the selection (or the running transform) by 90/-90/180 degrees. */
+  transformRotate: (deg: number) => void;
+  transformFlip: (axis: "x" | "y") => void;
+  applyTransform: () => void;
+  cancelTransform: () => void;
+  resetTransform: () => void;
+  warpStyle: (style: WarpStyle) => void;
+
   // Generative AI.
   generativeFill: () => void;
   generativeRemove: () => void;
@@ -132,6 +153,8 @@ export interface MenuContext {
   cmd: MenuCommands;
   /** A pixel selection exists. */
   hasPixelSelection: boolean;
+  /** The running Free Transform, if any. */
+  transform: { mode: TransformMode; canWarp: boolean; warpStyle: WarpStyle | null } | null;
   canReselect: boolean;
   /** Whether the local AI server can do this right now. */
   aiCan: (capability: Capability) => boolean;
@@ -191,6 +214,24 @@ const alignItems = (ctx: MenuContext, toLabel: boolean, disabled: boolean): Menu
 ];
 
 /** Effects work on images and pixel layers. */
+/** Photoshop's "New Fill Layer" entries. */
+export const fillLayerItems = (cmd: MenuCommands): MenuEntry[] =>
+  FILL_DEFS.map((d) => ({ label: `${d.label}…`, onSelect: () => cmd.newAdjustmentLayer(d.kind) }));
+
+/** Photoshop's "New Adjustment Layer" entries, in its groups. */
+export const adjustmentLayerItems = (cmd: MenuCommands): MenuEntry[] =>
+  ADJUSTMENT_GROUPS.flatMap((group, i) => [
+    ...(i > 0 ? [sep] : []),
+    ...group.map((d) => ({ label: `${d.label}…`, onSelect: () => cmd.newAdjustmentLayer(d.kind) })),
+  ]);
+
+/** Both, as the Layers panel's half-circle button shows them. */
+export const fillOrAdjustmentItems = (cmd: MenuCommands): MenuEntry[] => [
+  ...fillLayerItems(cmd),
+  sep,
+  ...adjustmentLayerItems(cmd),
+];
+
 const effectItems = (ctx: MenuContext): MenuEntry[] => {
   const layer = ctx.selected && supportsEffects(ctx.selected) && ctx.selectedCount === 1 ? ctx.selected : null;
   const none = !layer;
@@ -299,6 +340,88 @@ const imageItems = (ctx: MenuContext): MenuEntry[] => {
   ];
 };
 
+/**
+ * Transform commands, as in Photoshop's Edit ▸ Transform: the modes start
+ * Free Transform (or switch it), rotations and flips apply straight away.
+ */
+export const transformItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd } = ctx;
+  const none = ctx.selectedCount === 0 && !ctx.transform;
+  const multi = ctx.selectedCount > 1 || ctx.groupSelected;
+  return [
+    ...TRANSFORM_MODES.filter((m) => m.value !== "free").map((m) => ({
+      label: m.label,
+      onSelect: () => cmd.transform(m.value),
+      checked: ctx.transform ? ctx.transform.mode === m.value : undefined,
+      disabled: none || (m.value === "warp" && (ctx.transform ? !ctx.transform.canWarp : multi)),
+    })),
+    sep,
+    { label: "Rotate 180°", onSelect: () => cmd.transformRotate(180), disabled: none },
+    { label: "Rotate 90° clockwise", onSelect: () => cmd.transformRotate(90), disabled: none },
+    { label: "Rotate 90° counter-clockwise", onSelect: () => cmd.transformRotate(-90), disabled: none },
+    sep,
+    { label: "Flip horizontal", onSelect: () => cmd.transformFlip("x"), disabled: none },
+    { label: "Flip vertical", onSelect: () => cmd.transformFlip("y"), disabled: none },
+  ];
+};
+
+/** Right-click while Free Transform is running. */
+export const buildTransformMenu = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd } = ctx;
+  const t = ctx.transform;
+  if (!t) return [];
+  return [
+    { kind: "heading", label: "Transform" },
+    ...TRANSFORM_MODES.map((m) => ({
+      label: m.label,
+      onSelect: () => cmd.transform(m.value),
+      checked: t.mode === m.value,
+      disabled: m.value === "warp" && !t.canWarp,
+    })),
+    ...(t.mode === "warp"
+      ? [
+          {
+            kind: "submenu" as const,
+            label: "Warp style",
+            items: WARP_STYLES.map((w) => ({
+              label: w.label,
+              checked: (t.warpStyle ?? "custom") === w.value,
+              onSelect: () => cmd.warpStyle(w.value),
+            })),
+          },
+        ]
+      : []),
+    sep,
+    { label: "Rotate 180°", onSelect: () => cmd.transformRotate(180) },
+    { label: "Rotate 90° clockwise", onSelect: () => cmd.transformRotate(90) },
+    { label: "Rotate 90° counter-clockwise", onSelect: () => cmd.transformRotate(-90) },
+    sep,
+    { label: "Flip horizontal", onSelect: () => cmd.transformFlip("x") },
+    { label: "Flip vertical", onSelect: () => cmd.transformFlip("y") },
+    sep,
+    { label: "Reset", onSelect: cmd.resetTransform },
+    { label: "Apply", shortcut: "Enter", onSelect: cmd.applyTransform },
+    { label: "Cancel", shortcut: "Esc", onSelect: cmd.cancelTransform },
+  ];
+};
+
+/** The Move tool's layer picker: every layer under the pointer, topmost first. */
+export const layerPickerItems = (
+  layers: { id: string; name: string }[],
+  selectedIds: string[],
+  onPick: (id: string) => void
+): MenuEntry[] =>
+  layers.length === 0
+    ? []
+    : [
+        { kind: "heading", label: "Select layer" },
+        ...layers.map((l) => ({
+          label: l.name || "Untitled layer",
+          checked: selectedIds.includes(l.id),
+          onSelect: () => onPick(l.id),
+        })),
+      ];
+
 /** The Select menu. */
 const selectItems = (ctx: MenuContext): MenuEntry[] => {
   const { cmd, hasPixelSelection } = ctx;
@@ -386,6 +509,15 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Select all layers", shortcut: `${MOD}A`, onSelect: cmd.selectAll },
         { label: "Deselect", shortcut: "Esc", onSelect: cmd.deselect, disabled: nothing },
         sep,
+        {
+          label: "Free Transform",
+          shortcut: `${MOD}T`,
+          onSelect: () => cmd.transform("free"),
+          disabled: nothing && !ctx.transform,
+          checked: ctx.transform ? ctx.transform.mode === "free" : undefined,
+        },
+        { kind: "submenu", label: "Transform", items: transformItems(ctx), disabled: nothing && !ctx.transform },
+        sep,
         { kind: "heading", label: "Generative AI" },
         {
           label: "Generative fill…",
@@ -419,11 +551,14 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
             { label: "Layer via copy", shortcut: `${MOD}J`, onSelect: cmd.layerViaCopy, disabled: !ctx.hasPixelSelection },
           ],
         },
+        { kind: "submenu", label: "New fill layer", items: fillLayerItems(cmd) },
+        { kind: "submenu", label: "New adjustment layer", items: adjustmentLayerItems(cmd) },
         { kind: "submenu", label: "Layer mask", items: maskItems(ctx), disabled: selectedCount !== 1 },
         { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group, disabled: nothing },
         { label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
         sep,
         ...effectItems(ctx),
+        { label: "Blending options…", onSelect: () => cmd.properties("blending"), disabled: selectedCount !== 1 },
         { label: "Layer properties…", onSelect: () => cmd.properties(), disabled: selectedCount !== 1 },
         {
           label: selected?.visible === false ? "Show layer" : "Hide layer",
@@ -524,8 +659,20 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
       typeItems.push({ kind: "submenu", label: "Image", items: imageItems(ctx) }, sep);
     } else if (selected.type === "raster") {
       typeItems.push(...effectItems(ctx), sep, ...generativeLayerItems(ctx), sep);
+    } else if (selected.type === "adjustment") {
+      typeItems.push(
+        { label: "Edit adjustment…", onSelect: () => cmd.properties("adjustment") },
+        ...(isAdjustmentLayer(selected)
+          ? [{ label: "Clip to layer below", checked: !!selected.clip, onSelect: () => cmd.toggleClip() }]
+          : []),
+        sep
+      );
     }
-    typeItems.push({ kind: "submenu", label: "Layer mask", items: maskItems(ctx) }, sep);
+    typeItems.push(
+      { label: "Blending options…", onSelect: () => cmd.properties("blending") },
+      { kind: "submenu", label: "Layer mask", items: maskItems(ctx) },
+      sep
+    );
   }
   const visibleLabel = groupSelected ? "Show / hide group" : selected?.visible ? "Hide layer" : "Show layer";
   return [
@@ -542,6 +689,9 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
     { label: "Duplicate", shortcut: `${MOD}D`, onSelect: cmd.duplicate },
     { label: "Delete", shortcut: "Del", onSelect: cmd.deleteSelection, danger: true },
     ...(!multi ? [{ label: visibleLabel, onSelect: cmd.toggleVisible }] : []),
+    sep,
+    { label: "Free Transform", shortcut: `${MOD}T`, onSelect: () => cmd.transform("free") },
+    { kind: "submenu", label: "Transform", items: transformItems(ctx) },
     sep,
     { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group },
     ...(groupSelected ? [{ label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup }] : []),
@@ -594,6 +744,7 @@ export const buildCanvasMenu = (ctx: MenuContext): MenuEntry[] => {
         { label: "Pixel layer", onSelect: cmd.newPixelLayer },
       ],
     },
+    { kind: "submenu", label: "New fill or adjustment layer", items: fillOrAdjustmentItems(cmd) },
     sep,
     { label: "Select all layers", shortcut: `${MOD}A`, onSelect: cmd.selectAll },
     { label: "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },

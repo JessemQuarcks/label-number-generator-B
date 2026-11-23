@@ -208,8 +208,10 @@ input[type="number"] {
 .layer-hit-edges {
   outline: 1px dashed rgba(148, 163, 184, 0.45);
 }
-.layer-hit:hover {
+/* Hovering a layer previews what a click would pick (only when clicks pick layers). */
+.layer-hit-hover:hover {
   outline: 1px solid var(--accent);
+  outline-offset: -0.5px;
 }
 
 /* Transform handles sit centred on the box corner/edge they control. */
@@ -226,6 +228,35 @@ input[type="number"] {
 .transform-handle:hover,
 .crop-handle:hover {
   background: var(--accent);
+}
+/* Free Transform: a round rotate handle above the frame, round warp points. */
+.transform-rotate-handle,
+.warp-handle {
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.warp-handle {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  background: var(--accent);
+  border-color: #fff;
+}
+.warp-handle-corner {
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 2px;
+}
+.transform-rotate-handle:hover,
+.warp-handle:hover {
+  background: var(--accent);
+  transform: scale(1.25);
 }
 .crop-handle {
   width: 11px;
