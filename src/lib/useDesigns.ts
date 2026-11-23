@@ -188,9 +188,11 @@ export const useDesigns = () => {
   const updateActive = useCallback(
     (updater: (design: LabelDesign) => LabelDesign, key: string) => {
       record(key);
+      const at = Date.now();
       setState((prev) => ({
         ...prev,
-        designs: prev.designs.map((d) => (d.id === prev.activeId ? updater(d) : d)),
+        // Stamped on every change, for "last edited" on the Home screen.
+        designs: prev.designs.map((d) => (d.id === prev.activeId ? { ...updater(d), updatedAt: at } : d)),
       }));
     },
     [record]
@@ -422,7 +424,7 @@ export const useDesigns = () => {
       setState((prev) =>
         prev.designs.length >= MAX_DESIGNS
           ? prev
-          : { ...prev, designs: [...prev.designs, design], activeId: design.id }
+          : { ...prev, designs: [...prev.designs, { ...design, updatedAt: design.updatedAt ?? Date.now() }], activeId: design.id }
       );
       setSelectedIds([]);
     },

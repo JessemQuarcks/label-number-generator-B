@@ -400,6 +400,9 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     fonts,
     // Only written when used, so older saves round-trip unchanged.
     ...(layers.groups.length ? { groups: layers.groups } : {}),
+    ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
+      ? { updatedAt: Math.round(value.updatedAt) }
+      : {}),
   };
 };
 

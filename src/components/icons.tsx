@@ -53,6 +53,8 @@ export type IconName =
   | "sliders"
   | "flipH"
   | "flipV"
+  | "home"
+  | "gear"
   | "fit"
   | "undo"
   | "redo"
@@ -172,6 +174,14 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   flipH: <path d="M8 1.5v13 M6 4L2 12h4z M10 4l4 8h-4z" />,
   flipV: <path d="M1.5 8h13 M4 6l8-4v4z M4 10l8 4v-4z" />,
+  home: <path d="M2 7.5 8 2.5l6 5 M3.5 6.5V13.5h3.25V10h2.5v3.5h3.25V6.5" />,
+  gear: (
+    <>
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.5v1.8 M8 12.7v1.8 M1.5 8h1.8 M12.7 8h1.8 M3.4 3.4l1.3 1.3 M11.3 11.3l1.3 1.3 M3.4 12.6l1.3-1.3 M11.3 4.7l1.3-1.3" />
+      <circle cx="8" cy="8" r="4.6" />
+    </>
+  ),
   fit: <path d="M2 5.5V2h3.5 M10.5 2H14v3.5 M14 10.5V14h-3.5 M5.5 14H2v-3.5" />,
   undo: <path d="M5 3L2 6l3 3 M2 6h7.5a4 4 0 010 8H6" />,
   redo: <path d="M11 3l3 3-3 3 M14 6H6.5a4 4 0 000 8H10" />,

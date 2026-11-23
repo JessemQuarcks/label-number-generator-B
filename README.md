@@ -28,6 +28,28 @@ The editor finds the server by itself (Window ▸ Generative AI shows its status
 lets you change the address). See [`ai-server/README.md`](ai-server/README.md) for
 profiles, GPU notes, model licences and the HTTP API.
 
+## Home screen
+
+The app opens on a Home screen (switch that off in **Home settings**; the house button
+and File ▸ Home bring it back):
+
+- **Start a new project** — *New project…* opens a dialog where the size, units,
+  orientation, background, border, corner radius and whether to start with a serial
+  number are all chosen first. Pick from common label and paper sizes (product, jar,
+  bottle, 4 × 6 in shipping, address, Avery L7160 / L7163, square and round stickers,
+  business card, A6–A4), your **saved presets**, or a template. *Save as preset…* keeps
+  the current settings; saved presets also lead the quick-start tiles on Home. The same
+  dialog is File ▸ New project… in the editor.
+- **Recent projects** — live previews of your designs with size, layer count and when
+  they were last edited. Sort by last edited, name or your own order; drag cards to
+  rearrange them, or use each card's ⋯ menu (move, remove from Home, delete).
+- **Home settings** — whether Home opens at start-up, how many previews to show (1–60),
+  the order (with up/down arrows), and the projects removed from Home, which can be
+  shown again. Removing a preview never deletes the project.
+
+Home preferences and saved presets are stored separately from the workspace, so
+*Reset workspace* keeps them.
+
 ## Move tool & Free Transform
 
 The Move tool's options bar has **Auto-select** (on: a click picks the layer — or,

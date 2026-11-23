@@ -47,6 +47,9 @@ if (!("PointerEvent" in globalThis)) {
  * tests of the AI features install their own fake with `vi.stubGlobal`.
  */
 beforeEach(() => {
+  // The app opens on its Home screen. Editor tests start in the editor, as a
+  // user who switched Home off at start-up would; Home's own tests turn it on.
+  localStorage.setItem("label-number-generator:home:v1", JSON.stringify({ showOnStartup: false }));
   vi.stubGlobal(
     "fetch",
     vi.fn(() => Promise.reject(new TypeError("No network in tests")))

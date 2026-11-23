@@ -31,6 +31,10 @@ export type BarKey = "showToolbar" | "showOptionsBar" | "showTabs" | "showStatus
 
 /** Everything a menu can do. Built once per render in App. */
 export interface MenuCommands {
+  /** Back to the Home screen. */
+  home: () => void;
+  /** The New project dialog: size and settings first. */
+  newProject: () => void;
   newDesign: (preset: Preset) => void;
   openDesign: (id: string) => void;
   closeTab: (id: string) => void;
@@ -165,6 +169,8 @@ export interface MenuContext {
 const sep: MenuEntry = { kind: "separator" };
 
 export const newDesignItems = (ctx: MenuContext): MenuEntry[] => [
+  { label: "New project…", onSelect: ctx.cmd.newProject },
+  sep,
   { kind: "heading", label: "New design" },
   ...ctx.presets.map((preset) => ({ label: preset.label, onSelect: () => ctx.cmd.newDesign(preset) })),
   ...(ctx.designs.length > ctx.openIds.length
@@ -470,6 +476,8 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
     {
       label: "File",
       items: [
+        { label: "Home", onSelect: cmd.home },
+        { label: "New project…", onSelect: cmd.newProject },
         { kind: "submenu", label: "New design", items: ctx.presets.map((p) => ({ label: p.label, onSelect: () => cmd.newDesign(p) })) },
         {
           kind: "submenu",

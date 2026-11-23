@@ -698,6 +698,11 @@ export interface LabelDesign {
   fonts?: CustomFont[];
   /** Layer groups. Optional: older saves predate them. */
   groups?: LayerGroup[];
+  /**
+   * When the design was last changed (ms since 1970), for "last edited" on
+   * the Home screen. Optional: older saves predate it.
+   */
+  updatedAt?: number;
 }
 
 export interface PrintSettings {

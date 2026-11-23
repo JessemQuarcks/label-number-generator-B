@@ -24,7 +24,7 @@ import FontWarnings from "./components/FontWarnings";
 import { useDesigns } from "./lib/useDesigns";
 import { createElement, createImageOverlayPreset, DEFAULT_TYPOGRAPHY, PRESETS } from "./lib/defaults";
 import type { Preset } from "./lib/defaults";
-import { MAX_COUNT } from "./lib/storage";
+import { MAX_COUNT, MAX_DESIGNS } from "./lib/storage";
 import { PX_PER_MM } from "./lib/units";
 import { useTheme } from "./lib/theme";
 import { lastNumber } from "./lib/numbering";
@@ -95,6 +95,12 @@ import {
   transformPatches,
 } from "./lib/freeTransform";
 import type { MoveToolPrefs } from "./lib/workspace";
+import HomeScreen from "./components/HomeScreen";
+import HomeSettingsDialog from "./components/HomeSettingsDialog";
+import NewProjectDialog from "./components/NewProjectDialog";
+import type { PresetChoice } from "./components/NewProjectDialog";
+import { useHomePrefs, useSavedPresets } from "./lib/home";
+import type { LabelDesign } from "./types";
 
 const shapeLabel = (kind: Parameters<typeof shapeDef>[0]) => shapeDef(kind).label;
 import { stepBrushSize } from "./lib/brush";
@@ -179,6 +185,17 @@ function App() {
   const theme = useTheme();
   const { prefs: ws, update: updateWs, patchPanel, revealPanel, togglePanel, movePanel, resetWorkspace } =
     useWorkspace();
+
+  /* ---------- Home screen ---------- */
+  const home = useHomePrefs();
+  const savedPresets = useSavedPresets();
+  /** The landing page, or the editor. Home opens first unless switched off in Home settings. */
+  const [view, setView] = useState<"home" | "editor">(() => (home.prefs.showOnStartup ? "home" : "editor"));
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  /** The New project dialog, and the preset it opened on. */
+  const [newProject, setNewProject] = useState<{ initial?: PresetChoice } | null>(null);
+  const [homeSettings, setHomeSettings] = useState(false);
 
   const [tool, setToolState] = useState<ToolId>("move");
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -280,7 +297,7 @@ function App() {
     const observer = new ResizeObserver(recompute);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [activeDesign.width, activeDesign.height]);
+  }, [activeDesign.width, activeDesign.height, view]);
 
   /** The label point under the cursor, kept there across a zoom change. */
   const zoomAnchor = useRef<{ mmX: number; mmY: number; clientX: number; clientY: number } | null>(null);
@@ -1007,12 +1024,48 @@ function App() {
    * Menus
    * ------------------------------------------------------------------ */
 
+  /* ---------- Home: open, create, leave ---------- */
+
+  const openProject = (id: string) => {
+    if (!openIds.includes(id)) updateWs({ openDesignIds: [...openIds, id] });
+    selectDesign(id);
+    setView("editor");
+  };
+
+  const createProject = (design: LabelDesign) => {
+    if (state.designs.length >= MAX_DESIGNS) {
+      notify("error", `You have ${MAX_DESIGNS} projects, the most this browser keeps. Delete one to make room.`);
+      return;
+    }
+    addDesign(design);
+    setNewProject(null);
+    setView("editor");
+    notify("info", `Created "${design.name}" (${design.width} × ${design.height} mm).`);
+  };
+
+  const goHome = () => {
+    // Pending crops and transforms are kept, as switching tools keeps them.
+    if (transform) commitTransform();
+    if (crop) commitCrop();
+    setContextMenu(null);
+    setSpaceHeld(false);
+    setView("home");
+  };
+
+  const deleteProject = (id: string) => {
+    const d = state.designs.find((x) => x.id === id);
+    if (!d || state.designs.length <= 1) return;
+    if (window.confirm(`Delete "${d.name}"? This removes the project, not just its preview.`)) deleteDesign(id);
+  };
+
   const openAiPanel = () => {
     revealPanel("ai");
     if (ai.status === "offline") notify("info", "Start the local AI server to use generative tools — see the Generative AI panel.");
   };
 
   const cmd: MenuCommands = {
+    home: goHome,
+    newProject: () => setNewProject({}),
     newDesign: (preset: Preset) => {
       addDesign(preset.create());
       notify("info", `Added "${preset.label}".`);
@@ -1216,7 +1269,15 @@ function App() {
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (event: KeyboardEvent) => {
-    if (dialog) return; // the dialog owns the keyboard
+    if (dialog || newProject || homeSettings) return; // the dialog owns the keyboard
+    // On Home, only "open a file" means anything; editor shortcuts would act on a hidden design.
+    if (viewRef.current === "home") {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        importRef.current?.click();
+      }
+      return;
+    }
     if (isTypingTarget(event.target)) {
       // Esc leaves a field, so tool shortcuts work again straight away.
       if (event.key === "Escape") (event.target as HTMLElement).blur();
@@ -1382,7 +1443,7 @@ function App() {
   // Hold Space for a temporary Hand tool, as in most design apps.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || isTypingTarget(e.target)) return;
+      if (e.code !== "Space" || isTypingTarget(e.target) || viewRef.current === "home") return;
       const t = e.target as HTMLElement | null;
       if (t && t !== document.body && !viewportRef.current?.contains(t)) return;
       e.preventDefault();
@@ -1405,7 +1466,7 @@ function App() {
   // Paste an image straight onto the label.
   const pasteRef = useRef<(e: ClipboardEvent) => void>(() => {});
   pasteRef.current = (event: ClipboardEvent) => {
-    if (isTypingTarget(event.target)) return;
+    if (isTypingTarget(event.target) || view === "home") return;
     const files = Array.from(event.clipboardData?.files ?? []).filter(isImageFile);
     if (files.length === 0) return;
     event.preventDefault();
@@ -1750,6 +1811,24 @@ function App() {
           }}
         />
 
+        {view === "home" ? (
+          <HomeScreen
+            designs={state.designs}
+            activeDesign={activeDesign}
+            previewNumber={state.print.startNumber}
+            prefs={home.prefs}
+            onPrefs={(next) => home.update(next)}
+            saved={savedPresets.presets}
+            onOpen={openProject}
+            onNewProject={(initial) => setNewProject({ initial })}
+            onImport={() => importRef.current?.click()}
+            onDelete={deleteProject}
+            onSettings={() => setHomeSettings(true)}
+            onContinue={() => openProject(activeDesign.id)}
+            onMenu={(x, y, items, label) => setContextMenu({ x, y, items, label })}
+          />
+        ) : (
+        <>
         {/* ---------- Menu bar ---------- */}
         <header className="relative z-30 flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-2">
           <span
@@ -1759,6 +1838,15 @@ function App() {
             #
           </span>
           <h1 className="sr-only">Label Studio</h1>
+          <button
+            type="button"
+            title="Home — recent projects and new project"
+            aria-label="Home"
+            onClick={goHome}
+            className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--text-dim)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+          >
+            <Icon name="home" />
+          </button>
           <MenuBar menus={buildMenuBar(menuCtx)} />
 
           <div className="ml-auto flex items-center gap-1">
@@ -2010,6 +2098,32 @@ function App() {
             previewNumber={state.print.startNumber}
             missingFonts={missingFonts.length}
             onShowFonts={() => revealPanel("fonts")}
+          />
+        )}
+        </>
+        )}
+
+        {newProject && (
+          <NewProjectDialog
+            initial={newProject.initial}
+            saved={savedPresets.presets}
+            templates={PRESETS}
+            onSavePreset={(label, settings) => {
+              const preset = savedPresets.save(label, settings);
+              notify("info", `Saved the preset "${preset.label}".`);
+              return preset;
+            }}
+            onDeletePreset={savedPresets.remove}
+            onCreate={createProject}
+            onClose={() => setNewProject(null)}
+          />
+        )}
+        {homeSettings && (
+          <HomeSettingsDialog
+            designs={state.designs}
+            prefs={home.prefs}
+            onPrefs={(next) => home.update(next)}
+            onClose={() => setHomeSettings(false)}
           />
         )}
 
