@@ -97,6 +97,14 @@ import {
 import type { MoveToolPrefs } from "./lib/workspace";
 import HomeScreen from "./components/HomeScreen";
 import HomeSettingsDialog from "./components/HomeSettingsDialog";
+import MemoryDialog from "./components/MemoryDialog";
+import type { MemoryTab } from "./lib/memory";
+import { editorBytes, formatBytes } from "./lib/memory";
+import type { TipAction } from "./lib/memoryTips";
+import { buildTips } from "./lib/memoryTips";
+import { useMemoryChecks } from "./lib/useMemoryChecks";
+import { ScratchStore } from "./lib/scratch/store";
+import { useScratch } from "./lib/scratch/useScratch";
 import NewProjectDialog from "./components/NewProjectDialog";
 import type { PresetChoice } from "./components/NewProjectDialog";
 import { useHomePrefs, useSavedPresets } from "./lib/home";
@@ -129,7 +137,9 @@ const isTypingTarget = (target: EventTarget | null) => {
 };
 
 function App() {
-  const designs = useDesigns();
+  /** Where old undo steps go to free memory; configured from the workspace below. */
+  const [scratchStore] = useState(() => new ScratchStore());
+  const designs = useDesigns(scratchStore);
   const {
     state,
     activeDesign,
@@ -171,6 +181,8 @@ function App() {
     canUndo,
     canRedo,
     saveFailed,
+    historyMemory,
+    clearHistory,
   } = designs;
 
   const fontsReady = useFontsReady(activeDesign);
@@ -270,6 +282,57 @@ function App() {
     patchElement,
     notify,
   });
+
+  /* ---------- memory and scratch disks ---------- */
+
+  const scratch = useScratch(scratchStore, ws.scratch, ai.status === "online", ws.ai.endpoint);
+  useEffect(() => scratchStore.onError((message) => notify("error", message)), [scratchStore, notify]);
+  const [memoryTab, setMemoryTab] = useState<MemoryTab | null>(null);
+  const memory = useMemoryChecks({
+    designs: state.designs,
+    activeId: state.activeId,
+    history: historyMemory,
+    variations: gen.variations,
+    saveFailed,
+    scratchUsage: () => scratchStore.usage(),
+    server: ai.status === "online" ? scratch.api.system : null,
+  });
+  /** Open the Memory dialog: every opening is a fresh check. */
+  const openMemory = (tab: MemoryTab) => {
+    setMemoryTab(tab);
+    void memory.check();
+  };
+  /** Re-measure once React has applied whatever an action just changed. */
+  const recheckMemory = () => window.setTimeout(() => void memory.check(), 0);
+  const purgeHistory = () => {
+    clearHistory();
+    notify("info", "Undo history cleared.");
+  };
+  const runMemoryAction = async (kind: TipAction) => {
+    if (kind === "scratchSettings") return setMemoryTab("scratch");
+    if (kind === "clearHistory") purgeHistory();
+    if (kind === "clearAlternatives") {
+      gen.clearAlternatives();
+      notify("info", "Cleared the unused AI results. The ones you picked stay on their layers.");
+    }
+    if (kind === "unloadModels") {
+      const loaded = memory.current?.server?.loadedModels ?? [];
+      const results = await Promise.allSettled(loaded.map((m) => scratch.api.unloadModel(m.id)));
+      const failed = results.filter((r) => r.status === "rejected").length;
+      if (failed) notify("error", `Couldn't unload ${failed} of ${loaded.length} models.`);
+      else notify("info", `Unloaded ${loaded.length} model${loaded.length === 1 ? "" : "s"}.`);
+      ai.refresh();
+    }
+    recheckMemory();
+  };
+  const onScratchDisks = scratch.views.filter((v) => v.enabled);
+  const memoryTips = memory.current
+    ? buildTips(memory.current, {
+        scratchOn: onScratchDisks.length > 0,
+        scratchAllFull: onScratchDisks.length > 0 && onScratchDisks.every((v) => v.full),
+        keepRecent: ws.scratch.keepRecent,
+      })
+    : [];
 
   // Painting on a mask only lasts while that layer is the one selected.
   const maskLayer =
@@ -1146,6 +1209,8 @@ function App() {
     toggleBar: (key) => updateWs((p) => ({ [key]: !p[key] })),
     resetWorkspace,
     shortcuts: () => setDialog("shortcuts"),
+    memory: openMemory,
+    clearHistory: purgeHistory,
     setTool,
 
     selectAllPixels: sel.selectAll,
@@ -2098,6 +2163,8 @@ function App() {
             previewNumber={state.print.startNumber}
             missingFonts={missingFonts.length}
             onShowFonts={() => revealPanel("fonts")}
+            memory={memory.current ? formatBytes(editorBytes(memory.current).bytes) : null}
+            onMemory={() => openMemory("usage")}
           />
         )}
         </>
@@ -2156,6 +2223,26 @@ function App() {
           />
         )}
         {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+        {memoryTab && (
+          <MemoryDialog
+            tab={memoryTab}
+            onTab={(tab) => {
+              setMemoryTab(tab);
+              if (tab === "scratch") scratch.refresh();
+            }}
+            report={memory.current}
+            previous={memory.previous}
+            measuring={memory.measuring}
+            onRefresh={() => void memory.check()}
+            scratch={scratch}
+            prefs={ws.scratch}
+            onPrefs={(next) => updateWs({ scratch: next })}
+            aiOnline={ai.status === "online"}
+            tips={memoryTips}
+            onAction={(kind) => void runMemoryAction(kind)}
+            onClose={() => setMemoryTab(null)}
+          />
+        )}
         {dialog === "describe" && (
           <DescribeDialog onSelect={(prompt) => sel.selectByText(prompt, "new")} onClose={() => setDialog(null)} />
         )}

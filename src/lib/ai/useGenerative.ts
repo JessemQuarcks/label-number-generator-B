@@ -528,8 +528,16 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
     [ai, fail, notify, patchElement, variations]
   );
 
+  /**
+   * Forget the alternatives kept for flipping between results. The chosen
+   * image stays on its layer, and "Generate more" still works — it rebuilds
+   * the request from the layers underneath, as after a reload.
+   */
+  const clearAlternatives = useCallback(() => setVariations({}), []);
+
   return {
     variations,
+    clearAlternatives,
     pending,
     setPending,
     fill,

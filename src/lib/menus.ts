@@ -22,6 +22,7 @@ import type { TransformMode } from "./freeTransform";
 import { TRANSFORM_MODES } from "./freeTransform";
 import type { WarpStyle } from "../types";
 import { WARP_STYLES } from "./transform";
+import type { MemoryTab } from "./memory";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -94,6 +95,10 @@ export interface MenuCommands {
   toggleBar: (key: BarKey) => void;
   resetWorkspace: () => void;
   shortcuts: () => void;
+  /** Memory & scratch disks, on one of its pages. */
+  memory: (tab: MemoryTab) => void;
+  /** Forget every undo/redo step, freeing the memory and scratch space they hold. */
+  clearHistory: () => void;
   setTool: (tool: ToolId) => void;
 
   // Pixel selection (Select menu).
@@ -539,6 +544,8 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         },
         { label: "Generate image…", onSelect: cmd.generateImage },
         sep,
+        { label: "Clear undo history", onSelect: cmd.clearHistory, disabled: !ctx.canUndo && !ctx.canRedo },
+        { label: "Memory & scratch disks…", onSelect: () => cmd.memory("usage") },
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
       ],
     },
@@ -623,6 +630,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
       label: "Help",
       items: [
         { label: "Keyboard shortcuts", shortcut: "?", onSelect: cmd.shortcuts },
+        { label: "Reduce memory use…", onSelect: () => cmd.memory("tips") },
         sep,
         { kind: "heading", label: "Tools" },
         ...TOOLS.map((t) => ({

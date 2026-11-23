@@ -8,6 +8,7 @@ import type { SelectionMode } from "./selection/mask";
 import type { Capability } from "./ai/types";
 import { CAPABILITIES } from "./ai/types";
 import { DEFAULT_ENDPOINT } from "./ai/http";
+import { BROWSER_DISK } from "./scratch/store";
 
 /**
  * The editor's own layout and preferences — which panels are open, where
@@ -82,6 +83,25 @@ export interface AiPrefs {
   negativePrompt: string;
 }
 
+/**
+ * Scratch disks: where old undo steps go to free memory. "browser" is this
+ * browser's own storage; anything else is a folder on a drive of this
+ * computer, reached through the local AI server.
+ */
+export interface ScratchPrefs {
+  /** Disks in use, in the order they fill up. Empty = keep everything in memory. */
+  disks: string[];
+  /** Folders added by hand (full paths on the AI server's computer). */
+  custom: string[];
+  /** A disk counts as full when its free space would drop below this many GB. */
+  reserveGb: number;
+  /** Undo steps always kept in memory; older ones move to the scratch disks. */
+  keepRecent: number;
+}
+
+export const DEFAULT_SCRATCH: ScratchPrefs = { disks: [BROWSER_DISK], custom: [], reserveGb: 1, keepRecent: 10 };
+export const MAX_SCRATCH_DISKS = 16;
+
 /** Move tool options, as in Photoshop's options bar. */
 export interface MoveToolPrefs {
   /** Clicking the canvas picks the layer under the pointer. Off: clicks never change the selection. */
@@ -122,6 +142,7 @@ export interface WorkspacePrefs {
   toolDefaults: ToolDefaults;
   ai: AiPrefs;
   moveTool: MoveToolPrefs;
+  scratch: ScratchPrefs;
 }
 
 export const DOCK_MIN = 200;
@@ -190,6 +211,7 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   toolDefaults: structuredCloneSafe(DEFAULT_TOOL_DEFAULTS),
   ai: structuredCloneSafe(DEFAULT_AI),
   moveTool: { ...DEFAULT_MOVE_TOOL },
+  scratch: structuredCloneSafe(DEFAULT_SCRATCH),
 });
 
 function structuredCloneSafe<T>(value: T): T {
@@ -305,6 +327,25 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     },
     ai: normalizeAi(value.ai),
     moveTool: normalizeMoveTool(value.moveTool),
+    scratch: normalizeScratch(value.scratch),
+  };
+};
+
+const paths = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? [...new Set(value.filter((p): p is string => typeof p === "string" && p.length > 0 && p.length <= 500))].slice(
+        0,
+        MAX_SCRATCH_DISKS
+      )
+    : [];
+
+export const normalizeScratch = (value: unknown): ScratchPrefs => {
+  if (!isRecord(value)) return structuredCloneSafe(DEFAULT_SCRATCH);
+  return {
+    disks: Array.isArray(value.disks) ? paths(value.disks) : [...DEFAULT_SCRATCH.disks],
+    custom: paths(value.custom),
+    reserveGb: Math.min(Math.max(asNumber(value.reserveGb, DEFAULT_SCRATCH.reserveGb), 0), 1000),
+    keepRecent: Math.round(Math.min(Math.max(asNumber(value.keepRecent, DEFAULT_SCRATCH.keepRecent), 1), 100)),
   };
 };
 
@@ -502,6 +543,7 @@ export const useWorkspace = () => {
         openDesignIds: p.openDesignIds,
         toolDefaults: p.toolDefaults,
         ai: p.ai,
+        scratch: p.scratch,
       })),
     []
   );

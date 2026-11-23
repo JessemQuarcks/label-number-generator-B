@@ -142,6 +142,35 @@ after a reload *Generate more* rebuilds the request from the layers underneath.
 Each capability's model can be chosen in AI panel ▸ Models. The server lists every
 configured model and greys out the ones whose packages are not installed.
 
+## Memory & scratch disks
+
+**Edit ▸ Memory & scratch disks…** (or the *Memory* read-out at the right of the status
+bar) measures memory when you open it, and again each time you press **Refresh**. Every
+figure shows its change since the check before.
+
+- **Usage** — this tab's JavaScript heap (Chrome, Edge and other Chromium browsers only),
+  decoded pictures on screen, all projects (every project is in memory, open in a tab or
+  not), the undo history in memory and on scratch disks, unused AI results, and what is
+  saved in browser storage. With the AI server running: its process memory, loaded
+  models, graphics memory and the computer's free memory.
+- **Scratch disks** — apart from the most recent undo steps (10 by default), the undo
+  history moves its images out of memory onto scratch disks and reads them back when you
+  undo that far. Switch on as many disks as you like and order them. They fill in order:
+  a disk counts as full when its free space would drop below *Keep free on each disk*
+  (1 GB by default), and the next one takes over. Switching a disk off or reordering takes
+  effect immediately, and data already on a disk stays readable.
+  - *Browser storage* (IndexedDB) is always available and on by default.
+  - With the AI server running, every drive on the computer is listed with its free
+    space, and you can add any folder by its full path. RAM-backed file systems such as
+    `tmpfs` are never offered. Undo steps on these drives are lost if the server stops.
+  - Scratch files are deleted when the tab closes (browser storage) or the server stops
+    (other drives). **Edit ▸ Clear undo history** frees both memory and scratch space.
+- **Tips** — recommended practices, in the editor and on the computer. Tips about what
+  the latest check found come first, with the numbers: an undo history holding a lot of
+  images, a picture far larger than it prints at 300 dpi, unused AI results, loaded
+  models, low free memory. Some have a one-click fix (clear undo history, clear unused
+  results, unload models). **Help ▸ Reduce memory use…** opens this page.
+
 ## Architecture
 
 ```
@@ -162,6 +191,12 @@ src/lib/ai/
   regions.ts           which part of the label a model sees, at what resolution
   useAi.ts             connection, model catalogue, the running job
   useGenerative.ts     fill / remove / expand / generate / similar / edit / variations
+src/lib/scratch/
+  pager.ts             moves old undo steps' images to scratch disks and back (pure)
+  store.ts             scratch disks: browser (IndexedDB) and server drives, fill order
+  useScratch.ts        keeps disks, settings and the AI server in step
+src/lib/memory.ts    memory measurement (heap, designs, image sizes from headers)
+src/lib/memoryTips.ts recommended practices built from a measurement
 ai-server/           Python (FastAPI) model server with a pluggable registry
 ```
 

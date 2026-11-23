@@ -14,6 +14,8 @@ const StatusBar = ({
   previewNumber,
   missingFonts,
   onShowFonts,
+  memory,
+  onMemory,
 }: {
   hint: string;
   unit: Unit;
@@ -23,6 +25,9 @@ const StatusBar = ({
   previewNumber: number;
   missingFonts: number;
   onShowFonts: () => void;
+  /** The editor's memory at the last check, if there was one. */
+  memory: string | null;
+  onMemory: () => void;
 }) => {
   const pointer = usePointerMm();
   return (
@@ -51,6 +56,14 @@ const StatusBar = ({
         {pointer ? `X ${fmt(pointer.x, unit)}  Y ${fmt(pointer.y, unit)} ${unit}` : ""}
       </span>
       <span className="shrink-0">Previewing #{previewNumber}</span>
+      <button
+        type="button"
+        onClick={onMemory}
+        className="shrink-0 tabular-nums hover:text-[var(--text)] hover:underline"
+        title="Memory & scratch disks: check what the editor is using now"
+      >
+        {memory ? `Memory ${memory}` : "Memory"}
+      </button>
       <span className="w-10 shrink-0 text-right tabular-nums">{Math.round(scale * 100)}%</span>
     </footer>
   );

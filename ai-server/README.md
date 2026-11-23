@@ -241,8 +241,22 @@ data URLs. Both are exactly the request `image` size (or `width`×`height` for `
 | GET | `/api/jobs/{id}` | `{"id","capability","model","status","progress","message","result","error"}` |
 | DELETE | `/api/jobs/{id}` | `{"id","status"}` — cancels (queued → `cancelled` immediately; running → stops at next step) |
 | POST | `/api/models/{id}/unload` | `{"id","loaded":false}` |
+| GET | `/api/system` | memory now: `{"process":{"rss"},"system":{"total","available"}\|null,"gpu":{…}\|null,"device","profile","maxLoaded","loadedModels":[…],"scratchBytes"}` |
+| GET | `/api/scratch` | `{"session","reserveBytes","disks":[ScratchDisk…]}` |
+| POST | `/api/scratch/config` | body `{"enabled":[disk id…],"custom"?:[full path…],"reserveBytes"?}` → as `GET /api/scratch` |
+| PUT | `/api/scratch/blobs/{key}?disk={id}` | raw body → `{"key","disk","size"}`; **507** `disk_full` below the reserve |
+| GET | `/api/scratch/blobs/{key}` | the raw bytes |
+| DELETE | `/api/scratch/blobs/{key}` · `/api/scratch/blobs` | delete one · all of this session's |
 
 `ModelInfo = {"id","name","capabilities","description","license","available","loaded","reason","size"}`.
+
+`ScratchDisk = {"id","mount","path","fsType","custom","home","total","free","writable","enabled","order","used","full"}`.
+Scratch disks hold the editor's old undo steps. Every disk-backed drive is listed (RAM-backed
+`tmpfs` is not): the one holding your home folder uses `~/.cache/label_ai/scratch`, others
+`<drive>/label-ai-scratch`. Files go in a `session-<id>/` folder that is deleted when the
+server stops. Folders left by a crashed server on the same machine are removed when their
+drive is next enabled. Memory figures use `psutil` if it is installed, otherwise `/proc` on
+Linux and the Win32 API on Windows. Graphics memory is reported only once torch is loaded.
 `available` only checks that the Python packages are importable (no downloads);
 `reason` says what to install when it is `false`.
 
@@ -289,6 +303,7 @@ Details:
 | 404 | `not_found` | unknown capability, model id, job id or route |
 | 409 | `model_unavailable` | model deps missing, model doesn't serve the capability, no model available, gated repo not accepted |
 | 429 | `busy` | job queue full |
+| 507 | `disk_full` | a scratch disk's free space would drop below the reserve |
 | 500 | `internal` | anything else (details in the server log) |
 
 Precedence: capability → model resolution → params validation.

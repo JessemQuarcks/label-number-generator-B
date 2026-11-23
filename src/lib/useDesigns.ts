@@ -33,6 +33,9 @@ import {
   stepItem,
   ungroup,
 } from "./layers";
+import type { HistoryMemory, HistoryStacks } from "./scratch/pager";
+import { hasTokens, HistoryPager, pageIn } from "./scratch/pager";
+import type { ScratchStore } from "./scratch/store";
 
 const initialState = (): AppState => {
   const restored = loadState();
@@ -53,6 +56,8 @@ interface Snapshot {
 }
 
 const HISTORY_LIMIT = 100;
+/** Wait for edits to settle before moving old undo steps to a scratch disk. */
+const PAGE_DELAY_MS = 800;
 /**
  * Edits with the same key arriving closer together than this collapse into
  * one undo step, so a drag or a burst of typing undoes in one go.
@@ -65,8 +70,11 @@ export type ArrangeTo = "front" | "back";
 /**
  * Owns all design state and persists it to localStorage, debounced so that
  * dragging an element does not write on every pointer move.
+ *
+ * With a scratch store, undo steps older than `scratch.keepRecent` have their
+ * images moved out of memory onto the scratch disks (see scratch/pager.ts).
  */
-export const useDesigns = () => {
+export const useDesigns = (scratch?: ScratchStore) => {
   const [state, setState] = useState<AppState>(initialState);
   /** Ordered: the last id is the primary selection the properties show. */
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -95,23 +103,99 @@ export const useDesigns = () => {
     setHistoryTick((t) => t + 1);
   }, []);
 
+  const scratchRef = useRef(scratch);
+  scratchRef.current = scratch;
+  const pager = useRef(new HistoryPager<Snapshot>());
+  /** An undo/redo is reading its step back from a scratch disk. */
+  const restoring = useRef(false);
+
   const restore = useCallback((from: React.MutableRefObject<Snapshot[]>, to: React.MutableRefObject<Snapshot[]>) => {
+    if (restoring.current) return;
     const snapshot = from.current.at(-1);
     if (!snapshot) return;
-    from.current = from.current.slice(0, -1);
-    const { designs, activeId } = stateRef.current;
-    to.current = [...to.current, { designs, activeId }];
-    lastRecord.current = null;
-    setState((prev) => ({ ...prev, designs: snapshot.designs, activeId: snapshot.activeId }));
-    const active = snapshot.designs.find((d) => d.id === snapshot.activeId);
-    setSelectedIds((ids) => ids.filter((id) => active?.elements.some((e) => e.id === id)));
-    setHistoryTick((t) => t + 1);
+    const apply = (designsToRestore: LabelDesign[]) => {
+      from.current = from.current.slice(0, -1);
+      const { designs, activeId } = stateRef.current;
+      to.current = [...to.current, { designs, activeId }];
+      lastRecord.current = null;
+      setState((prev) => ({ ...prev, designs: designsToRestore, activeId: snapshot.activeId }));
+      const active = designsToRestore.find((d) => d.id === snapshot.activeId);
+      setSelectedIds((ids) => ids.filter((id) => active?.elements.some((e) => e.id === id)));
+      setHistoryTick((t) => t + 1);
+    };
+    const store = scratchRef.current;
+    if (!store || !hasTokens(snapshot.designs)) return apply(snapshot.designs);
+    // This step's images are on a scratch disk: read them back first. Edits
+    // made meanwhile win — the step stays on the stack for another try.
+    restoring.current = true;
+    const before = stateRef.current;
+    pageIn(snapshot.designs, store).then(
+      (designs) => {
+        restoring.current = false;
+        if (from.current.at(-1) === snapshot && stateRef.current === before) apply(designs);
+      },
+      (error: unknown) => {
+        restoring.current = false;
+        store.reportError(
+          `Couldn't read that undo step back from the scratch disk${error instanceof Error ? ` (${error.message})` : ""}. ` +
+            "Steps before it can't be reached; Edit ▸ Clear undo history lets you carry on."
+        );
+      }
+    );
   }, []);
 
   const undo = useCallback(() => restore(past, future), [restore]);
   const redo = useCallback(() => restore(future, past), [restore]);
   const canUndo = historyTick >= 0 && past.current.length > 0;
   const canRedo = historyTick >= 0 && future.current.length > 0;
+
+  const stacks = useMemo<HistoryStacks<Snapshot>>(
+    () => ({
+      live: () => stateRef.current.designs,
+      stacks: () => [past.current, future.current],
+      replace: (from, to) => {
+        past.current = past.current.map((s) => (s === from ? to : s));
+        future.current = future.current.map((s) => (s === from ? to : s));
+      },
+    }),
+    []
+  );
+
+  // Re-run paging when the history moves, or the scratch disks or how many
+  // steps stay in memory change.
+  const [scratchConfig, setScratchConfig] = useState("");
+  useEffect(() => {
+    if (!scratch) return;
+    const read = () => setScratchConfig(`${scratch.active().join("\n")}|${scratch.keepRecent}`);
+    read();
+    return scratch.subscribe(read);
+  }, [scratch]);
+  useEffect(() => {
+    if (!scratch) return;
+    const t = window.setTimeout(
+      () => void pager.current.run(stacks, scratch, { keepRecent: scratch.keepRecent, page: scratch.canWrite() }),
+      PAGE_DELAY_MS
+    );
+    return () => window.clearTimeout(t);
+  }, [historyTick, scratchConfig, scratch, stacks]);
+
+  /** What the undo history holds, in memory and on scratch disks. */
+  const historyMemory = useCallback(
+    (): HistoryMemory & { undo: number; redo: number } => ({
+      ...pager.current.memory(stacks),
+      undo: past.current.length,
+      redo: future.current.length,
+    }),
+    [stacks]
+  );
+
+  /** Forget every undo and redo step (Photoshop's Purge ▸ Histories); their scratch files follow. */
+  const clearHistory = useCallback(() => {
+    past.current = [];
+    future.current = [];
+    lastRecord.current = null;
+    setHistoryTick((t) => t + 1);
+  }, []);
 
   /** The last save was refused by the browser (storage full). */
   const [saveFailed, setSaveFailed] = useState(false);
@@ -569,5 +653,7 @@ export const useDesigns = () => {
     canUndo,
     canRedo,
     saveFailed,
+    historyMemory,
+    clearHistory,
   };
 };

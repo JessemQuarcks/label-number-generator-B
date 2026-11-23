@@ -10,7 +10,7 @@ from typing import Any, Iterable
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -21,6 +21,8 @@ from .imageio import encode_mask, encode_png, resize, resize_cover
 from .jobs import JobManager
 from .params import output_size, validate
 from .registry import ModelEntry, Registry
+from .scratch import MAX_BLOB_BYTES, ScratchStore
+from .system import gpu_memory, process_rss, system_memory
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +120,7 @@ def create_app(
     allowed_hosts: Iterable[str] | None = DEFAULT_ALLOWED_HOSTS,
     max_queue: int = 16,
     job_ttl: float = 600.0,
+    scratch: ScratchStore | None = None,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -141,6 +144,7 @@ def create_app(
         return encode_result(capability, raw, params)
 
     jobs = JobManager(run_now, max_queue=max_queue, ttl=job_ttl)
+    scratch = scratch if scratch is not None else ScratchStore()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -150,11 +154,13 @@ def create_app(
         finally:
             jobs.stop()
             registry.unload_all()
+            scratch.close()
 
     app = FastAPI(title="label_ai", version=__version__, lifespan=lifespan, docs_url="/api/docs",
                   openapi_url="/api/openapi.json", redoc_url=None)
     app.state.registry = registry
     app.state.jobs = jobs
+    app.state.scratch = scratch
 
     # ---- middleware (last added = outermost) ---------------------------------
 
@@ -180,7 +186,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(allow_origins),
         allow_origin_regex=allow_origin_regex,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["*"],
         max_age=600,
     )
@@ -258,5 +264,62 @@ def create_app(
 
         await run_in_threadpool(_unload)
         return {"id": model_id, "loaded": False}
+
+    # ---- memory and scratch disks ---------------------------------------------
+
+    @app.get("/api/system")
+    async def system():
+        """Memory read-outs for the editor's Memory dialog, measured now."""
+
+        def _measure():
+            loaded = [
+                {"id": e.id, "name": e.name, "size": e.size, "heavy": e.heavy}
+                for e in registry.entries.values()
+                if e.loaded
+            ]
+            return {
+                "process": {"rss": process_rss()},
+                "system": system_memory(),
+                "gpu": gpu_memory(),
+                "device": registry.device,
+                "profile": registry.profile,
+                "maxLoaded": registry.max_loaded,
+                "loadedModels": loaded,
+                "scratchBytes": scratch.total_used(),
+            }
+
+        return await run_in_threadpool(_measure)
+
+    @app.get("/api/scratch")
+    async def scratch_disks():
+        return await run_in_threadpool(scratch.disks)
+
+    @app.post("/api/scratch/config")
+    async def scratch_config(request: Request):
+        body = await _body(request)
+        return await run_in_threadpool(
+            scratch.configure, body.get("enabled", []), body.get("custom"), body.get("reserveBytes")
+        )
+
+    @app.put("/api/scratch/blobs/{key}")
+    async def scratch_put(key: str, request: Request, disk: str):
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_BLOB_BYTES:
+            raise bad_request(f"scratch blobs are limited to {MAX_BLOB_BYTES // 1024**2} MB")
+        data = await request.body()
+        return await run_in_threadpool(scratch.put, key, data, disk)
+
+    @app.get("/api/scratch/blobs/{key}")
+    async def scratch_get(key: str):
+        data = await run_in_threadpool(scratch.get, key)
+        return Response(content=data, media_type="application/octet-stream")
+
+    @app.delete("/api/scratch/blobs/{key}")
+    async def scratch_delete(key: str):
+        return {"key": key, "deleted": await run_in_threadpool(scratch.delete, key)}
+
+    @app.delete("/api/scratch/blobs")
+    async def scratch_clear():
+        return {"deleted": await run_in_threadpool(scratch.clear)}
 
     return app
