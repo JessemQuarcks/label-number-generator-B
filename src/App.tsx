@@ -35,6 +35,11 @@ import { FONT_OPTIONS } from "./lib/fonts";
 import type { ToolId } from "./lib/tools";
 import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
 import { useAi } from "./lib/ai/useAi";
+import { useModelManager } from "./lib/ai/useModelManager";
+import ModelManagerDialog from "./components/ModelManagerDialog";
+import LayerStyleDialog from "./components/LayerStyleDialog";
+import type { LayerStyleDraft, LayerStylePage } from "./components/LayerStyleDialog";
+import { DEFAULT_GLOBAL_LIGHT } from "./lib/layerStyle";
 import { useGenerative } from "./lib/ai/useGenerative";
 import { SKY_PROMPT, useSelection } from "./lib/selection/useSelection";
 import type { ModifyKind } from "./lib/selection/useSelection";
@@ -73,7 +78,7 @@ import {
 } from "./lib/imageFiles";
 import type { MenuCommands, MenuContext } from "./lib/menus";
 import { buildEffectMenu, fillOrAdjustmentItems, shapeItems } from "./lib/menus";
-import { adjustmentDef, createAdjustment } from "./lib/adjustments";
+import { adjustmentDef, createAdjustment, isAdjustmentLayer } from "./lib/adjustments";
 import type { Histogram } from "./lib/histogram";
 import { computeHistogram, equalizeLut } from "./lib/histogram";
 import { composeRgba } from "./lib/selection/compose";
@@ -159,6 +164,7 @@ function App() {
     patchDesign,
     patchElement,
     patchElements,
+    patchElementAndDesign,
     addElement,
     deleteElement,
     deleteElements,
@@ -226,8 +232,11 @@ function App() {
     | "describe"
     | { kind: "modify"; modify: ModifyKind }
     | { kind: "expand"; id: string }
+    | { kind: "layerStyle"; id: string; page?: LayerStylePage }
     | null
   >(null);
+  /** What the open Layer Style dialog is showing on the canvas, before OK. */
+  const [stylePreview, setStylePreview] = useState<{ id: string; draft: LayerStyleDraft } | null>(null);
   /** The tool each family slot (marquees, lassos, selection tools) shows. */
   const [familyTools, setFamilyTools] = useState<Record<string, ToolId>>(() =>
     Object.fromEntries(TOOL_FAMILIES.map((f) => [f.id, f.tools[0]]))
@@ -262,6 +271,8 @@ function App() {
    * ------------------------------------------------------------------ */
 
   const ai = useAi(ws.ai);
+  const aiModels = useModelManager(ai);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const setAiPrefs = (patch: Partial<typeof ws.ai>) => updateWs((p) => ({ ai: { ...p.ai, ...patch } }));
   const sel = useSelection({
     design: activeDesign,
@@ -591,11 +602,27 @@ function App() {
     else if (transform.selectionKey !== selectionKey) commitTransform();
   }, [transform, activeDesign.id, selectionKey, commitTransform]);
 
-  /** The design as the canvas should show it: with the transform previewed. */
-  const canvasDesign = useMemo(
-    () => (transform ? { ...activeDesign, elements: previewElements(activeDesign.elements, transform) } : activeDesign),
-    [activeDesign, transform]
-  );
+  /** The design as the canvas should show it: with the transform, or the Layer Style dialog, previewed. */
+  const canvasDesign = useMemo(() => {
+    const design = transform ? { ...activeDesign, elements: previewElements(activeDesign.elements, transform) } : activeDesign;
+    if (!stylePreview) return design;
+    const { id, draft } = stylePreview;
+    return {
+      ...design,
+      globalLight: draft.globalLight,
+      elements: design.elements.map((e) =>
+        e.id === id ? { ...e, opacity: draft.opacity === 100 ? undefined : draft.opacity, layerStyle: draft.layerStyle } : e
+      ),
+    };
+  }, [activeDesign, transform, stylePreview]);
+
+  /** Open the Layer Style dialog for a layer, on Blending Options or a style's page. */
+  const openLayerStyle = (id: string | undefined = selected?.id, page?: LayerStylePage) => {
+    if (!id || !activeDesign.elements.some((e) => e.id === id)) return;
+    if (transform) commitTransform();
+    if (crop) commitCrop();
+    setDialog({ kind: "layerStyle", id, page });
+  };
 
   /* ---------------------------------------------------------------------
    * Creating layers
@@ -1196,6 +1223,7 @@ function App() {
     distribute: distributeSelection,
     toggleVisible: () => (selected || selectedGroup) && toggleVisible((selected ?? selectedGroup)!.id),
     properties: (next) => openProperties(next),
+    blendingOptions: () => openLayerStyle(),
 
     zoomIn: () => stepZoom(1),
     zoomOut: () => stepZoom(-1),
@@ -1248,6 +1276,7 @@ function App() {
     removeBackground: () => selectedPixelLayer && void gen.removeBackground(selectedPixelLayer),
     generateSimilar: () => selectedPixelLayer && void gen.similar(selectedPixelLayer),
     generateImage: () => openAiPanel(),
+    aiModels: () => setModelsOpen(true),
   };
 
   const menuCtx: MenuContext = {
@@ -1638,6 +1667,7 @@ function App() {
                 setPendingMenu({ x: e.clientX, y: e.clientY, target: "mask" });
               }}
               onAddMask={addMaskQuick}
+              onBlendingOptions={() => openLayerStyle()}
               onEffectContextMenu={(e, eid, fxId) => {
                 const el = activeDesign.elements.find((x) => x.id === eid);
                 const fx = el && supportsEffects(el) ? el.effects?.find((f) => f.id === fxId) : undefined;
@@ -1667,6 +1697,7 @@ function App() {
           content: (
             <Properties
               onSampleBelow={sampleBelow}
+              onBlendingOptions={openLayerStyle}
               design={activeDesign}
               selected={selected}
               selectedCount={selectedCount}
@@ -1726,6 +1757,8 @@ function App() {
               labelAspect={activeDesign.width / activeDesign.height}
               onExpand={(eid) => setDialog({ kind: "expand", id: eid })}
               onSelectSubject={() => sel.selectSubject("new")}
+              manager={aiModels}
+              onManageModels={() => setModelsOpen(true)}
             />
           ),
         };
@@ -2223,6 +2256,15 @@ function App() {
           />
         )}
         {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+        {modelsOpen && (
+          <ModelManagerDialog
+            ai={ai}
+            mgr={aiModels}
+            prefs={ws.ai}
+            onPrefs={setAiPrefs}
+            onClose={() => setModelsOpen(false)}
+          />
+        )}
         {memoryTab && (
           <MemoryDialog
             tab={memoryTab}
@@ -2249,6 +2291,37 @@ function App() {
         {typeof dialog === "object" && dialog?.kind === "modify" && (
           <ModifyDialog kind={dialog.modify} onApply={sel.modify} onClose={() => setDialog(null)} />
         )}
+        {typeof dialog === "object" &&
+          dialog?.kind === "layerStyle" &&
+          (() => {
+            const el = activeDesign.elements.find((e) => e.id === dialog.id);
+            if (!el) return null;
+            return (
+              <LayerStyleDialog
+                key={el.id}
+                layerName={el.name}
+                initial={{ opacity: el.opacity ?? 100, layerStyle: el.layerStyle, globalLight: activeDesign.globalLight ?? DEFAULT_GLOBAL_LIGHT }}
+                initialPage={dialog.page}
+                advanced={!isAdjustmentLayer(el)}
+                inGroup={!!el.groupId}
+                onPreview={(draft) => setStylePreview(draft ? { id: el.id, draft } : null)}
+                onApply={(draft) =>
+                  patchElementAndDesign(
+                    el.id,
+                    { opacity: draft.opacity === 100 ? undefined : draft.opacity, layerStyle: draft.layerStyle },
+                    // Left unset while it is the default, so saves stay as they were.
+                    {
+                      globalLight:
+                        draft.globalLight.angle === DEFAULT_GLOBAL_LIGHT.angle && draft.globalLight.altitude === DEFAULT_GLOBAL_LIGHT.altitude
+                          ? undefined
+                          : draft.globalLight,
+                    }
+                  )
+                }
+                onClose={() => setDialog(null)}
+              />
+            );
+          })()}
         {typeof dialog === "object" &&
           dialog?.kind === "expand" &&
           (() => {

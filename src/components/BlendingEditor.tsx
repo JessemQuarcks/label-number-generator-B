@@ -1,9 +1,13 @@
 import { useState } from "react";
 import type { BlendMode, LayerStyle } from "../types";
-import type { StyleKey } from "../lib/layerStyle";
-import { BLEND_MODE_GROUPS, DEFAULT_BLEND_IF, defaultStyle, EFFECT_BLEND_MODES, STYLE_DEFS, tidyStyle } from "../lib/layerStyle";
-import { ColorInput, SegmentedControl, Select, Slider, Toggle } from "./controls";
+import type { SingleStyleKey, StyleKey, StyleOf } from "../lib/layerStyle";
+import { BLEND_MODE_GROUPS, defaultStyle, EFFECT_BLEND_MODES, STYLE_DEFS, styleEnabled, tidyStyle } from "../lib/layerStyle";
+import { strokeSummary } from "../lib/strokes";
+import { PX_PER_MM } from "../lib/units";
+import { Button, ColorInput, SegmentedControl, Select, Slider, Toggle } from "./controls";
 import { Icon } from "./icons";
+import type { LayerStylePage } from "./LayerStyleDialog";
+import { preferredStyle } from "../lib/styleDefaults";
 import { GradientEditor, PatternEditor } from "./GradientEditor";
 
 const LAYER_MODES = BLEND_MODE_GROUPS.flat().map((m) => ({ label: m.label, value: m.mode }));
@@ -16,6 +20,8 @@ export interface BlendingEditorProps {
   onChange: (style: LayerStyle | undefined) => void;
   /** Adjustment layers have no pixels of their own to style. */
   stylesAllowed: boolean;
+  /** Open the Layer Style dialog (channels, knockout, Blend If). */
+  onBlendingOptions?: (page?: LayerStylePage) => void;
 }
 
 /**
@@ -23,14 +29,21 @@ export interface BlendingEditorProps {
  * Blend If, and the ten Photoshop layer styles, each switchable and with
  * its full settings.
  */
-const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllowed }: BlendingEditorProps) => {
+const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllowed, onBlendingOptions }: BlendingEditorProps) => {
   const s: LayerStyle = style ?? {};
   const [open, setOpen] = useState<StyleKey | null>(null);
   const commit = (next: LayerStyle) => onChange(tidyStyle(next));
-  const patch = <K extends StyleKey>(key: K, p: Partial<NonNullable<LayerStyle[K]>>) =>
+  const patch = <K extends SingleStyleKey>(key: K, p: Partial<StyleOf<K>>) =>
     commit({ ...s, [key]: { ...(s[key] ?? defaultStyle(key)), ...p } });
-
-  const blendIf = s.blendIf ?? DEFAULT_BLEND_IF;
+  /** Switch a style on or off; for Stroke, all of the layer's strokes at once. */
+  const toggle = (key: StyleKey, enabled: boolean) => {
+    if (key !== "stroke") {
+      commit({ ...s, [key]: { ...(s[key] ?? preferredStyle(key)), enabled } });
+      return;
+    }
+    const strokes = s.strokes ?? [];
+    commit({ ...s, strokes: enabled && !strokes.length ? [preferredStyle("stroke")] : strokes.map((st) => ({ ...st, enabled })) });
+  };
 
   const editor = (key: StyleKey) => {
     const modeSelect = (value: BlendMode, onSet: (m: BlendMode) => void, label = "Blend mode") => (
@@ -88,44 +101,13 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
           </>
         );
       }
-      case "bevel": {
-        const v = s.bevel ?? defaultStyle("bevel");
+      case "bevel":
+        // Bevel & Emboss is edited in the Layer Style dialog, with its preview.
         return (
-          <>
-            <Select
-              label="Style"
-              value={v.style}
-              options={[
-                { label: "Inner Bevel", value: "inner" },
-                { label: "Outer Bevel", value: "outer" },
-                { label: "Emboss", value: "emboss" },
-                { label: "Pillow Emboss", value: "pillow" },
-              ]}
-              onChange={(st) => patch("bevel", { style: st as typeof v.style })}
-            />
-            <Slider label="Depth" value={v.depth} min={1} max={1000} suffix="%" onChange={(depth) => patch("bevel", { depth })} />
-            <SegmentedControl
-              label="Direction"
-              value={v.direction}
-              options={[
-                { label: "Up", value: "up" as const },
-                { label: "Down", value: "down" as const },
-              ]}
-              onChange={(direction) => patch("bevel", { direction })}
-            />
-            {mm("Size", v.size, (size) => patch("bevel", { size }))}
-            {mm("Soften", v.soften, (soften) => patch("bevel", { soften }), 5)}
-            {angle(v.angle, (a) => patch("bevel", { angle: a }))}
-            <Slider label="Altitude" value={v.altitude} min={0} max={90} suffix="°" onChange={(altitude) => patch("bevel", { altitude })} />
-            {modeSelect(v.highlightMode, (highlightMode) => patch("bevel", { highlightMode }), "Highlight mode")}
-            <ColorInput label="Highlight colour" value={v.highlightColor} onChange={(highlightColor) => patch("bevel", { highlightColor })} />
-            {opacitySlider(v.highlightOpacity, (highlightOpacity) => patch("bevel", { highlightOpacity }), "Highlight opacity")}
-            {modeSelect(v.shadowMode, (shadowMode) => patch("bevel", { shadowMode }), "Shadow mode")}
-            <ColorInput label="Shadow colour" value={v.shadowColor} onChange={(shadowColor) => patch("bevel", { shadowColor })} />
-            {opacitySlider(v.shadowOpacity, (shadowOpacity) => patch("bevel", { shadowOpacity }), "Shadow opacity")}
-          </>
+          <Button onClick={() => onBlendingOptions?.("bevel")} disabled={!onBlendingOptions}>
+            Bevel &amp; Emboss settings…
+          </Button>
         );
-      }
       case "satin": {
         const v = s.satin ?? defaultStyle("satin");
         return (
@@ -184,23 +166,22 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
         );
       }
       case "stroke": {
-        const v = s.stroke ?? defaultStyle("stroke");
+        // Strokes — several, reorderable, colour or gradient — are edited in the Layer Style dialog.
+        const strokes = s.strokes ?? [];
         return (
           <>
-            {mm("Size", v.size, (size) => patch("stroke", { size }), 5)}
-            <SegmentedControl
-              label="Position"
-              value={v.position}
-              options={[
-                { label: "Outside", value: "outside" as const },
-                { label: "Inside", value: "inside" as const },
-                { label: "Center", value: "center" as const },
-              ]}
-              onChange={(position) => patch("stroke", { position })}
-            />
-            {modeSelect(v.blendMode, (blendMode) => patch("stroke", { blendMode }))}
-            {opacitySlider(v.opacity, (opacity) => patch("stroke", { opacity }))}
-            <ColorInput label="Colour" value={v.color} onChange={(color) => patch("stroke", { color })} />
+            {strokes.length > 0 && (
+              <ul className="flex flex-col gap-1 text-[11px]" aria-label="Strokes">
+                {strokes.map((st, i) => (
+                  <li key={i} className={st.enabled ? "text-[var(--text)]" : "text-[var(--text-faint)] line-through"}>
+                    Stroke {i + 1}: {strokeSummary(st, PX_PER_MM)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Button onClick={() => onBlendingOptions?.("stroke")} disabled={!onBlendingOptions}>
+              Stroke settings…
+            </Button>
           </>
         );
       }
@@ -232,25 +213,24 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
             Fill opacity fades the layer's own pixels but keeps its styles.
           </p>
 
-          <h4 className="mt-1 text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--text-faint)]">Blend If (this layer)</h4>
-          <p className="text-[11px] leading-snug text-[var(--text-faint)]">
-            Hide this layer's darkest or lightest parts. A split range (two values apart) fades them softly.
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <Slider label="Shadows from" value={blendIf.black[0]} min={0} max={255} resetTo={0}
-              onChange={(v) => commit({ ...s, blendIf: { ...blendIf, black: [v, Math.max(v, blendIf.black[1])] } })} />
-            <Slider label="Shadows to" value={blendIf.black[1]} min={0} max={255} resetTo={0}
-              onChange={(v) => commit({ ...s, blendIf: { ...blendIf, black: [Math.min(v, blendIf.black[0]), v] } })} />
-            <Slider label="Highlights from" value={blendIf.white[0]} min={0} max={255} resetTo={255}
-              onChange={(v) => commit({ ...s, blendIf: { ...blendIf, white: [v, Math.max(v, blendIf.white[1])] } })} />
-            <Slider label="Highlights to" value={blendIf.white[1]} min={0} max={255} resetTo={255}
-              onChange={(v) => commit({ ...s, blendIf: { ...blendIf, white: [Math.min(v, blendIf.white[0]), v] } })} />
-          </div>
+          {onBlendingOptions && (
+            <div className="flex flex-col gap-1.5">
+              <Button onClick={() => onBlendingOptions()} title="Channels, Knockout and Blend If, in the Layer Style dialog">
+                Blending Options…
+              </Button>
+              {(s.channels || s.knockout || s.blendIf) && (
+                <p className="text-[11px] leading-snug text-[var(--text-faint)]">
+                  Advanced blending is on:{" "}
+                  {[s.channels && "Channels", s.knockout && "Knockout", s.blendIf && "Blend If"].filter(Boolean).join(", ")}.
+                </p>
+              )}
+            </div>
+          )}
 
           <h4 className="mt-1 text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--text-faint)]">Layer styles</h4>
           <ul className="flex flex-col gap-1" aria-label="Layer styles">
             {STYLE_DEFS.map(({ key, label }) => {
-              const on = !!s[key]?.enabled;
+              const on = styleEnabled(s, key);
               const expanded = open === key;
               return (
                 <li key={key} className="rounded-[var(--radius)] border border-[var(--border)]">
@@ -261,7 +241,7 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
                       checked={on}
                       onChange={(e) => {
                         const enabled = e.target.checked;
-                        commit({ ...s, [key]: { ...(s[key] ?? defaultStyle(key)), enabled } });
+                        toggle(key, enabled);
                         if (enabled) setOpen(key);
                       }}
                     />
@@ -287,7 +267,13 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
           <button
             type="button"
             className="self-start text-[11px] font-medium text-[var(--text-faint)] hover:text-[var(--danger)]"
-            onClick={() => onChange(tidyStyle({ blendMode: s.blendMode }))}
+            onClick={() => {
+              // The styles go; the blending options stay.
+              const kept: LayerStyle = { ...s };
+              for (const { key } of STYLE_DEFS) if (key !== "stroke") delete kept[key];
+              delete kept.strokes;
+              onChange(tidyStyle(kept));
+            }}
           >
             Clear layer styles
           </button>

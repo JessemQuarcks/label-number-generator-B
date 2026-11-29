@@ -29,6 +29,8 @@ export interface AiApi {
   /** Last connection problem, for the AI panel. */
   error: string | null;
   refresh: () => void;
+  /** Re-read the health and model list without going back to "checking" (after a download or install). */
+  reload: () => Promise<void>;
   /** Whether some model can serve this capability right now. */
   can: (capability: Capability) => boolean;
   /** The model a request will use: the user's pick, else the server default. */
@@ -88,6 +90,16 @@ export const useAi = (prefs: AiPrefs, providerOverride?: AiProvider): AiApi => {
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
+  const reload = useCallback(async () => {
+    try {
+      const [h, models] = await Promise.all([provider.health(), provider.models()]);
+      setHealth(h);
+      setCatalog(models);
+    } catch {
+      // The regular health check notices a server that went away.
+    }
+  }, [provider]);
+
   const modelFor = useCallback(
     (capability: Capability): string | null => {
       const entry = catalog[capability];
@@ -135,7 +147,7 @@ export const useAi = (prefs: AiPrefs, providerOverride?: AiProvider): AiApi => {
     [provider, status, error, modelFor]
   );
 
-  return { provider, status, health, catalog, error, refresh, can, modelFor, job, run, cancel };
+  return { provider, status, health, catalog, error, refresh, reload, can, modelFor, job, run, cancel };
 };
 
 /** "Cancelled" is not worth a red error message. */

@@ -5,7 +5,7 @@ family and restricts capabilities, e.g.::
 
     [models.sdxl]
     adapter = "diffusion"
-    family = "sdxl"                        # sd15 | sdxl | flux
+    family = "sdxl"                        # sd15 | sdxl | lcm | flux
     repo = "stabilityai/stable-diffusion-xl-base-1.0"
     capabilities = ["generate", "variations"]
 
@@ -56,6 +56,14 @@ FAMILIES: dict[str, dict[str, Any]] = {
         },
         "native": 1024, "max_side": 1536, "multiple": 8, "steps": 30, "guidance": 6.0,
         "negative_prompt": True,
+    },
+    "lcm": {  # latent consistency models (SD 1.5 based): 2-8 steps, no negative prompt
+        "pipelines": {
+            "generate": "LatentConsistencyModelPipeline",
+            "variations": "LatentConsistencyModelImg2ImgPipeline",
+        },
+        "native": 512, "max_side": 768, "multiple": 8, "steps": 4, "guidance": 8.0,
+        "negative_prompt": False,
     },
     "flux": {
         "pipelines": {

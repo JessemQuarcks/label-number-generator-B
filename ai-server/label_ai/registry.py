@@ -5,8 +5,9 @@ Concepts
 * ``@register_adapter("name")`` registers an :class:`~label_ai.adapters.base.Adapter` subclass.
   All modules in ``label_ai/adapters/`` are imported automatically, so dropping a new file
   there is enough to make its adapters available.
-* ``models.toml`` declares *models* (adapter + options) and *profiles* (capability -> default
-  model id).
+* ``models.toml`` declares *models* (adapter + options + hardware hints) and *profiles*
+  (capability -> default model id). The ``auto`` profile picks lite / standard / quality from
+  the hardware and the best-fitting model per capability (see :mod:`label_ai.recommend`).
 * Models are instantiated lazily, loaded on first use and unloaded LRU-style so that at most
   ``max_loaded`` heavy models are resident at once.
 """
@@ -28,18 +29,37 @@ except ModuleNotFoundError:  # Python 3.10
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import CAPABILITIES
 from .adapters.base import Adapter, RunContext
-from .device import dtype_name_for, empty_cache, select_device, to_torch_dtype, torch_installed
-from .errors import model_unavailable, not_found
+from .device import cuda_vram_gb, dtype_name_for, empty_cache, select_device, to_torch_dtype, torch_installed
+from .errors import bad_request, model_unavailable, not_found
+from .recommend import CPU_SPEEDS, TIERS, ModelMeta, recommend
 
 log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "models.toml"
 PROFILES = ("lite", "standard", "quality")
-_RESERVED_KEYS = {"adapter", "name", "description", "license", "size", "capabilities"}
+AUTO = "auto"
+_RESERVED_KEYS = {"adapter", "name", "description", "license", "size", "capabilities",
+                  "tier", "ram_gb", "vram_gb", "cpu_speed"}
+_SIZE_UNITS = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+
+
+def parse_size(text: str | None) -> int | None:
+    """``"690 MB + 375 MB"`` -> 1065000000 (download sizes in models.toml)."""
+    if not text:
+        return None
+    total = 0.0
+    found = False
+    for num, unit in re.findall(r"([\d.]+)\s*([KMGT]?B)\b", text, flags=re.IGNORECASE):
+        try:
+            total += float(num) * _SIZE_UNITS[unit.upper()]
+            found = True
+        except (ValueError, KeyError):
+            continue
+    return int(total) if found else None
 
 # --------------------------------------------------------------------------- adapter registry
 
@@ -92,6 +112,12 @@ def get_adapter_class(name: str) -> type[Adapter] | None:
 _spec_cache: dict[str, bool] = {}
 
 
+def clear_module_cache() -> None:
+    """Forget import checks, e.g. after packages were installed while the server runs."""
+    importlib.invalidate_caches()
+    _spec_cache.clear()
+
+
 def module_available(name: str) -> bool:
     if name not in _spec_cache:
         try:
@@ -141,6 +167,10 @@ class ModelEntry:
     options: dict[str, Any]
     adapter_cls: type[Adapter] | None
     config_error: str | None = None
+    tier: str = "lite"
+    ram_gb: float | None = None
+    vram_gb: float | None = None
+    cpu_speed: str = "ok"
     instance: Adapter | None = None
     loaded: bool = False
     last_used: float = 0.0
@@ -154,9 +184,23 @@ class ModelEntry:
     def exclusive(self) -> bool:
         return bool(self.options.get("exclusive", False))
 
+    def meta(self) -> ModelMeta:
+        offload = self.options.get("model_offload_min_vram_gb")
+        return ModelMeta(
+            id=self.id,
+            capabilities=list(self.capabilities),
+            tier=self.tier,
+            ram_gb=self.ram_gb,
+            vram_gb=self.vram_gb if self.vram_gb is not None else self.options.get("min_vram_gb"),
+            offload_vram_gb=float(offload) if offload is not None else None,
+            cpu_speed=self.cpu_speed,
+            builtin=not self.heavy,
+        )
+
 
 class Registry:
-    def __init__(self, config: dict[str, Any], *, profile: str | None = None, device: str = "auto"):
+    def __init__(self, config: dict[str, Any], *, profile: str | None = None, device: str = "auto",
+                 hardware: Callable[[], dict[str, Any]] | None = None):
         discover_adapters()
         self.config = config
         server_cfg = config.get("server", {})
@@ -164,10 +208,17 @@ class Registry:
         self.profiles: dict[str, dict[str, str]] = {
             name: dict((p or {}).get("defaults", {})) for name, p in config.get("profiles", {}).items()
         }
-        self.profile = profile or server_cfg.get("default_profile", "standard")
-        if self.profiles and self.profile not in self.profiles:
-            raise ValueError(f"unknown profile {self.profile!r}; available: {sorted(self.profiles)}")
+        if hardware is None:
+            from .hardware import detect as hardware
+        self._hardware = hardware
+        self._device_pref = device
         self.device = select_device(device)
+        self._rec_cache: tuple[float, dict[str, Any]] | None = None
+        requested = profile or server_cfg.get("default_profile", "standard")
+        if requested != AUTO and self.profiles and requested not in self.profiles:
+            raise ValueError(f"unknown profile {requested!r}; available: {[AUTO, *sorted(self.profiles)]}")
+        self.profile_mode = "auto" if requested == AUTO else "manual"
+        self.profile = requested
         self.entries: OrderedDict[str, ModelEntry] = OrderedDict()
         for model_id, spec in config.get("models", {}).items():
             self.entries[model_id] = self._make_entry(model_id, dict(spec))
@@ -175,6 +226,8 @@ class Registry:
         # Serialises all heavy (accelerator) work: the job worker and synchronous /api/run.
         self.gpu_lock = threading.Lock()
         self._availability_cache: dict[str, str | None] = {}
+        if self.profile_mode == "auto":
+            self.profile = self._auto_profile()
 
     @classmethod
     def from_file(cls, path: str | Path | None = None, **kwargs) -> "Registry":
@@ -198,6 +251,15 @@ class Registry:
                 log.warning("model %s: adapter %s cannot serve %s; ignoring", model_id, adapter_name, unsupported)
             caps = [c for c in caps if c in cls.capabilities]
         options = {k: v for k, v in spec.items() if k not in _RESERVED_KEYS}
+        heavy = bool(cls.heavy) if cls else True
+        tier = str(spec.get("tier", "lite" if heavy else "basic"))
+        if tier not in TIERS:
+            log.warning("model %s: unknown tier %r (expected one of %s)", model_id, tier, TIERS)
+            tier = "lite"
+        cpu_speed = str(spec.get("cpu_speed", "ok" if heavy else "fast"))
+        if cpu_speed not in CPU_SPEEDS:
+            log.warning("model %s: unknown cpu_speed %r (expected one of %s)", model_id, cpu_speed, CPU_SPEEDS)
+            cpu_speed = "ok"
         return ModelEntry(
             id=model_id,
             adapter=adapter_name,
@@ -209,6 +271,10 @@ class Registry:
             options=options,
             adapter_cls=cls,
             config_error=error,
+            tier=tier,
+            ram_gb=float(spec["ram_gb"]) if spec.get("ram_gb") is not None else None,
+            vram_gb=float(spec["vram_gb"]) if spec.get("vram_gb") is not None else None,
+            cpu_speed=cpu_speed,
         )
 
     # ---- availability & defaults --------------------------------------------
@@ -248,7 +314,65 @@ class Registry:
     def models_for(self, capability: str) -> list[ModelEntry]:
         return [e for e in self.entries.values() if capability in e.capabilities]
 
+    # ---- hardware, recommendations and profiles --------------------------------
+
+    def hardware(self) -> dict[str, Any]:
+        try:
+            return self._hardware()
+        except Exception:  # pragma: no cover - detection must never break the server
+            log.exception("hardware detection failed")
+            return {"cpu": {}, "ramBytes": None, "gpus": [], "torch": {"installed": torch_installed()}}
+
+    def recommendation(self) -> dict[str, Any]:
+        """See :func:`label_ai.recommend.recommend`; cached for a few seconds."""
+        now = time.monotonic()
+        if self._rec_cache and now - self._rec_cache[0] < 5.0:
+            return self._rec_cache[1]
+        installed = torch_installed()
+        rec = recommend(
+            self.hardware(),
+            [e.meta() for e in self.entries.values() if e.config_error is None],
+            CAPABILITIES,
+            device=self.device if installed else None,
+            cuda_vram_gb=cuda_vram_gb() if installed and self.device == "cuda" else None,
+        )
+        self._rec_cache = (now, rec)
+        return rec
+
+    def _auto_profile(self) -> str:
+        rec = self.recommendation()["profile"]
+        if rec in self.profiles or not self.profiles:
+            return rec
+        return next(iter(self.profiles))
+
+    def set_profile(self, name: str) -> None:
+        if name != AUTO and name not in self.profiles:
+            raise bad_request(f"unknown profile {name!r}; expected one of {[AUTO, *self.profiles]}")
+        with self._state_lock:
+            self.profile_mode = "auto" if name == AUTO else "manual"
+            self._rec_cache = None
+            self.profile = self._auto_profile() if name == AUTO else name
+
+    def refresh_environment(self) -> None:
+        """Re-check packages (and the device) after something was installed."""
+        clear_module_cache()
+        with self._state_lock:
+            self._availability_cache.clear()
+            self._rec_cache = None
+            if not any(e.loaded and e.heavy for e in self.entries.values()):
+                self.device = select_device(self._device_pref)
+            if self.profile_mode == "auto":
+                self.profile = self._auto_profile()
+
     def default_for(self, capability: str) -> str | None:
+        if self.profile_mode == "auto" and capability in CAPABILITIES:
+            rec = self.recommendation()
+            for model_id in rec["ranking"].get(capability, []):
+                entry = self.entries.get(model_id)
+                if entry is None or rec["models"][model_id]["fit"] == "too_heavy":
+                    continue
+                if self.is_available(entry):
+                    return entry.id
         configured = self.profiles.get(self.profile, {}).get(capability)
         if configured:
             entry = self.entries.get(configured)
@@ -259,8 +383,9 @@ class Registry:
                 return entry.id
         return None
 
-    def model_info(self, entry: ModelEntry) -> dict[str, Any]:
+    def model_info(self, entry: ModelEntry, rec: dict[str, Any] | None = None) -> dict[str, Any]:
         reason = self.unavailable_reason(entry)
+        fit = (rec or self.recommendation())["models"].get(entry.id, {})
         return {
             "id": entry.id,
             "name": entry.name,
@@ -271,17 +396,27 @@ class Registry:
             "loaded": entry.loaded,
             "reason": reason,
             "size": entry.size,
+            "sizeBytes": parse_size(entry.size),
+            "tier": entry.tier,
+            "fit": fit.get("fit"),
+            "fitNote": fit.get("note"),
+            "recommended": bool(fit.get("recommended")),
         }
 
     def models_payload(self) -> dict[str, Any]:
+        rec = self.recommendation()
         return {
+            "profile": self.profile,
+            "profileMode": self.profile_mode,
+            "recommendedProfile": rec["profile"],
             "capabilities": {
                 cap: {
                     "default": self.default_for(cap),
-                    "models": [self.model_info(e) for e in self.models_for(cap)],
+                    "recommended": rec["capabilities"].get(cap),
+                    "models": [self.model_info(e, rec) for e in self.models_for(cap)],
                 }
                 for cap in CAPABILITIES
-            }
+            },
         }
 
     # ---- resolution ----------------------------------------------------------

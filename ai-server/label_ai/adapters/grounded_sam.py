@@ -36,6 +36,10 @@ class GroundedSamAdapter(Adapter):
         sam_cls = Sam2Adapter if self.opt("sam_adapter", "sam") == "sam2" else SamAdapter
         self.sam = sam_cls(f"{model_id}/sam", {"repo": self.opt("sam_repo", "facebook/sam-vit-base"), "cache_size": 2})
 
+    @classmethod
+    def download_targets(cls, options: dict[str, Any]) -> list[dict[str, Any]]:
+        return super().download_targets(options) + [{"repo": options.get("sam_repo", "facebook/sam-vit-base")}]
+
     def load(self, device: str, dtype: Any) -> None:
         from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 

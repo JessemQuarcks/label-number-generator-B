@@ -334,6 +334,23 @@ export const useDesigns = (scratch?: ScratchStore) => {
     [updateActive]
   );
 
+  /**
+   * Patch one layer and the design together, as a single undo step — the
+   * Layer Style dialog's OK, which may also move the design's global light.
+   */
+  const patchElementAndDesign = useCallback(
+    (id: string, patch: Partial<LabelElement>, designPatch: Partial<LabelDesign>) =>
+      updateActive(
+        (design) => ({
+          ...design,
+          ...designPatch,
+          elements: design.elements.map((element) => (element.id === id ? ({ ...element, ...patch } as LabelElement) : element)),
+        }),
+        `patch+design:${id}:${Date.now()}`
+      ),
+    [updateActive]
+  );
+
   const moveElement = useCallback(
     (id: string, x: number, y: number) => patchElements({ [id]: { x, y } }, "move"),
     [patchElements]
@@ -630,6 +647,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
     patchDesign,
     patchElement,
     patchElements,
+    patchElementAndDesign,
     moveElement,
     addElement,
     deleteElement,

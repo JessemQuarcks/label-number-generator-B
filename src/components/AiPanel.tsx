@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { LabelElement } from "../types";
 import type { AiApi } from "../lib/ai/useAi";
+import type { ModelManagerApi } from "../lib/ai/useModelManager";
 import type { GenerativeApi } from "../lib/ai/useGenerative";
 import type { Capability } from "../lib/ai/types";
 import { CAPABILITIES } from "../lib/ai/types";
@@ -30,6 +31,9 @@ export interface AiPanelProps {
   labelAspect: number;
   onExpand: (id: string) => void;
   onSelectSubject: () => void;
+  /** Hardware-based recommendations, downloads and setup (newer servers). */
+  manager?: ModelManagerApi;
+  onManageModels?: () => void;
 }
 
 const StatusDot = ({ status }: { status: AiApi["status"] }) => (
@@ -75,7 +79,19 @@ const Thumbs = ({
  * every generative tool — fill, remove, text-to-image, variations, edits —
  * plus which model serves each job.
  */
-const AiPanel = ({ ai, gen, prefs, onPrefs, hasSelection, selected, labelAspect, onExpand, onSelectSubject }: AiPanelProps) => {
+const AiPanel = ({
+  ai,
+  gen,
+  prefs,
+  onPrefs,
+  hasSelection,
+  selected,
+  labelAspect,
+  onExpand,
+  onSelectSubject,
+  manager,
+  onManageModels,
+}: AiPanelProps) => {
   const [fillPrompt, setFillPrompt] = useState("");
   const [genPrompt, setGenPrompt] = useState("");
   const [aspect, setAspect] = useState("1");
@@ -87,6 +103,10 @@ const AiPanel = ({ ai, gen, prefs, onPrefs, hasSelection, selected, labelAspect,
   const generated = selected?.type === "image" && selected.generative ? selected : null;
   const variants = generated ? gen.variations[generated.id] : undefined;
   const pixelLayer = selected && (selected.type === "image" || selected.type === "raster") ? selected : null;
+  const rec = manager?.hardware?.recommendation;
+  const setup = manager?.setup;
+  const needsSetup = !!setup && (!setup.ready || setup.buildMismatch);
+  const downloading = manager ? Object.values(manager.downloads).filter((d) => d.state === "planning" || d.state === "downloading") : [];
 
   return (
     <div className="flex flex-col">
@@ -100,6 +120,7 @@ const AiPanel = ({ ai, gen, prefs, onPrefs, hasSelection, selected, labelAspect,
           {ai.health && (
             <span className="truncate text-[var(--text-faint)]">
               · {ai.health.device.toUpperCase()} · {ai.health.profile}
+              {ai.health.profileMode === "auto" ? " (auto)" : ""}
             </span>
           )}
           <span className="ml-auto">
@@ -118,9 +139,12 @@ const AiPanel = ({ ai, gen, prefs, onPrefs, hasSelection, selected, labelAspect,
 {`cd ai-server
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-pip install -r requirements-models.txt
 python -m label_ai`}
             </pre>
+            <p className="mt-1.5">
+              That's a small download. Once it runs, <strong>Manage models</strong> recommends models for this computer
+              and installs the AI packages and models with one click.
+            </p>
             <p className="mt-1.5">Marquee, lasso, magic wand, quick selection, masks and Select and Mask work without it.</p>
           </div>
         )}
@@ -139,6 +163,31 @@ python -m label_ai`}
             Use
           </Button>
         </form>
+        {online && rec && (
+          <p className="text-[11px] leading-relaxed text-[var(--text-dim)]" aria-label="Recommendation">
+            {rec.summary}
+          </p>
+        )}
+        {online && needsSetup && (
+          <div className="rounded-[var(--radius)] border border-[var(--accent)] bg-[var(--accent-soft)] p-2.5 text-[11px] leading-relaxed text-[var(--text-dim)]">
+            {setup?.install.state === "running"
+              ? "Installing the AI packages…"
+              : setup?.buildMismatch
+                ? "Your graphics card is not being used by the AI packages."
+                : "Only the basic tools work until the AI packages are installed."}
+          </div>
+        )}
+        {downloading.length > 0 && (
+          <p className="text-[11px] text-[var(--text-dim)]" role="status">
+            Downloading {downloading.length} model{downloading.length === 1 ? "" : "s"}
+            {downloading.length === 1 && downloading[0].progress != null ? ` (${Math.round(downloading[0].progress * 100)}%)` : ""}…
+          </p>
+        )}
+        {online && onManageModels && manager?.supported && (
+          <Button variant={needsSetup ? "primary" : "default"} onClick={onManageModels} title="Recommendations, downloads and setup">
+            <Icon name="server" size={12} /> {needsSetup ? "Set up AI…" : "Manage models…"}
+          </Button>
+        )}
       </Section>
 
       {/* ---------- Running job ---------- */}
@@ -351,9 +400,11 @@ python -m label_ai`}
                   {entry?.default ? `Server default (${entry.default})` : online ? "No model available" : "—"}
                 </option>
                 {models.map((m) => (
-                  <option key={m.id} value={m.id} disabled={!m.available} title={m.reason ?? m.description}>
+                  <option key={m.id} value={m.id} disabled={!m.available} title={m.fitNote ?? m.reason ?? m.description}>
+                    {m.recommended ? "★ " : ""}
                     {m.name} · {m.license}
                     {m.size ? ` · ${m.size}` : ""}
+                    {m.fit === "too_heavy" ? " · too heavy" : m.fit === "slow" ? " · slow here" : ""}
                     {m.available ? "" : " (not installed)"}
                   </option>
                 ))}

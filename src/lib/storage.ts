@@ -1,4 +1,4 @@
-import { normalizeAdjustment, normalizeLayerStyle } from "./styleStorage";
+import { normalizeAdjustment, normalizeGlobalLight, normalizeLayerStyle } from "./styleStorage";
 import type {
   AppState,
   Border,
@@ -400,6 +400,7 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     fonts,
     // Only written when used, so older saves round-trip unchanged.
     ...(layers.groups.length ? { groups: layers.groups } : {}),
+    ...(normalizeGlobalLight(value.globalLight) ? { globalLight: normalizeGlobalLight(value.globalLight) } : {}),
     ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
       ? { updatedAt: Math.round(value.updatedAt) }
       : {}),

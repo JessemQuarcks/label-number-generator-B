@@ -176,7 +176,7 @@ describe("layer styles", () => {
   it("builds every style into one filter", () => {
     const all = {
       fillOpacity: 50,
-      blendIf: { black: [20, 60] as [number, number], white: [200, 255] as [number, number] },
+      blendIf: { gray: { layer: { black: [20, 60] as [number, number], white: [200, 255] as [number, number] } } },
       dropShadow: defaultStyle("dropShadow"),
       innerShadow: defaultStyle("innerShadow"),
       outerGlow: defaultStyle("outerGlow"),
@@ -186,10 +186,10 @@ describe("layer styles", () => {
       colorOverlay: defaultStyle("colorOverlay"),
       gradientOverlay: defaultStyle("gradientOverlay"),
       patternOverlay: defaultStyle("patternOverlay"),
-      stroke: defaultStyle("stroke"),
+      strokes: [defaultStyle("stroke"), { ...defaultStyle("stroke"), fill: "gradient" as const, position: "center" as const }],
     };
     const f = layerStyleFilter("ls", { ...shape, layerStyle: all })!;
-    for (const tag of ["feGaussianBlur", "feOffset", "feMorphology", "feDiffuseLighting", "feImage", "feMerge", "feFlood"]) {
+    for (const tag of ["feGaussianBlur", "feOffset", "feMorphology", "feComponentTransfer", "feImage", "feMerge", "feFlood"]) {
       expect(f).toContain(tag);
     }
     expect(f).not.toMatch(/NaN|Infinity|undefined/);
@@ -228,7 +228,8 @@ describe("storage", () => {
     expect(s.blendMode).toBeUndefined();
     expect(s.dropShadow!.color).toBe("#000000");
     expect(s.dropShadow!.distance).toBe(50);
-    expect(s.stroke!.position).toBe("outside");
+    // A save from before several strokes: its one stroke becomes the list.
+    expect(s.strokes![0].position).toBe("outside");
   });
 
   it("round-trips fill/adjustment layers and layer styles through a save", () => {
@@ -236,14 +237,14 @@ describe("storage", () => {
     const el = adj("curves", { rgb: [[0, 0], [128, 160], [255, 255]] }, { clip: true, layerStyle: { blendMode: "screen" } });
     const styled: LabelElement = {
       ...design.elements[0],
-      layerStyle: { blendMode: "multiply", stroke: defaultStyle("stroke") },
+      layerStyle: { blendMode: "multiply", strokes: [defaultStyle("stroke")] },
     } as LabelElement;
     const state = normalizeState(
       JSON.parse(JSON.stringify({ version: 1, designs: [{ ...design, elements: [styled, el] }], activeId: design.id, print: { startNumber: 1, count: 1, gap: 2 } }))
     );
     const [a, b] = state!.designs[0].elements;
     expect(a.layerStyle?.blendMode).toBe("multiply");
-    expect(a.layerStyle?.stroke?.enabled).toBe(true);
+    expect(a.layerStyle?.strokes?.[0]?.enabled).toBe(true);
     expect(b.type).toBe("adjustment");
     expect(b.type === "adjustment" && b.clip).toBe(true);
     expect(b.type === "adjustment" && b.adjustment.kind === "curves" && b.adjustment.rgb[1]).toEqual([128, 160]);

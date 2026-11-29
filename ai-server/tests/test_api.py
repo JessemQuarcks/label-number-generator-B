@@ -34,22 +34,32 @@ def wait_for(client, job_id, statuses, timeout=10.0):
 def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "version": "1.0.0", "device": "cpu", "profile": "standard"}
+    assert r.json() == {"status": "ok", "version": "1.0.0", "device": "cpu", "profile": "standard",
+                        "profileMode": "manual"}
 
 
 def test_models_shape(client):
-    caps = client.get("/api/models").json()["capabilities"]
+    body = client.get("/api/models").json()
+    assert body["profile"] == "standard" and body["profileMode"] == "manual" and body["recommendedProfile"] == "lite"
+    caps = body["capabilities"]
     assert list(caps) == list(CAPABILITIES)
-    keys = {"id", "name", "capabilities", "description", "license", "available", "loaded", "reason", "size"}
+    keys = {"id", "name", "capabilities", "description", "license", "available", "loaded", "reason", "size",
+            "sizeBytes", "tier", "fit", "fitNote", "recommended", "download"}
     for cap, info in caps.items():
-        assert set(info) == {"default", "models"}
+        assert set(info) == {"default", "recommended", "models"}
         for m in info["models"]:
             assert set(m) == keys and cap in m["capabilities"]
+            assert m["fit"] in ("good", "ok", "slow", "too_heavy")
+            assert m["download"]["state"] in ("builtin", "on_first_use", "missing", "partial", "ready", "downloading")
     assert caps["segment"]["default"] == "grabcut"
     assert caps["generate"]["default"] == "fake"
-    assert caps["edit"] == {"default": None, "models": []}
+    assert caps["edit"] == {"default": None, "recommended": None, "models": []}
     seg = {m["id"]: m for m in caps["segment"]["models"]}
     assert seg["grabcut"]["available"] and seg["grabcut"]["reason"] is None
+    assert seg["grabcut"]["tier"] == "basic" and seg["grabcut"]["fit"] == "good"
+    assert seg["grabcut"]["download"]["state"] == "builtin"
+    gen = {m["id"]: m for m in caps["generate"]["models"]}
+    assert gen["fake"]["sizeBytes"] == 1000
     assert not seg["unavailable-model"]["available"]
     assert "definitely_not_an_installed_module_xyz" in seg["unavailable-model"]["reason"]
 

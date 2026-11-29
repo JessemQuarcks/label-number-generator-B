@@ -111,6 +111,35 @@ class Adapter:
         """Drop references to weights so memory can be reclaimed."""
 
     @classmethod
+    def download_targets(cls, options: dict[str, Any]) -> list[dict[str, Any]]:
+        """The Hugging Face repos this model needs, so the editor can download them up front.
+
+        Each target is ``{"repo", "revision"?, "files"?, "variant"?, "skip_dirs"?}``: ``files``
+        pins exact files (otherwise :func:`label_ai.downloads.select_files` picks the weights
+        ``from_pretrained`` would load), ``variant`` prefers e.g. ``*.fp16.safetensors`` and
+        ``skip_dirs`` leaves out pipeline components the model never loads. Return ``[]`` when
+        the weights are not on the Hub (classical models, or a plain ``url``).
+        """
+        targets: list[dict[str, Any]] = []
+        if options.get("repo"):
+            target: dict[str, Any] = {"repo": options["repo"], "revision": options.get("revision")}
+            if options.get("filename"):
+                target["files"] = [options["filename"]]
+            if options.get("variant"):
+                target["variant"] = options["variant"]
+            skip = []
+            if options.get("safety_checker") is False:
+                skip.append("safety_checker")
+            if options.get("vae"):  # replaced by the separate VAE repo below
+                skip.append("vae")
+            if skip:
+                target["skip_dirs"] = skip
+            targets.append(target)
+        if options.get("vae"):
+            targets.append({"repo": options["vae"]})
+        return targets
+
+    @classmethod
     def check_available(cls, options: dict[str, Any]) -> str | None:
         """Extra availability check; return a reason string if unavailable, else None.
 

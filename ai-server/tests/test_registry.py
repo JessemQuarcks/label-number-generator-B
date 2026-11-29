@@ -4,7 +4,7 @@ from label_ai import CAPABILITIES
 from label_ai.errors import ApiError
 from label_ai.registry import Registry, discover_adapters, load_config, module_available
 
-from .conftest import FakeSlowAdapter, test_config
+from .conftest import FakeSlowAdapter, fake_hardware, test_config
 
 NO_TORCH = not module_available("torch")
 
@@ -17,8 +17,8 @@ def test_all_builtin_adapters_are_discovered():
 
 def test_models_toml_is_consistent():
     cfg = load_config()
-    reg = Registry(cfg, device="cpu")
-    assert reg.profile == "standard"
+    reg = Registry(cfg, device="cpu", hardware=fake_hardware)
+    assert reg.profile_mode == "auto" and reg.profile == "lite"  # no GPU in fake_hardware
     assert set(reg.profiles) == {"lite", "standard", "quality"}
     for name, defaults in reg.profiles.items():
         assert set(defaults) == set(CAPABILITIES), name
@@ -29,12 +29,18 @@ def test_models_toml_is_consistent():
         assert entry.config_error is None, entry.id
         assert entry.capabilities, entry.id
         assert entry.license and entry.license != "unknown", entry.id
+        # every model carries the hardware hints the recommendations need
+        spec = cfg["models"][entry.id]
+        assert spec.get("tier") in ("basic", "lite", "standard", "quality"), entry.id
+        assert spec.get("cpu_speed") in ("fast", "ok", "slow", "impractical"), entry.id
+        if entry.heavy:
+            assert spec.get("ram_gb"), entry.id
 
 
 @pytest.mark.skipif(not NO_TORCH, reason="checks the core-only fallback; torch is installed")
-@pytest.mark.parametrize("profile", ["lite", "standard", "quality"])
+@pytest.mark.parametrize("profile", ["auto", "lite", "standard", "quality"])
 def test_core_only_defaults_fall_back_to_classical(profile):
-    reg = Registry(load_config(), profile=profile, device="cpu")
+    reg = Registry(load_config(), profile=profile, device="cpu", hardware=fake_hardware)
     assert reg.device == "cpu"
     assert reg.default_for("segment") == "grabcut"
     assert reg.default_for("subject") == "grabcut-center"

@@ -19,14 +19,27 @@ Optional, for the AI tools (in a second terminal):
 ```bash
 cd ai-server
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt            # the server + classical fallbacks (no GPU needed)
-pip install -r requirements-models.txt     # the neural models (PyTorch, transformers, diffusers)
+pip install -r requirements.txt            # the server + classical fallbacks (~100 MB, no GPU needed)
 python -m label_ai                         # http://127.0.0.1:8765
 ```
 
 The editor finds the server by itself (Window ▸ Generative AI shows its status and
-lets you change the address). See [`ai-server/README.md`](ai-server/README.md) for
-profiles, GPU notes, model licences and the HTTP API.
+lets you change the address). Then open **Edit ▸ AI models…** (or *Set up AI…* in the
+Generative AI panel):
+
+* it shows what this computer has (CPU, memory, graphics card) and which models suit it,
+  from small CPU-friendly ones (SlimSAM, BiRefNet lite, LCM Dreamshaper at 4 steps) to
+  the largest (FLUX.1, Qwen-Image-Edit);
+* **Setup** installs the AI packages with one click, using the PyTorch build that fits the
+  hardware (the CPU-only build is a few hundred MB instead of several GB);
+* each model can be downloaded, switched to, or deleted to free disk space, with progress
+  and Cancel; *Download recommended models* fetches the whole recommended set;
+* the **profile** (Automatic, Lite, Standard, Quality) picks the default models. Automatic
+  chooses, per tool, the best model that runs well on this computer.
+
+(By hand: `pip install -r requirements-models.txt`.) See
+[`ai-server/README.md`](ai-server/README.md) for profiles, GPU notes, model licences and
+the HTTP API.
 
 ## Home screen
 
@@ -134,13 +147,15 @@ after a reload *Generate more* rebuilds the request from the layers underneath.
 | Prompt-free removal of a selection | task bar, AI panel | `remove` (LaMa) |
 | Remove tool — paint over things | J | `remove` |
 | Generative expand / outpainting | Image menu, task bar | `inpaint` or `remove` |
-| Text to image (fills the selection, if any) | AI panel | `generate` (FLUX.1 schnell) |
+| Text to image (fills the selection, if any) | AI panel | `generate` (LCM Dreamshaper, SDXL, FLUX.1 schnell…) |
 | Generate similar (variations) | Image menu, task bar | `variations` |
 | Edit with instructions | AI panel | `edit` (Qwen-Image-Edit, InstructPix2Pix) |
 | Remove background (as a mask) | Image menu, task bar | `subject` (BiRefNet) |
 
-Each capability's model can be chosen in AI panel ▸ Models. The server lists every
-configured model and greys out the ones whose packages are not installed.
+Each capability's model can be chosen in AI panel ▸ Models (★ marks the one recommended
+for this computer) or in **Edit ▸ AI models…**, which also downloads and deletes models.
+The server lists every configured model, rates how well it suits the hardware, and greys
+out the ones whose packages are not installed.
 
 ## Memory & scratch disks
 

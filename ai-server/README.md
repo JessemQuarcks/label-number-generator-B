@@ -12,6 +12,12 @@ instruction-based editing.
 * **Works without a GPU or PyTorch.** With only the core requirements the server runs
   classical OpenCV/numpy fallbacks for selection, subject, matting and removal.
   Generative features appear once the ML requirements are installed.
+* **Fits the hardware.** Models range from tiny CPU-friendly ones to 24 GB+ GPU ones. The
+  server detects the CPU, memory and graphics card, rates every model for this machine and
+  (profile `auto`, the default) picks the best one that runs well for each capability.
+* **Managed from the editor.** Edit ▸ AI models… installs the AI packages (with the right
+  PyTorch build), downloads / deletes model weights with progress, and switches models
+  and profiles.
 
 ## Setup
 
@@ -25,9 +31,10 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 # 1. Core server (classical models only, ~100 MB)
 pip install -r requirements.txt
 
-# 2. Optional: neural models (PyTorch, transformers, diffusers…)
-#    Install the right torch build first if pip's default does not match your hardware, e.g.
-#    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# 2. Neural models (PyTorch, transformers, diffusers…): easiest from the editor,
+#    Edit ▸ AI models… ▸ Setup, which picks the PyTorch build for this machine. By hand:
+#    CPU only:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#    NVIDIA:    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements-models.txt
 
 # Tests / development
@@ -37,10 +44,12 @@ pip install pytest httpx           # or: pip install -e ".[dev]"
 > Debian/Ubuntu without `python3-venv`: `python3 -m venv --without-pip .venv` then
 > `curl -sS https://bootstrap.pypa.io/get-pip.py | .venv/bin/python`.
 
-Model weights are **not** bundled. They download lazily into the Hugging Face cache
-(`~/.cache/huggingface`, override with `HF_HOME`) the first time a model is used; the job
-`message` shows `Loading model <id>…` meanwhile. To pre-fetch, run one request per model, or
-`hf download <repo>`.
+Model weights are **not** bundled. Download them from the editor (Edit ▸ AI models…), or
+let them download lazily the first time a model is used (the job `message` shows
+`Loading model <id>…` meanwhile). Either way they go into the Hugging Face cache
+(`~/.cache/huggingface/hub`, override with `HF_HOME` / `HF_HUB_CACHE`). The editor's
+downloads fetch only the files the model loads: one weight format, the configured variant
+(fp16) and only the pipeline's components, so SDXL is ~7 GB instead of a 77 GB snapshot.
 
 **FLUX.1-schnell is gated** (free, Apache-2.0): accept the terms once at
 <https://huggingface.co/black-forest-labs/FLUX.1-schnell> and log in with `hf auth login`
@@ -49,7 +58,7 @@ Model weights are **not** bundled. They download lazily into the Hugging Face ca
 ## Running
 
 ```bash
-python -m label_ai                                  # http://127.0.0.1:8765, profile "standard"
+python -m label_ai                                  # http://127.0.0.1:8765, profile "auto"
 python -m label_ai --profile lite --device cpu
 python -m label_ai --port 8799 --allow-origin https://labels.example.com
 ```
@@ -59,7 +68,7 @@ python -m label_ai --port 8799 --allow-origin https://labels.example.com
 | `--host` | `127.0.0.1` | The server has **no authentication** — keep it on loopback. |
 | `--port` | `8765` | |
 | `--config` | `ai-server/models.toml` | Model registry file. |
-| `--profile` | `standard` (from `[server].default_profile`) | `lite`, `standard`, `quality`. |
+| `--profile` | `auto` (from `[server].default_profile`) | `auto`, `lite`, `standard`, `quality`. Can be changed at runtime from the editor. |
 | `--device` | `auto` | `auto` picks cuda → mps → cpu. |
 | `--allow-origin` | – | Extra CORS origin (repeatable). `http(s)://localhost|127.0.0.1|[::1]` on any port are always allowed. |
 | `--max-loaded` | `2` | Heavy models kept resident (LRU unload). |
@@ -69,7 +78,9 @@ Environment equivalents: `LABEL_AI_HOST`, `LABEL_AI_PORT`, `LABEL_AI_CONFIG`,
 `LABEL_AI_PROFILE`, `LABEL_AI_DEVICE`. Interactive API docs: `http://127.0.0.1:8765/api/docs`.
 
 Requests whose `Host` header is not a loopback name (or the `--host` you bound) are
-rejected, which blocks DNS-rebinding attacks from web pages.
+rejected, which blocks DNS-rebinding attacks from web pages. Requests that change something (POST/PUT/DELETE) from
+a page whose `Origin` is not an allowed CORS origin are refused (`403`), so other web sites
+can't start downloads or package installs.
 
 ## Profiles
 
@@ -86,9 +97,37 @@ models become the defaults.
 | matte | guided-filter | birefnet-matting | birefnet-matting |
 | remove | lama | lama | lama |
 | inpaint | sd15-inpaint | sdxl-inpaint | flux-schnell-inpaint |
-| generate | sd15 | flux-schnell | flux-schnell |
-| variations | sd15 | flux-schnell | flux-schnell |
+| generate | lcm-dreamshaper | sdxl | flux-schnell |
+| variations | lcm-dreamshaper | sdxl | flux-schnell |
 | edit | instruct-pix2pix | instruct-pix2pix | qwen-image-edit |
+
+### `auto` (default): recommendations from the hardware
+
+`label_ai/hardware.py` detects the CPU, system memory, NVIDIA GPUs (via `nvidia-smi`, so
+torch is never imported just to look), Apple Silicon and the installed PyTorch build.
+`label_ai/recommend.py` then rates every model with the hints in `models.toml`
+(`tier`, `ram_gb`, `vram_gb`, `cpu_speed`, plus the diffusion offload thresholds):
+
+| fit | meaning |
+|---|---|
+| `good` | runs comfortably (fully on the GPU, or fast on the CPU) |
+| `ok` | usable speed (CPU, or GPU with model offload) |
+| `slow` | works but slowly (CPU diffusion, sequential offload) |
+| `too_heavy` | not enough memory, or impractically slow |
+
+With `auto`, each capability defaults to the highest-tier model rated `good`/`ok` (or the
+best `slow` one when nothing else fits), and the profile name follows the hardware:
+`quality` for a 22 GB+ NVIDIA GPU with 30 GB+ RAM, `standard` for 7.5 GB+ NVIDIA or Apple
+Silicon with ~22 GB+, otherwise `lite`. Examples:
+
+| machine | generate | subject | segment_text |
+|---|---|---|---|
+| laptop, no GPU, 8 GB | lcm-dreamshaper | birefnet-lite | clipseg |
+| GTX 1650 4 GB | lcm-dreamshaper | birefnet | grounded-sam |
+| RTX 3060 12 GB | sdxl | birefnet | grounded-sam |
+| 80 GB GPU | flux-schnell | birefnet | grounded-sam |
+
+`GET /api/hardware` returns the report, the recommendation and the reasons.
 
 The client can always pick any available model explicitly with `"model": "<id>"`.
 
@@ -114,7 +153,9 @@ deliberately **not** included.
 | flux-schnell-inpaint | inpaint | black-forest-labs/FLUX.1-schnell | Apache-2.0 | 34 GB | gated (free); same weights as flux-schnell |
 | flux-schnell | generate, variations | black-forest-labs/FLUX.1-schnell | Apache-2.0 | 34 GB | gated (free); 4 steps |
 | sdxl | generate, variations | stabilityai/stable-diffusion-xl-base-1.0 | CreativeML OpenRAIL++-M ⚠ | 7.1 GB | |
+| lcm-dreamshaper | generate, variations | SimianLuo/LCM_Dreamshaper_v7 | MIT | 5.4 GB | latent consistency model, 4 steps: practical on CPU |
 | sd15 | generate, variations | stable-diffusion-v1-5/stable-diffusion-v1-5 | CreativeML OpenRAIL-M ⚠ | 2.1 GB | |
+| bk-sdm-small | generate, variations | nota-ai/bk-sdm-small | CreativeML OpenRAIL-M ⚠ | 1.4 GB | distilled SD, runs in ~4 GB of memory |
 | qwen-image-edit | edit | Qwen/Qwen-Image-Edit | Apache-2.0 | 58 GB | ~64 GB VRAM, or CPU offload (needs lots of system RAM; slow) |
 | instruct-pix2pix | edit | timbrooks/instruct-pix2pix | MIT ⚠ | 2.1 GB | SD 1.5 derived |
 | grabcut | segment | – (OpenCV) | Apache-2.0 | – | classical, no torch |
@@ -130,7 +171,8 @@ illegal/harmful uses, etc.) that must be passed on to users. Everything else is 
 ### Hardware notes
 
 * **CPU only (no GPU):** everything works but diffusion is slow (SD 1.5 at 512 px: roughly
-  1–3 min/image). Use `--profile lite`. FLUX / SDXL / Qwen are not practical on CPU.
+  1–3 min/image; LCM Dreamshaper at 4 steps: well under a minute). `auto` picks the lite
+  models. FLUX / SDXL / Qwen are not practical on CPU.
 * **FLUX.1-schnell:** ~34 GB in bf16. `offload = "auto"` keeps it fully on the GPU with
   ≥ 36 GB VRAM, uses model CPU offload with ≥ 26 GB and sequential offload (slow) below.
   Needs ~40 GB system RAM when offloading.
@@ -203,8 +245,15 @@ and reference it:
 adapter = "my_matting"
 name = "My matting model"
 license = "MIT"
+tier = "standard"          # basic | lite | standard | quality
+ram_gb = 3                 # memory on the CPU
+vram_gb = 2                # graphics memory fully on the GPU
+cpu_speed = "ok"           # fast | ok | slow | impractical
 repo = "me/my-matting"
 ```
+
+The hardware hints drive the recommendations. If the model needs repos other than `repo`
+(and `vae`), override `Adapter.download_targets(options)` so the editor can download them.
 
 Adapter contract:
 
@@ -241,6 +290,15 @@ data URLs. Both are exactly the request `image` size (or `width`×`height` for `
 | GET | `/api/jobs/{id}` | `{"id","capability","model","status","progress","message","result","error"}` |
 | DELETE | `/api/jobs/{id}` | `{"id","status"}` — cancels (queued → `cancelled` immediately; running → stops at next step) |
 | POST | `/api/models/{id}/unload` | `{"id","loaded":false}` |
+| GET | `/api/hardware` | `{"hardware":{cpu,ramBytes,gpus,cudaDriver,appleSilicon,torch,diskFreeBytes},"recommendation":{profile,summary,notes,accelerator,models:{id:{fit,note,recommended}},capabilities:{cap:id}},"profile","profileMode","device"}` |
+| POST | `/api/profile` | body `{"profile":"auto\|lite\|standard\|quality"}` → `{"profile","profileMode"}` |
+| POST | `/api/models/{id}/download` | **202** DownloadJob — downloads the model's weights in the background |
+| DELETE | `/api/models/{id}/download` | DownloadJob — cancels a running download (partial files resume next time) |
+| GET | `/api/downloads` | `{"downloads":[DownloadJob…]}` (finished ones are kept 10 minutes) |
+| DELETE | `/api/models/{id}/files` | `{"id","repos","affected":[ids],"freedBytes"}` — deletes the weights (and unloads); `affected` lists models sharing the repos |
+| GET | `/api/setup` | `{"ready","missing":[modules],"torch","buildMismatch","canInstall","reason","virtualenv","plans":[InstallPlan…],"recommendedPlan","install":InstallStatus}` |
+| POST | `/api/setup/install` | body `{"plan":"cpu\|cuda\|mac"}` → InstallStatus — runs `pip install` in the server's environment |
+| DELETE | `/api/setup/install` | InstallStatus — cancels |
 | GET | `/api/system` | memory now: `{"process":{"rss"},"system":{"total","available"}\|null,"gpu":{…}\|null,"device","profile","maxLoaded","loadedModels":[…],"scratchBytes"}` |
 | GET | `/api/scratch` | `{"session","reserveBytes","disks":[ScratchDisk…]}` |
 | POST | `/api/scratch/config` | body `{"enabled":[disk id…],"custom"?:[full path…],"reserveBytes"?}` → as `GET /api/scratch` |
@@ -248,7 +306,22 @@ data URLs. Both are exactly the request `image` size (or `width`×`height` for `
 | GET | `/api/scratch/blobs/{key}` | the raw bytes |
 | DELETE | `/api/scratch/blobs/{key}` · `/api/scratch/blobs` | delete one · all of this session's |
 
-`ModelInfo = {"id","name","capabilities","description","license","available","loaded","reason","size"}`.
+`ModelInfo = {"id","name","capabilities","description","license","available","loaded","reason","size","sizeBytes","tier","fit","fitNote","recommended","download"}`,
+with `download = {"state":"builtin|on_first_use|missing|partial|ready|downloading","diskBytes","repos","job":DownloadJob|null}`.
+`/api/models` also returns top-level `profile`, `profileMode` and `recommendedProfile`, and
+each capability a `recommended` model id.
+
+`DownloadJob = {"id","state":"planning|downloading|done|error|cancelled","progress","doneBytes","totalBytes","message","error"}`;
+error codes include `gated` (accept the model's licence on Hugging Face and `hf auth login`),
+`offline`, `not_found` and `disk_full`. Downloads run `python -m label_ai.fetch` in a child
+process; progress is measured from the bytes arriving in the cache.
+
+`InstallStatus = {"state":"idle|running|done|error|cancelled","plan","step","steps","error","restartRequired","log"}`.
+Plans: `cpu` (CPU-only PyTorch wheels, smallest), `cuda` (wheels matching the NVIDIA driver's
+CUDA version), `mac` (PyPI wheels with Metal). After a successful install the server
+re-checks packages and the device without a restart — unless PyTorch was already loaded
+(`restartRequired`). Packages go into the Python running the server, so start it from a
+virtualenv.
 
 `ScratchDisk = {"id","mount","path","fsType","custom","home","total","free","writable","enabled","order","used","full"}`.
 Scratch disks hold the editor's old undo steps. Every disk-backed drive is listed (RAM-backed
@@ -300,8 +373,10 @@ Details:
 | status | code | when |
 |---|---|---|
 | 400 | `bad_request` | invalid JSON / params / image, bad `Host` header |
+| 403 | `forbidden` | a POST/PUT/DELETE from a web page whose origin is not allowed (CORS) |
 | 404 | `not_found` | unknown capability, model id, job id or route |
 | 409 | `model_unavailable` | model deps missing, model doesn't serve the capability, no model available, gated repo not accepted |
+| 409 | `conflict` | an install is already running, pip is unavailable, or deleting a model that is downloading |
 | 429 | `busy` | job queue full |
 | 507 | `disk_full` | a scratch disk's free space would drop below the reserve |
 | 500 | `internal` | anything else (details in the server log) |
@@ -327,5 +402,7 @@ pytest -q          # runs without torch: classical adapters + fake adapters regi
 ```
 
 Layout: `label_ai/server.py` (FastAPI app/routes), `jobs.py` (single worker queue),
-`registry.py` (adapters, config, load/unload), `params.py` (validation), `imageio.py`
-(data URLs, masks, resizing), `device.py` (device/dtype), `adapters/*` (models).
+`registry.py` (adapters, config, load/unload, profiles), `params.py` (validation), `imageio.py`
+(data URLs, masks, resizing), `device.py` (device/dtype), `hardware.py` (CPU/RAM/GPU
+detection), `recommend.py` (model fit + recommendations), `downloads.py` + `fetch.py`
+(weights in the HF cache), `installer.py` (package setup), `adapters/*` (models).

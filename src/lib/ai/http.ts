@@ -7,9 +7,15 @@ import type {
   Capability,
   CapabilityParams,
   CapabilityResults,
+  DownloadJob,
+  HardwareReport,
   Health,
+  InstallStatus,
   ModelCatalog,
+  ModelManager,
+  ProfileName,
   RunOptions,
+  SetupStatus,
 } from "./types";
 import { AiError, HEAVY } from "./types";
 
@@ -47,7 +53,7 @@ export const normalizeEndpoint = (raw: string): string => {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 };
 
-export class HttpProvider implements AiProvider {
+export class HttpProvider implements AiProvider, ModelManager {
   readonly id = "local-server";
   readonly endpoint: string;
 
@@ -89,6 +95,51 @@ export class HttpProvider implements AiProvider {
   async models(signal?: AbortSignal) {
     const out = await this.request<{ capabilities: ModelCatalog }>("/api/models", { signal });
     return out.capabilities ?? {};
+  }
+
+  // ---- model management -----------------------------------------------------
+
+  hardware(signal?: AbortSignal) {
+    return this.request<HardwareReport>("/api/hardware", { signal });
+  }
+
+  setProfile(profile: ProfileName) {
+    return this.request<{ profile: string; profileMode: "auto" | "manual" }>("/api/profile", {
+      method: "POST",
+      body: JSON.stringify({ profile }),
+    });
+  }
+
+  async downloads(signal?: AbortSignal) {
+    const out = await this.request<{ downloads: DownloadJob[] }>("/api/downloads", { signal });
+    return out.downloads ?? [];
+  }
+
+  download(model: string) {
+    return this.request<DownloadJob>(`/api/models/${encodeURIComponent(model)}/download`, { method: "POST" });
+  }
+
+  cancelDownload(model: string) {
+    return this.request<DownloadJob>(`/api/models/${encodeURIComponent(model)}/download`, { method: "DELETE" });
+  }
+
+  deleteModel(model: string) {
+    return this.request<{ id: string; affected: string[]; freedBytes: number }>(
+      `/api/models/${encodeURIComponent(model)}/files`,
+      { method: "DELETE" }
+    );
+  }
+
+  setup(signal?: AbortSignal) {
+    return this.request<SetupStatus>("/api/setup", { signal });
+  }
+
+  install(plan: string) {
+    return this.request<InstallStatus>("/api/setup/install", { method: "POST", body: JSON.stringify({ plan }) });
+  }
+
+  cancelInstall() {
+    return this.request<InstallStatus>("/api/setup/install", { method: "DELETE" });
   }
 
   async run<C extends Capability>(capability: C, params: CapabilityParams[C], opts: RunOptions = {}) {

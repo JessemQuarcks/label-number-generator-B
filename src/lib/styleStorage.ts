@@ -7,10 +7,12 @@ import type {
   Adjustment,
   AdjustmentKind,
   BlendIf,
+  BlendIfRange,
   BlendMode,
   ColorBalanceTone,
   CurvePoint,
   CustomLook,
+  GlobalLight,
   Gradient,
   HslShift,
   HueRange,
@@ -24,8 +26,8 @@ import type {
 } from "../types";
 import { ADJUSTMENT_DEFS, createAdjustment, HUE_RANGES, LOOKS, SELECTIVE_RANGES } from "./adjustments";
 import { DEFAULT_PATTERN, PATTERNS } from "./gradients";
-import { BLEND_MODES, defaultStyle, STYLE_DEFS, tidyStyle } from "./layerStyle";
-import type { StyleKey } from "./layerStyle";
+import { BLEND_IF_CHANNELS, BLEND_MODES, CONTOUR_KINDS, DEFAULT_GLOBAL_LIGHT, defaultStyle, MAX_STROKES, STYLE_DEFS, tidyStyle } from "./layerStyle";
+import type { StyleKey, StyleOf } from "./layerStyle";
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -69,13 +71,16 @@ export const normalizePattern = (v: unknown): PatternSpec => {
  * Layer style
  * ---------------------------------------------------------------------- */
 
-const normalizeOne = (key: StyleKey, v: unknown): LayerStyle[StyleKey] | undefined => {
+export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K> | undefined => {
   if (!isRec(v)) return undefined;
   const d = defaultStyle(key) as unknown as Rec;
   const out: Rec = {};
   for (const [field, def] of Object.entries(d)) {
     const value = v[field];
-    if (typeof def === "boolean") out[field] = b(value, def);
+    // Saves from before global light keep the angle they were made with.
+    if (field === "useGlobalLight") out[field] = b(value, false);
+    else if (field === "glossContour") out[field] = pick(value, CONTOUR_KINDS, "linear");
+    else if (typeof def === "boolean") out[field] = b(value, def);
     else if (field === "blendMode" || field === "highlightMode" || field === "shadowMode") out[field] = blendMode(value, def as BlendMode);
     else if (field === "gradient") out[field] = normalizeGradient(value, def as Gradient);
     else if (field === "pattern") out[field] = normalizePattern(value);
@@ -85,6 +90,7 @@ const normalizeOne = (key: StyleKey, v: unknown): LayerStyle[StyleKey] | undefin
     else if (field === "direction") out[field] = pick(value, ["up", "down"] as const, "up");
     else if (field === "source") out[field] = pick(value, ["edge", "center"] as const, "edge");
     else if (field === "position") out[field] = pick(value, ["outside", "inside", "center"] as const, "outside");
+    else if (field === "fill") out[field] = pick(value, ["color", "gradient"] as const, "color");
     else if (typeof def === "number") {
       const range: Record<string, [number, number]> = {
         opacity: [0, 100],
@@ -95,21 +101,49 @@ const normalizeOne = (key: StyleKey, v: unknown): LayerStyle[StyleKey] | undefin
         altitude: [0, 90],
         depth: [1, 1000],
         scale: [10, 150],
+        range: [1, 100],
       };
-      const [lo, hi] = range[field] ?? [0, 50];
+      // A bevel can be 250 px (about 66 mm) wide.
+      const [lo, hi] = key === "bevel" && field === "size" ? [0, 67] : range[field] ?? [0, 50];
       out[field] = n(value, def, lo, hi);
     }
   }
-  return out as unknown as LayerStyle[StyleKey];
+  return out as unknown as StyleOf<K>;
+};
+
+const normalizeRange = (v: unknown): BlendIfRange | undefined => {
+  if (!isRec(v) || !Array.isArray(v.black) || !Array.isArray(v.white)) return undefined;
+  // Kept in order: shadows left of highlights, each stop's halves in order.
+  const b0 = Math.round(n(v.black[0], 0, 0, 255));
+  const b1 = Math.round(n(v.black[1], b0, b0, 255));
+  const w1 = Math.round(n(v.white[1], 255, b1, 255));
+  const w0 = Math.round(n(v.white[0], w1, b1, w1));
+  return { black: [b0, b1], white: [w0, w1] };
 };
 
 const normalizeBlendIf = (v: unknown): BlendIf | undefined => {
-  if (!isRec(v) || !Array.isArray(v.black) || !Array.isArray(v.white)) return undefined;
-  const b0 = n(v.black[0], 0, 0, 255);
-  const b1 = n(v.black[1], b0, b0, 255);
-  const w1 = n(v.white[1], 255, 0, 255);
-  const w0 = n(v.white[0], w1, 0, w1);
-  return { black: [b0, b1], white: [w0, w1] };
+  if (!isRec(v)) return undefined;
+  // Saves from before channels and "Underlying Layer": one grey range.
+  if (Array.isArray(v.black)) {
+    const layer = normalizeRange(v);
+    return layer ? { gray: { layer } } : undefined;
+  }
+  const out: BlendIf = {};
+  for (const { channel } of BLEND_IF_CHANNELS) {
+    const pair = v[channel];
+    if (!isRec(pair)) continue;
+    const layer = normalizeRange(pair.layer);
+    const underlying = normalizeRange(pair.underlying);
+    if (layer || underlying) out[channel] = { ...(layer ? { layer } : {}), ...(underlying ? { underlying } : {}) };
+  }
+  return Object.keys(out).length ? out : undefined;
+};
+
+/** The design's global light, or undefined when unset or at its default. */
+export const normalizeGlobalLight = (v: unknown): GlobalLight | undefined => {
+  if (!isRec(v)) return undefined;
+  const light = { angle: n(v.angle, DEFAULT_GLOBAL_LIGHT.angle, -360, 360), altitude: n(v.altitude, DEFAULT_GLOBAL_LIGHT.altitude, 0, 90) };
+  return light.angle === DEFAULT_GLOBAL_LIGHT.angle && light.altitude === DEFAULT_GLOBAL_LIGHT.altitude ? undefined : light;
 };
 
 export const normalizeLayerStyle = (v: unknown): LayerStyle | undefined => {
@@ -117,12 +151,21 @@ export const normalizeLayerStyle = (v: unknown): LayerStyle | undefined => {
   const out: LayerStyle = {};
   if (v.blendMode !== undefined) out.blendMode = blendMode(v.blendMode);
   if (v.fillOpacity !== undefined) out.fillOpacity = n(v.fillOpacity, 100, 0, 100);
+  if (isRec(v.channels)) out.channels = { r: b(v.channels.r, true), g: b(v.channels.g, true), b: b(v.channels.b, true) };
+  if (v.knockout !== undefined) out.knockout = pick(v.knockout, ["none", "shallow", "deep"] as const, "none");
   const blendIf = normalizeBlendIf(v.blendIf);
   if (blendIf) out.blendIf = blendIf;
   for (const { key } of STYLE_DEFS) {
+    if (key === "stroke") continue;
     const one = normalizeOne(key, v[key]);
     if (one) (out as Rec)[key] = one;
   }
+  // Saves from before several strokes kept one, as `stroke`.
+  const strokes = (Array.isArray(v.strokes) ? v.strokes : v.stroke !== undefined ? [v.stroke] : [])
+    .slice(0, MAX_STROKES)
+    .map((st) => normalizeOne("stroke", st))
+    .filter((st): st is StyleOf<"stroke"> => !!st);
+  if (strokes.length) out.strokes = strokes;
   return tidyStyle(out);
 };
 

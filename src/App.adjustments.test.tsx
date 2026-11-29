@@ -160,7 +160,7 @@ describe("Fill and adjustment layers in the editor", () => {
     await waitFor(() => {
       const el = savedEls()[0];
       expect(el.layerStyle?.blendMode).toBe("screen");
-      expect(el.layerStyle?.stroke?.enabled).toBe(true);
+      expect(el.layerStyle?.strokes?.[0]?.enabled).toBe(true);
     });
     // The Layers panel shows the mode and the fx badge.
     const list = screen.getByRole("list", { name: "Layers" });

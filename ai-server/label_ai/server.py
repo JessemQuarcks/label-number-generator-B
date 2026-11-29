@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from typing import Any, Iterable
 
@@ -16,8 +17,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import CAPABILITIES, __version__
 from .adapters.base import RunContext
+from .downloads import DownloadManager
 from .errors import ApiError, bad_request, not_found
 from .imageio import encode_mask, encode_png, resize, resize_cover
+from .installer import Installer, in_virtualenv, missing_modules, plans
 from .jobs import JobManager
 from .params import output_size, validate
 from .registry import ModelEntry, Registry
@@ -121,11 +124,15 @@ def create_app(
     max_queue: int = 16,
     job_ttl: float = 600.0,
     scratch: ScratchStore | None = None,
+    downloads: DownloadManager | None = None,
+    installer: Installer | None = None,
 ) -> FastAPI:
     """Build the FastAPI app.
 
     ``allowed_hosts`` guards against DNS-rebinding (requests whose Host header is not a
     loopback name are rejected). Pass ``None`` or ``["*"]`` to disable the check.
+    Requests that change something (POST/PUT/DELETE) from a browser page whose origin is
+    not allowed by CORS are refused, so other web sites can't trigger downloads or installs.
     """
 
     def run_now(capability: str, model_id: str | None, params: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
@@ -145,6 +152,9 @@ def create_app(
 
     jobs = JobManager(run_now, max_queue=max_queue, ttl=job_ttl)
     scratch = scratch if scratch is not None else ScratchStore()
+    downloads = downloads if downloads is not None else DownloadManager(registry)
+    installer = installer if installer is not None else Installer(registry.hardware,
+                                                                   on_done=registry.refresh_environment)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -153,6 +163,7 @@ def create_app(
             yield
         finally:
             jobs.stop()
+            downloads.stop()
             registry.unload_all()
             scratch.close()
 
@@ -161,6 +172,8 @@ def create_app(
     app.state.registry = registry
     app.state.jobs = jobs
     app.state.scratch = scratch
+    app.state.downloads = downloads
+    app.state.installer = installer
 
     # ---- middleware (last added = outermost) ---------------------------------
 
@@ -180,6 +193,22 @@ def create_app(
     async def check_host(request: Request, call_next):
         if not _host_allowed(request.headers.get("host", ""), hosts):
             return _err(400, "bad_request", "invalid Host header")
+        return await call_next(request)
+
+    origin_list = set(allow_origins)
+    origin_re = re.compile(allow_origin_regex) if allow_origin_regex else None
+
+    def _origin_allowed(origin: str) -> bool:
+        return origin in origin_list or "*" in origin_list or bool(origin_re and origin_re.fullmatch(origin))
+
+    @app.middleware("http")
+    async def check_origin(request: Request, call_next):
+        # Browsers send Origin on cross-site POSTs, including "simple" ones that skip the CORS
+        # preflight (e.g. a form posting text/plain). Refuse those from foreign pages.
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin and not _origin_allowed(origin):
+                return _err(403, "forbidden", f"requests from {origin} are not allowed")
         return await call_next(request)
 
     app.add_middleware(
@@ -210,11 +239,22 @@ def create_app(
 
     @app.get("/api/health")
     async def health():
-        return {"status": "ok", "version": __version__, "device": registry.device, "profile": registry.profile}
+        return {"status": "ok", "version": __version__, "device": registry.device, "profile": registry.profile,
+                "profileMode": registry.profile_mode}
+
+    def _models_payload() -> dict[str, Any]:
+        payload = registry.models_payload()
+        status: dict[str, dict[str, Any]] = {}
+        for cap in payload["capabilities"].values():
+            for m in cap["models"]:
+                if m["id"] not in status:
+                    status[m["id"]] = downloads.status_for(registry.entries[m["id"]])
+                m["download"] = status[m["id"]]
+        return payload
 
     @app.get("/api/models")
     async def models():
-        return registry.models_payload()
+        return await run_in_threadpool(_models_payload)
 
     @app.post("/api/run/{capability}")
     async def run(capability: str, request: Request):
@@ -264,6 +304,91 @@ def create_app(
 
         await run_in_threadpool(_unload)
         return {"id": model_id, "loaded": False}
+
+    # ---- hardware, profiles, downloads and setup -------------------------------
+
+    @app.get("/api/hardware")
+    async def hardware():
+        def _measure():
+            return {"hardware": registry.hardware(), "recommendation": registry.recommendation(),
+                    "profile": registry.profile, "profileMode": registry.profile_mode, "device": registry.device}
+
+        return await run_in_threadpool(_measure)
+
+    @app.post("/api/profile")
+    async def set_profile(request: Request):
+        body = await _body(request)
+        name = body.get("profile")
+        if not isinstance(name, str) or not name:
+            raise bad_request("'profile' is required (auto, lite, standard or quality)")
+        await run_in_threadpool(registry.set_profile, name)
+        return {"profile": registry.profile, "profileMode": registry.profile_mode}
+
+    @app.get("/api/downloads")
+    async def list_downloads():
+        return {"downloads": downloads.list()}
+
+    @app.post("/api/models/{model_id}/download", status_code=202)
+    async def start_download(model_id: str):
+        return JSONResponse(await run_in_threadpool(downloads.start, model_id), status_code=202)
+
+    @app.delete("/api/models/{model_id}/download")
+    async def cancel_download(model_id: str):
+        return downloads.cancel(model_id)
+
+    @app.delete("/api/models/{model_id}/files")
+    async def delete_model_files(model_id: str):
+        if model_id not in registry.entries:
+            raise not_found(f"unknown model {model_id!r}")
+
+        def _delete():
+            affected = [model_id, *downloads.sharing(model_id)]
+            loaded = [m for m in affected if registry.entries[m].loaded]
+            if loaded:
+                with registry.gpu_lock:  # wait for a running job using the accelerator
+                    for m in loaded:
+                        registry.unload(m)
+            return downloads.delete(model_id)
+
+        return await run_in_threadpool(_delete)
+
+    def _setup_status() -> dict[str, Any]:
+        hw = registry.hardware()
+        missing = missing_modules()
+        can, reason = installer.can_install()
+        options = plans(hw)
+        torch = hw.get("torch") or {}
+        recommended = options[0]["id"] if options else None
+        mismatch = bool(torch.get("installed")) and any(
+            p["id"] == recommended and p["build"] != torch.get("build") for p in options)
+        return {
+            "ready": not missing,
+            "missing": missing,
+            "torch": torch,
+            "buildMismatch": mismatch,
+            "canInstall": can,
+            "reason": reason,
+            "virtualenv": in_virtualenv(),
+            "plans": options,
+            "recommendedPlan": recommended,
+            "install": installer.status(),
+        }
+
+    @app.get("/api/setup")
+    async def setup_status():
+        return await run_in_threadpool(_setup_status)
+
+    @app.post("/api/setup/install")
+    async def setup_install(request: Request):
+        body = await _body(request)
+        plan = body.get("plan")
+        if not isinstance(plan, str) or not plan:
+            raise bad_request("'plan' is required")
+        return await run_in_threadpool(installer.start, plan)
+
+    @app.delete("/api/setup/install")
+    async def setup_cancel():
+        return installer.cancel()
 
     # ---- memory and scratch disks ---------------------------------------------
 

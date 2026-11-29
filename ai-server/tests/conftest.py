@@ -138,9 +138,23 @@ def test_config(**server: Any) -> dict:
 test_config.__test__ = False  # type: ignore[attr-defined]
 
 
+GiB = 1024**3
+
+# A laptop without a graphics card, so recommendations do not depend on the test machine.
+FAKE_HW = {
+    "os": "Linux", "arch": "x86_64", "cpu": {"name": "Test CPU", "cores": 8}, "ramBytes": 16 * GiB,
+    "gpus": [], "cudaDriver": None, "appleSilicon": False,
+    "torch": {"installed": False, "version": None, "build": None, "loaded": False}, "diskFreeBytes": 200 * GiB,
+}
+
+
+def fake_hardware() -> dict:
+    return dict(FAKE_HW)
+
+
 @pytest.fixture
 def registry() -> Registry:
-    return Registry(test_config(), device="cpu")
+    return Registry(test_config(), device="cpu", hardware=fake_hardware)
 
 
 @pytest.fixture

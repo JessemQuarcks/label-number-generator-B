@@ -30,6 +30,13 @@ class LamaAdapter(Adapter):
         super().__init__(model_id, options)
         self.model = None
 
+    @classmethod
+    def download_targets(cls, options: dict[str, Any]) -> list[dict[str, Any]]:
+        if options.get("url"):  # fetched with torch.hub on first use
+            return []
+        return [{"repo": options["repo"], "revision": options.get("revision"),
+                 "files": [options.get("filename", "big-lama.pt")]}] if options.get("repo") else []
+
     def _weights_path(self) -> str:
         if self.opt("url"):
             from pathlib import Path

@@ -82,6 +82,8 @@ export interface MenuCommands {
   distribute: (direction: Distribution) => void;
   toggleVisible: () => void;
   properties: (category?: CategoryId) => void;
+  /** Open the Layer Style dialog on Blending Options. */
+  blendingOptions: () => void;
 
   zoomIn: () => void;
   zoomOut: () => void;
@@ -142,6 +144,8 @@ export interface MenuCommands {
   removeBackground: () => void;
   generateSimilar: () => void;
   generateImage: () => void;
+  /** Hardware-based model recommendations, downloads and setup. */
+  aiModels: () => void;
 }
 
 export interface MenuContext {
@@ -543,6 +547,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           disabled: !ctx.hasPixelSelection || (!ctx.aiCan("remove") && !ctx.aiCan("inpaint")),
         },
         { label: "Generate image…", onSelect: cmd.generateImage },
+        { label: "AI models…", onSelect: cmd.aiModels },
         sep,
         { label: "Clear undo history", onSelect: cmd.clearHistory, disabled: !ctx.canUndo && !ctx.canRedo },
         { label: "Memory & scratch disks…", onSelect: () => cmd.memory("usage") },
@@ -573,7 +578,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
         sep,
         ...effectItems(ctx),
-        { label: "Blending options…", onSelect: () => cmd.properties("blending"), disabled: selectedCount !== 1 },
+        { label: "Blending options…", onSelect: () => cmd.blendingOptions(), disabled: selectedCount !== 1 },
         { label: "Layer properties…", onSelect: () => cmd.properties(), disabled: selectedCount !== 1 },
         {
           label: selected?.visible === false ? "Show layer" : "Hide layer",
@@ -685,7 +690,7 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
       );
     }
     typeItems.push(
-      { label: "Blending options…", onSelect: () => cmd.properties("blending") },
+      { label: "Blending options…", onSelect: () => cmd.blendingOptions() },
       { kind: "submenu", label: "Layer mask", items: maskItems(ctx) },
       sep
     );

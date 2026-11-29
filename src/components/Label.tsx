@@ -6,11 +6,11 @@ import { formatNumber } from "../lib/numbering";
 import { imageContentStyle } from "../lib/imageEdit";
 import { effectsToCss } from "../lib/effects";
 import { maskStyle } from "../lib/masks";
-import { isEffectivelyVisible } from "../lib/layers";
+import { ancestorChain, isEffectivelyVisible } from "../lib/layers";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
 import type { LayerGroup, ShapeElement } from "../types";
 import { adjustmentFilter, fillLayerStyle, isAdjustmentLayer } from "../lib/adjustments";
-import { cssBlendMode, layerStyleFilter } from "../lib/layerStyle";
+import { backdropBlendFilter, cssBlendMode, knockoutShapeStyle, layerStyleFilter, needsBackdrop } from "../lib/layerStyle";
 import { safeId } from "../lib/filterGraph";
 import { frameTransformCss } from "../lib/transform";
 import { warpFilter } from "../lib/warpRender";
@@ -230,27 +230,73 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
   }
 };
 
+/** One of the side-by-side pieces a backdrop-blended layer is built from. */
+const Panel = ({ index, stride, design, hidden, children }: { index: number; stride: number; design: LabelDesign; hidden?: boolean; children: ReactNode }) => (
+  <div
+    aria-hidden={hidden || undefined}
+    style={{
+      position: "absolute",
+      left: index * stride,
+      top: 0,
+      width: mm(design.width),
+      height: mm(design.height),
+      // Each piece is a picture of its own: nothing spills into its neighbour,
+      // and blend modes inside it stop at its edge.
+      overflow: "hidden",
+      isolation: "isolate",
+    }}
+  >
+    {children}
+  </div>
+);
+
+/** Where the innermost group holding `element` starts in the stack, or -1. */
+const groupStart = (design: LabelDesign, element: LabelElement): number => {
+  if (!element.groupId || !design.groups?.some((g) => g.id === element.groupId)) return -1;
+  const groups = design.groups;
+  return design.elements.findIndex((e) => ancestorChain(e.groupId, groups).includes(element.groupId as string));
+};
+
 /**
  * The label's layers, bottom to top, with adjustment layers applied: each
  * one wraps everything beneath it (or, clipped, just the layer directly
- * beneath) in its SVG filter. Returns the nodes and the filter markup.
+ * beneath) in its SVG filter. A layer whose blending options need the
+ * pixels beneath it (channels, knockout, Blend If on the underlying layer)
+ * is composited the same way — see `backdropBlendFilter`. Returns the nodes
+ * and the filter markup.
  */
 const renderStack = (
   design: LabelDesign,
   number: number,
   hidePlaceholders: boolean,
-  uid: string
+  uid: string,
+  forcePaper = false
 ): { nodes: ReactNode[]; defs: string[] } => {
   const defs: string[] = [];
-  // With adjustment layers present, the paper colour becomes a real layer at
-  // the bottom so adjustments change it too (otherwise the box's own
-  // background is enough, and the DOM stays as simple as before).
-  const paper = design.elements.some((e) => isAdjustmentLayer(e) && isEffectivelyVisible(e, design.groups));
-  let nodes: ReactNode[] = paper
-    ? [<div key="__paper" aria-hidden="true" style={{ position: "absolute", inset: 0, backgroundColor: design.background }} />]
-    : [];
+  const shown = (e: LabelElement) => isEffectivelyVisible(e, design.groups);
+  // With adjustment layers (or backdrop-blended ones) present, the paper
+  // colour becomes a real layer at the bottom so they see it too (otherwise
+  // the box's own background is enough, and the DOM stays as simple as before).
+  const paper = forcePaper || design.elements.some((e) => shown(e) && (isAdjustmentLayer(e) || needsBackdrop(e.layerStyle)));
+  const paperNode = (key: string) => (
+    <div key={key} aria-hidden="true" style={{ position: "absolute", inset: 0, backgroundColor: design.background }} />
+  );
+  let nodes: ReactNode[] = paper ? [paperNode("__paper")] : [];
+  /**
+   * The backdrop-blended layer on top of the stack, not yet folded into
+   * `nodes`: a clipped adjustment directly above it still has to wrap the
+   * layer alone.
+   */
+  let pending: { layer: ReactNode; fold: (layer: ReactNode) => ReactNode } | null = null;
+  const settle = () => {
+    if (pending) nodes = [pending.fold(pending.layer)];
+    pending = null;
+  };
+  // Panels sit a whole number of px apart, so sliding them back is exact.
+  const stride = Math.ceil(design.width * PX_PER_MM) + 16;
+
   for (const element of design.elements) {
-    if (!isEffectivelyVisible(element, design.groups)) continue;
+    if (!shown(element)) continue;
     if (isAdjustmentLayer(element)) {
       const id = `${uid}-adj-${safeId(element.id)}`;
       const filter = adjustmentFilter(id, element, design.width, design.height);
@@ -263,31 +309,99 @@ const renderStack = (
       );
       if (element.clip) {
         // Clipped: just the layer directly beneath (never the paper).
+        if (pending) {
+          pending.layer = wrap([pending.layer]);
+          continue;
+        }
         const below = nodes.length > 1 ? nodes.pop() : undefined;
         if (below) nodes.push(wrap([below]));
       } else {
+        settle();
         nodes = [wrap(nodes)];
       }
       continue;
     }
+    settle();
     const styleId = `${uid}-ls-${safeId(element.id)}`;
-    const styleFilter = layerStyleFilter(styleId, element);
+    const styleFilter = layerStyleFilter(styleId, element, design.globalLight);
     if (styleFilter) defs.push(styleFilter);
     const warpId = `${uid}-wp-${safeId(element.id)}`;
     const warp = warpFilter(warpId, element);
     if (warp) defs.push(warp);
-    nodes.push(
+    const style = element.layerStyle;
+    const view = (el: LabelElement, key: string, filterId: string | undefined) => (
       <ElementView
-        key={element.id}
-        element={element}
+        key={key}
+        element={el}
         number={number}
         hidePlaceholders={hidePlaceholders}
         groups={design.groups}
-        styleFilter={styleFilter ? styleId : undefined}
+        styleFilter={filterId}
         warpFilterId={warp ? warpId : undefined}
       />
     );
+    if (!style || !needsBackdrop(style)) {
+      nodes.push(view(element, element.id, styleFilter ? styleId : undefined));
+      continue;
+    }
+
+    // Blended in a filter: the layer itself is drawn plainly in its panel.
+    const { blendMode: _mode, ...unblended } = style;
+    void _mode;
+    const layer = view({ ...element, layerStyle: unblended }, element.id, styleFilter ? styleId : undefined);
+    const extra: ReactNode[] = [];
+    let shape: number | undefined;
+    let base: number | undefined;
+    if (style.knockout && style.knockout !== "none") {
+      // The bare shape that punches through…
+      const shapeStyle = knockoutShapeStyle(style);
+      const shapeId = `${uid}-ks-${safeId(element.id)}`;
+      const shapeFilter = layerStyleFilter(shapeId, { ...element, layerStyle: shapeStyle }, design.globalLight);
+      if (shapeFilter) defs.push(shapeFilter);
+      shape = 2;
+      extra.push(
+        <Panel key="shape" index={2} stride={stride} design={design} hidden>
+          {view({ ...element, layerStyle: shapeStyle }, `${element.id}-shape`, shapeFilter ? shapeId : undefined)}
+        </Panel>
+      );
+      // …and what shows through it: the layers below this layer's group
+      // (shallow), or the bare paper (deep, or no group to stop at).
+      const start = style.knockout === "shallow" ? groupStart(design, element) : -1;
+      const below =
+        start > 0
+          ? renderStack({ ...design, elements: design.elements.slice(0, start) }, number, hidePlaceholders, `${uid}-kb-${safeId(element.id)}`, true)
+          : { nodes: [paperNode("__paper")], defs: [] };
+      defs.push(...below.defs);
+      base = 3;
+      extra.push(
+        <Panel key="base" index={3} stride={stride} design={design} hidden>
+          {below.nodes}
+        </Panel>
+      );
+    }
+    const blendId = `${uid}-bb-${safeId(element.id)}`;
+    defs.push(backdropBlendFilter(blendId, style, { width: design.width * PX_PER_MM, height: design.height * PX_PER_MM, stride, shape, base }));
+    const backdrop = nodes;
+    pending = {
+      layer,
+      fold: (top) => (
+        <div
+          key={`bb-${element.id}`}
+          data-backdrop-blend=""
+          style={{ position: "absolute", left: 0, top: 0, width: mm(design.width), height: mm(design.height), filter: `url(#${blendId})` }}
+        >
+          <Panel index={0} stride={stride} design={design}>
+            {backdrop}
+          </Panel>
+          <Panel index={1} stride={stride} design={design}>
+            {top}
+          </Panel>
+          {extra}
+        </div>
+      ),
+    };
   }
+  settle();
   return { nodes, defs };
 };
 

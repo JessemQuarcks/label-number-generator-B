@@ -302,4 +302,76 @@ describe("generative AI panel", () => {
     const textPicker = screen.getByRole("combobox", { name: /Select by description/ });
     expect(within(textPicker).getByRole("option", { name: /clipseg.*not installed/ })).toBeDisabled();
   });
+
+  it("recommends models for this computer and sets up the AI packages from the app", async () => {
+    const GB = 1024 ** 3;
+    const lcm = {
+      id: "lcm", name: "LCM Dreamshaper", capabilities: ["generate"], description: "Fast", license: "MIT",
+      available: false, loaded: false, reason: "missing python packages: torch - pip install -r requirements-models.txt",
+      size: "5.4 GB", sizeBytes: 5.4e9, tier: "lite", fit: "ok", fitNote: "Fine without a graphics card", recommended: true,
+      download: { state: "missing", diskBytes: 0, repos: ["SimianLuo/LCM_Dreamshaper_v7"], job: null },
+    };
+    const empty = { default: null, recommended: null, models: [] };
+    const catalog = {
+      profile: "lite", profileMode: "auto", recommendedProfile: "lite",
+      capabilities: {
+        segment: empty, subject: empty, segment_text: empty, matte: empty, remove: empty, inpaint: empty,
+        generate: { default: null, recommended: "lcm", models: [lcm] }, variations: empty, edit: empty,
+      },
+    };
+    const hardware = {
+      hardware: { os: "Linux", arch: "x86_64", cpu: { name: "Laptop CPU", cores: 8 }, ramBytes: 8 * GB, gpus: [],
+        cudaDriver: null, appleSilicon: false, torch: { installed: false, version: null, build: null }, diskFreeBytes: 90 * GB },
+      recommendation: { profile: "lite", profileText: "Lite", accelerator: { kind: "cpu", name: "Laptop CPU", memoryBytes: null, potential: true },
+        summary: "No supported graphics card, 8 GB of memory: lightweight models are recommended.", notes: [], models: {}, capabilities: { generate: "lcm" } },
+      profile: "lite", profileMode: "auto", device: "cpu",
+    };
+    let install = { state: "idle", plan: null as string | null, step: 0, steps: [] as string[], error: null, restartRequired: false, log: [] as string[] };
+    const setupStatus = () => ({
+      ready: false, missing: ["torch"], torch: { installed: false, version: null, build: null }, buildMismatch: false,
+      canInstall: true, reason: null, virtualenv: true, recommendedPlan: "cpu", install,
+      plans: [{ id: "cpu", label: "CPU only (smallest)", description: "Any computer.", build: "cpu", approxBytes: 7e8, recommended: true }],
+    });
+    const posted: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const path = url.replace(/^https?:\/\/[^/]+/, "");
+        if (init?.method === "POST") posted.push(path);
+        let body: unknown;
+        if (path === "/api/health") body = { status: "ok", version: "1.0.0", device: "cpu", profile: "lite", profileMode: "auto" };
+        else if (path === "/api/models") body = catalog;
+        else if (path === "/api/hardware") body = hardware;
+        else if (path === "/api/downloads") body = { downloads: [] };
+        else if (path === "/api/setup") body = setupStatus();
+        else if (path === "/api/setup/install") {
+          install = { ...install, state: "running", plan: "cpu", steps: ["Installing PyTorch (CPU only)", "Installing the model libraries"], log: ["Collecting torch"] };
+          body = install;
+        } else return Promise.resolve(new Response(JSON.stringify({ error: { code: "not_found", message: "nope" } }), { status: 404 }));
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      })
+    );
+    await setup();
+    await userEvent.click(screen.getByRole("button", { name: /Expand Generative AI panel/ }));
+    expect(await screen.findByText(/lightweight models are recommended/)).toBeInTheDocument();
+    expect(screen.getByText(/Only the basic tools work until the AI packages are installed/)).toBeInTheDocument();
+    expect(screen.getByText(/CPU · lite \(auto\)/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /Set up AI/ }));
+    const dialog = screen.getByRole("dialog", { name: "AI models" });
+    expect(within(dialog).getByText(/Laptop CPU · 8 threads/)).toBeInTheDocument();
+    const row = within(dialog).getByRole("listitem", { name: /LCM Dreamshaper/ });
+    expect(within(row).getByText("★ Recommended")).toBeInTheDocument();
+    expect(within(row).getByText(/Needs the AI packages/)).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Install CPU only" }));
+    expect(posted).toContain("/api/setup/install");
+    expect(await within(dialog).findByText(/Step 1 of 2: Installing PyTorch/)).toBeInTheDocument();
+
+    // The AI models menu item opens the same dialog.
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "AI models…" }));
+    expect(screen.getByRole("dialog", { name: "AI models" })).toBeInTheDocument();
+  });
 });

@@ -216,20 +216,51 @@ export interface InnerGlowStyle extends GlowStyle {
 
 export type BevelKind = "inner" | "outer" | "emboss" | "pillow";
 
+/** The preset gloss contours of Bevel & Emboss — Photoshop's first twelve. */
+export type ContourKind =
+  | "linear"
+  | "cone"
+  | "coneInverted"
+  | "coveDeep"
+  | "coveShallow"
+  | "gaussian"
+  | "halfRound"
+  | "ring"
+  | "ringDouble"
+  | "rollingSlope"
+  | "roundedSteps"
+  | "sawtooth";
+
+/** The design-wide light that styles set to "Use Global Light" share. */
+export interface GlobalLight {
+  /** degrees, counter-clockwise from the right, as in Photoshop */
+  angle: number;
+  /** degrees above the surface, 0–90 */
+  altitude: number;
+}
+
 export interface BevelStyle {
   enabled: boolean;
   style: BevelKind;
   /** 1–1000 percent */
   depth: number;
   direction: "up" | "down";
-  /** mm */
+  /** mm (the editor shows it in pixels, 96 to the inch) */
   size: number;
-  /** mm */
+  /** mm (shown in pixels) */
   soften: number;
-  /** degrees */
+  /** degrees — used when `useGlobalLight` is off */
   angle: number;
-  /** degrees, 0–90 */
+  /** degrees, 0–90 — used when `useGlobalLight` is off */
   altitude: number;
+  /** Take angle and altitude from the design's global light instead. */
+  useGlobalLight: boolean;
+  /** Remaps the lighting from dark to light before it is coloured. */
+  glossContour: ContourKind;
+  /** Smooth the hard edges a stepped contour makes. */
+  antiAliased: boolean;
+  /** 1–100 percent — how much of the light-to-dark range the contour spans. */
+  range: number;
   highlightColor: string;
   highlightOpacity: number;
   highlightMode: BlendMode;
@@ -277,28 +308,78 @@ export interface PatternOverlayStyle {
   blendMode: BlendMode;
 }
 
+export type StrokePosition = "outside" | "inside" | "center";
+
+/** What a stroke is painted with. */
+export type StrokeFill = "color" | "gradient";
+
 export interface StrokeStyle {
   enabled: boolean;
   /** mm */
   size: number;
-  position: "outside" | "inside" | "center";
-  color: string;
+  position: StrokePosition;
+  /** 0–100 percent */
   opacity: number;
   blendMode: BlendMode;
+  fill: StrokeFill;
+  /** Used when `fill` is "color". */
+  color: string;
+  /** Used when `fill` is "gradient", like the gradient overlay's settings. */
+  gradient: Gradient;
+  style: Exclude<GradientStyle, "angle" | "diamond">;
+  angle: number;
+  /** 10–150 percent */
+  scale: number;
+  reverse: boolean;
 }
 
-/** "Blend If" for this layer: its own grey value decides where it shows. */
-export interface BlendIf {
-  /** 0–255: fully hidden below [0], fading in until [1]. */
+/** One Blend If slider: where along 0–255 a pixel shows, fades or hides. */
+export interface BlendIfRange {
+  /** 0–255: fully hidden below [0], fading in until [1]. Apart = a split stop. */
   black: [number, number];
-  /** 0–255: fading out from [0], fully hidden above [1]. */
+  /** 0–255: fading out from [0], fully hidden above [1]. Apart = a split stop. */
   white: [number, number];
 }
+
+/** The channel a Blend If range reads: grey (luminance) or one of R, G, B. */
+export type BlendIfChannel = "gray" | "red" | "green" | "blue";
+
+/** The two sliders of one Blend If channel. */
+export interface BlendIfPair {
+  /** "This Layer": the layer's own value decides where it shows. */
+  layer?: BlendIfRange;
+  /** "Underlying Layer": the value of what is beneath decides where it shows. */
+  underlying?: BlendIfRange;
+}
+
+/**
+ * "Blend If", per channel as in Photoshop: every channel keeps its own pair
+ * of sliders and they all apply together.
+ */
+export type BlendIf = Partial<Record<BlendIfChannel, BlendIfPair>>;
+
+/** Which colour channels the layer is allowed to change. */
+export interface BlendChannels {
+  r: boolean;
+  g: boolean;
+  b: boolean;
+}
+
+/**
+ * Knockout: the layer's shape punches through the layers beneath it, so its
+ * (usually faded) fill blends with what lies further down instead.
+ * "shallow" stops below the layer's group; "deep" goes down to the paper.
+ */
+export type Knockout = "none" | "shallow" | "deep";
 
 export interface LayerStyle {
   blendMode?: BlendMode;
   /** percent — fades the layer's pixels but not its effects. */
   fillOpacity?: number;
+  /** Unset means all of R, G and B. */
+  channels?: BlendChannels;
+  /** Unset means "none". */
+  knockout?: Knockout;
   blendIf?: BlendIf;
   dropShadow?: ShadowStyle;
   innerShadow?: ShadowStyle;
@@ -309,7 +390,11 @@ export interface LayerStyle {
   colorOverlay?: ColorOverlayStyle;
   gradientOverlay?: GradientOverlayStyle;
   patternOverlay?: PatternOverlayStyle;
-  stroke?: StrokeStyle;
+  /**
+   * Any number of strokes, top first: the first is painted over the rest,
+   * as in Photoshop's list. (Saves from before kept one, as `stroke`.)
+   */
+  strokes?: StrokeStyle[];
 }
 
 /* -------------------------------------------------------------------------
@@ -698,6 +783,8 @@ export interface LabelDesign {
   fonts?: CustomFont[];
   /** Layer groups. Optional: older saves predate them. */
   groups?: LayerGroup[];
+  /** The light shared by styles set to "Use Global Light". Optional: unset means 120° / 30°. */
+  globalLight?: GlobalLight;
   /**
    * When the design was last changed (ms since 1970), for "last edited" on
    * the Home screen. Optional: older saves predate it.

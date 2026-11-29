@@ -61,6 +61,8 @@ export interface LayerListProps {
   onMaskContextMenu: (event: React.MouseEvent, elementId: string) => void;
   /** Add a mask to the selected layer (from the selection, if there is one). */
   onAddMask: () => void;
+  /** Open the Layer Style dialog for the selected layer. */
+  onBlendingOptions?: () => void;
 }
 
 /** Which part of a row the pointer is over while dragging. */
@@ -129,6 +131,7 @@ const LayerList = ({
   onMaskClick,
   onMaskContextMenu,
   onAddMask,
+  onBlendingOptions,
 }: LayerListProps) => {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filters, setFilters] = useState<ElementType[]>([]);
@@ -558,6 +561,14 @@ const LayerList = ({
           {filtering ? " · filtered" : ""}
         </span>
         <IconTip label="Group selected layers (Ctrl+G)" icon="folderPlus" onClick={onGroup} disabled={selectedIds.length === 0} />
+        {onBlendingOptions && (
+          <IconTip
+            label="Blending options (layer style)"
+            icon="fx"
+            onClick={onBlendingOptions}
+            disabled={selectedIds.length !== 1 || !elements.some((e) => e.id === selectedIds[0])}
+          />
+        )}
         <IconTip
           label="Add layer mask (from the selection, if any)"
           icon="mask"

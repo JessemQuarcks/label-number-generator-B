@@ -16,8 +16,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="bind address (default 127.0.0.1; the server has no auth - keep it on loopback)")
     p.add_argument("--port", type=int, default=int(os.environ.get("LABEL_AI_PORT", "8765")))
     p.add_argument("--config", default=os.environ.get("LABEL_AI_CONFIG"), help="path to models.toml")
-    p.add_argument("--profile", choices=("lite", "standard", "quality"), default=os.environ.get("LABEL_AI_PROFILE"),
-                   help="default-model profile (default: [server].default_profile in models.toml, i.e. standard)")
+    p.add_argument("--profile", choices=("auto", "lite", "standard", "quality"),
+                   default=os.environ.get("LABEL_AI_PROFILE"),
+                   help="default-model profile (default: [server].default_profile in models.toml, i.e. auto = "
+                        "chosen from this computer's hardware)")
     p.add_argument("--device", choices=("auto", "cuda", "mps", "cpu"), default=os.environ.get("LABEL_AI_DEVICE", "auto"))
     p.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",
                    help="extra CORS origin to allow (repeatable), e.g. https://labels.example.com")
@@ -55,8 +57,9 @@ def main(argv: list[str] | None = None) -> int:
 
     app = create_app(registry, allow_origins=args.allow_origin, allowed_hosts=allowed_hosts)
     available = sum(1 for e in registry.entries.values() if registry.is_available(e))
-    log.info("label_ai %s - device=%s profile=%s - %d/%d models available", __version__, registry.device,
-             registry.profile, available, len(registry.entries))
+    log.info("label_ai %s - device=%s profile=%s%s - %d/%d models available", __version__, registry.device,
+             registry.profile, " (auto)" if registry.profile_mode == "auto" else "", available, len(registry.entries))
+    log.info("hardware: %s", registry.recommendation()["summary"])
     uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
     return 0
 

@@ -4,7 +4,12 @@
 # [profiles.<p>.defaults]  capability -> default model id for profile <p> (lite | standard | quality)
 # [models.<id>]            one model = an adapter (architecture) + options
 #
-# Reserved model keys: adapter, name, description, license, size, capabilities.
+# Reserved model keys: adapter, name, description, license, size, capabilities, and the
+# hardware hints used to recommend models (see label_ai/recommend.py):
+#   tier       basic | lite | standard | quality   (quality ladder; basic = classical, no AI model)
+#   ram_gb     system memory needed to run it on the CPU (or with GPU offload)
+#   vram_gb    graphics memory needed to run it fully on the GPU (default: min_vram_gb)
+#   cpu_speed  fast | ok | slow | impractical      (how it feels without a GPU)
 # Everything else is passed to the adapter as options (repo, dtype, steps, max_side, ...).
 # Common options:
 #   repo          Hugging Face repo id (weights download lazily into the HF cache on first use)
@@ -19,7 +24,9 @@
 # classical CPU fallbacks last.
 
 [server]
-default_profile = "standard"
+# auto = pick lite / standard / quality from this computer's hardware, and the best-fitting
+# model per capability (GET /api/hardware explains the choice).
+default_profile = "auto"
 max_loaded = 2          # heavy models kept in memory at once (LRU unload)
 
 # --------------------------------------------------------------------------- profiles
@@ -31,8 +38,8 @@ segment_text = "clipseg"
 matte = "guided-filter"
 remove = "lama"
 inpaint = "sd15-inpaint"
-generate = "sd15"
-variations = "sd15"
+generate = "lcm-dreamshaper"
+variations = "lcm-dreamshaper"
 edit = "instruct-pix2pix"
 
 [profiles.standard.defaults]      # a mid-range GPU (8-16 GB VRAM)
@@ -42,8 +49,8 @@ segment_text = "clipseg"
 matte = "birefnet-matting"
 remove = "lama"
 inpaint = "sdxl-inpaint"
-generate = "flux-schnell"
-variations = "flux-schnell"
+generate = "sdxl"
+variations = "sdxl"
 edit = "instruct-pix2pix"
 
 [profiles.quality.defaults]       # a big GPU (24 GB+; Qwen-Image-Edit wants far more or offload)
@@ -64,6 +71,10 @@ adapter = "sam"
 name = "Segment Anything (ViT-B)"
 description = "Meta SAM ViT-Base: click or box to select any object."
 license = "Apache-2.0"
+tier = "standard"
+ram_gb = 2
+vram_gb = 2
+cpu_speed = "ok"
 size = "375 MB"
 repo = "facebook/sam-vit-base"
 dtype = "float32"
@@ -73,6 +84,10 @@ adapter = "sam2"
 name = "SAM 2.1 Hiera-S"
 description = "Meta SAM 2.1 (small): sharper masks than SAM 1. Needs transformers >= 4.56."
 license = "Apache-2.0"
+tier = "quality"
+ram_gb = 2
+vram_gb = 2
+cpu_speed = "ok"
 size = "185 MB"
 repo = "facebook/sam2.1-hiera-small"
 dtype = "float32"
@@ -82,6 +97,10 @@ adapter = "sam"
 name = "SlimSAM-77 (lite)"
 description = "Pruned SAM (uniform 77%), very small and CPU friendly."
 license = "Apache-2.0"
+tier = "lite"
+ram_gb = 1
+vram_gb = 1
+cpu_speed = "fast"
 size = "39 MB"
 repo = "Zigeng/SlimSAM-uniform-77"
 dtype = "float32"
@@ -93,6 +112,10 @@ adapter = "birefnet"
 name = "BiRefNet"
 description = "High-resolution dichotomous segmentation: select the main subject / remove background."
 license = "MIT"
+tier = "standard"
+ram_gb = 4
+vram_gb = 4
+cpu_speed = "slow"
 size = "445 MB"
 repo = "ZhengPeng7/BiRefNet"
 capabilities = ["subject"]
@@ -103,6 +126,10 @@ adapter = "birefnet"
 name = "BiRefNet lite"
 description = "Smaller BiRefNet (Swin-T backbone); faster, CPU friendly."
 license = "MIT"
+tier = "lite"
+ram_gb = 2
+vram_gb = 2
+cpu_speed = "ok"
 size = "180 MB"
 repo = "ZhengPeng7/BiRefNet_lite"
 capabilities = ["subject"]
@@ -115,6 +142,10 @@ adapter = "clipseg"
 name = "CLIPSeg"
 description = "Select by text (\"sky\", \"the bottle\"). Coarse but fast."
 license = "Apache-2.0"
+tier = "lite"
+ram_gb = 2
+vram_gb = 1
+cpu_speed = "fast"
 size = "605 MB"
 repo = "CIDAS/clipseg-rd64-refined"
 threshold = 0.35
@@ -125,6 +156,10 @@ adapter = "grounded_sam"
 name = "Grounded SAM (Grounding DINO tiny + SAM)"
 description = "Open-vocabulary detection boxes refined into precise masks by SAM."
 license = "Apache-2.0"
+tier = "quality"
+ram_gb = 3
+vram_gb = 3
+cpu_speed = "slow"
 size = "690 MB + 375 MB"
 repo = "IDEA-Research/grounding-dino-tiny"
 sam_repo = "facebook/sam-vit-base"
@@ -140,6 +175,10 @@ adapter = "birefnet"
 name = "BiRefNet matting"
 description = "BiRefNet trained for alpha matting; refines the unknown band around a selection."
 license = "MIT"
+tier = "standard"
+ram_gb = 4
+vram_gb = 4
+cpu_speed = "slow"
 size = "885 MB"
 repo = "ZhengPeng7/BiRefNet-matting"
 capabilities = ["matte"]
@@ -152,6 +191,10 @@ adapter = "lama"
 name = "LaMa (big-lama)"
 description = "Large-mask inpainting: erase objects without a prompt. TorchScript export."
 license = "Apache-2.0"
+tier = "lite"
+ram_gb = 2
+vram_gb = 2
+cpu_speed = "ok"
 size = "206 MB"
 repo = "fashn-ai/LaMa"
 filename = "big-lama.pt"
@@ -170,6 +213,9 @@ family = "sd15"
 name = "Stable Diffusion 1.5 Inpainting"
 description = "Small, fast prompted inpainting (512 px native)."
 license = "CreativeML-OpenRAIL-M (commercial use allowed, use-based restrictions)"
+tier = "lite"
+ram_gb = 6
+cpu_speed = "slow"
 size = "2.1 GB"
 repo = "stable-diffusion-v1-5/stable-diffusion-inpainting"
 capabilities = ["inpaint"]
@@ -186,6 +232,9 @@ family = "sdxl"
 name = "SDXL 1.0 Inpainting 0.1"
 description = "High quality prompted inpainting at 1024 px."
 license = "CreativeML-OpenRAIL++-M (commercial use allowed, use-based restrictions)"
+tier = "standard"
+ram_gb = 14
+cpu_speed = "impractical"
 size = "6.9 GB"
 repo = "diffusers/stable-diffusion-xl-1.0-inpainting-0.1"
 capabilities = ["inpaint"]
@@ -203,6 +252,9 @@ family = "flux"
 name = "FLUX.1 [schnell] Inpaint"
 description = "FLUX.1-schnell via FluxInpaintPipeline (4 steps). Same weights as flux-schnell."
 license = "Apache-2.0"
+tier = "quality"
+ram_gb = 40
+cpu_speed = "impractical"
 size = "34 GB"
 repo = "black-forest-labs/FLUX.1-schnell"
 capabilities = ["inpaint"]
@@ -226,6 +278,9 @@ family = "flux"
 name = "FLUX.1 [schnell]"
 description = "Best open text-to-image at 4 steps; also img2img variations. Gated on HF: accept the (free) terms and `hf auth login`."
 license = "Apache-2.0"
+tier = "quality"
+ram_gb = 40
+cpu_speed = "impractical"
 size = "34 GB"
 repo = "black-forest-labs/FLUX.1-schnell"
 capabilities = ["generate", "variations"]
@@ -246,6 +301,9 @@ family = "sdxl"
 name = "Stable Diffusion XL 1.0"
 description = "SDXL base 1.0 text-to-image and img2img variations at 1024 px."
 license = "CreativeML-OpenRAIL++-M (commercial use allowed, use-based restrictions)"
+tier = "standard"
+ram_gb = 14
+cpu_speed = "impractical"
 size = "7.1 GB"
 repo = "stabilityai/stable-diffusion-xl-base-1.0"
 capabilities = ["generate", "variations"]
@@ -256,12 +314,32 @@ guidance = 6.0
 min_vram_gb = 12
 model_offload_min_vram_gb = 6
 
+[models."lcm-dreamshaper"]
+adapter = "diffusion"
+family = "lcm"
+name = "LCM Dreamshaper v7 (fast)"
+description = "Latent consistency model: good pictures in 4 steps, so it is practical without a GPU (about 15-40 s per image on a laptop CPU)."
+license = "MIT"
+tier = "lite"
+ram_gb = 6
+cpu_speed = "ok"
+size = "5.4 GB"
+repo = "SimianLuo/LCM_Dreamshaper_v7"
+capabilities = ["generate", "variations"]
+steps = 4
+guidance = 8.0
+min_vram_gb = 4
+model_offload_min_vram_gb = 3
+
 [models.sd15]
 adapter = "diffusion"
 family = "sd15"
 name = "Stable Diffusion 1.5"
 description = "Small and fast text-to-image / img2img (512 px native); runs on CPU (slowly)."
 license = "CreativeML-OpenRAIL-M (commercial use allowed, use-based restrictions)"
+tier = "lite"
+ram_gb = 6
+cpu_speed = "slow"
 size = "2.1 GB"
 repo = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 capabilities = ["generate", "variations"]
@@ -271,6 +349,24 @@ guidance = 7.5
 min_vram_gb = 5
 model_offload_min_vram_gb = 3
 
+[models."bk-sdm-small"]
+adapter = "diffusion"
+family = "sd15"
+name = "BK-SDM Small (low memory)"
+description = "Distilled Stable Diffusion 1.4 with a smaller UNet: runs in about 4 GB of memory. Lower quality than SD 1.5."
+license = "CreativeML-OpenRAIL-M (commercial use allowed, use-based restrictions)"
+tier = "lite"
+ram_gb = 4
+cpu_speed = "slow"
+size = "1.4 GB"
+repo = "nota-ai/bk-sdm-small"
+capabilities = ["generate", "variations"]
+variant = "fp16"
+steps = 25
+guidance = 7.5
+min_vram_gb = 3
+model_offload_min_vram_gb = 2
+
 # --------------------------------------------------------------------------- edit (instructions)
 
 [models."qwen-image-edit"]
@@ -278,6 +374,9 @@ adapter = "qwen_image_edit"
 name = "Qwen-Image-Edit"
 description = "State-of-the-art instruction editing (incl. text in images). Very large: ~58 GB weights; needs ~64 GB VRAM or CPU offload (and lots of RAM)."
 license = "Apache-2.0"
+tier = "quality"
+ram_gb = 64
+cpu_speed = "impractical"
 size = "58 GB"
 repo = "Qwen/Qwen-Image-Edit"
 dtype = "bfloat16"
@@ -293,6 +392,9 @@ adapter = "instruct_pix2pix"
 name = "InstructPix2Pix"
 description = "Edit with instructions (\"make it snowy\"). SD 1.5 based, small and fast."
 license = "MIT (weights derived from SD 1.5, CreativeML-OpenRAIL-M use restrictions apply)"
+tier = "lite"
+ram_gb = 6
+cpu_speed = "slow"
 size = "2.1 GB"
 repo = "timbrooks/instruct-pix2pix"
 variant = "fp16"
@@ -309,6 +411,8 @@ adapter = "grabcut"
 name = "GrabCut (basic)"
 description = "OpenCV GrabCut seeded from your box / clicks. No AI model needed."
 license = "Apache-2.0 (OpenCV)"
+tier = "basic"
+cpu_speed = "fast"
 max_side = 1024
 iterations = 5
 
@@ -317,6 +421,8 @@ adapter = "grabcut_center"
 name = "Center subject (basic)"
 description = "OpenCV GrabCut seeded with an inset rectangle. Works for centred subjects on plain backgrounds."
 license = "Apache-2.0 (OpenCV)"
+tier = "basic"
+cpu_speed = "fast"
 inset = 0.05
 
 [models."guided-filter"]
@@ -324,6 +430,8 @@ adapter = "guided_filter"
 name = "Guided filter (basic)"
 description = "Edge-aware refinement of the selection boundary (colour guided filter on a trimap band)."
 license = "MIT (this project)"
+tier = "basic"
+cpu_speed = "fast"
 eps = 0.0001
 
 [models."opencv-telea"]
@@ -331,6 +439,8 @@ adapter = "opencv_inpaint"
 name = "OpenCV Telea (basic)"
 description = "Fast-marching inpainting. Good for thin scratches/text, smears large areas."
 license = "Apache-2.0 (OpenCV)"
+tier = "basic"
+cpu_speed = "fast"
 method = "telea"
 radius = 5
 dilate = 3

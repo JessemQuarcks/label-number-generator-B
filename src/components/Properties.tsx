@@ -37,6 +37,7 @@ import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_ICONS, SHAPES } from "../lib
 import EffectsEditor from "./EffectsEditor";
 import AdjustmentEditor from "./AdjustmentEditor";
 import BlendingEditor from "./BlendingEditor";
+import type { LayerStylePage } from "./LayerStyleDialog";
 import { isAdjustmentLayer } from "../lib/adjustments";
 import type { Histogram } from "../lib/histogram";
 import type { EffectsEditorProps } from "./EffectsEditor";
@@ -287,6 +288,8 @@ export interface PropertiesProps {
   effects: Omit<EffectsEditorProps, "layerName" | "effects">;
   /** Histogram of the visible layers beneath a layer (for Auto corrections). */
   onSampleBelow?: (id: string) => Promise<Histogram | null>;
+  /** Open the Layer Style dialog for a layer. */
+  onBlendingOptions?: (id: string, page?: LayerStylePage) => void;
 }
 
 /** A fill colour with an explicit "No fill" choice (transparent, stroke stays). */
@@ -345,6 +348,7 @@ const Properties = ({
   onDuplicateGroup,
   effects: fx,
   onSampleBelow,
+  onBlendingOptions,
 }: PropertiesProps) => {
   const unit = design.unit;
   const kind = kindOf(selectedCount, selected, !!selectedGroup);
@@ -754,6 +758,7 @@ const Properties = ({
           onOpacityChange={(opacity) => onElementChange(selected.id, { opacity: opacity === 100 ? undefined : opacity })}
           onChange={(layerStyle) => onElementChange(selected.id, { layerStyle })}
           stylesAllowed={!isAdjustmentLayer(selected)}
+          onBlendingOptions={onBlendingOptions ? (page) => onBlendingOptions(selected.id, page) : undefined}
         />
       );
     }

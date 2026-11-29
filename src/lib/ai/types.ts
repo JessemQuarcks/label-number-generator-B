@@ -98,6 +98,31 @@ export interface CapabilityResults {
   edit: ImagesResult;
 }
 
+/** Quality ladder; "basic" = classical tools that need no AI model. */
+export type ModelTier = "basic" | "lite" | "standard" | "quality";
+/** How well a model suits this computer (see ai-server/label_ai/recommend.py). */
+export type ModelFit = "good" | "ok" | "slow" | "too_heavy";
+export type DownloadState = "builtin" | "on_first_use" | "missing" | "partial" | "ready" | "downloading";
+
+export interface DownloadJob {
+  id: string;
+  state: "planning" | "downloading" | "done" | "error" | "cancelled";
+  /** 0–1, or null before the size is known. */
+  progress: number | null;
+  doneBytes: number;
+  totalBytes: number | null;
+  message: string | null;
+  error: { code: string; message: string } | null;
+}
+
+export interface ModelDownload {
+  state: DownloadState;
+  /** Bytes the weights take on disk now. */
+  diskBytes: number;
+  repos: string[];
+  job: DownloadJob | null;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;
@@ -108,10 +133,19 @@ export interface ModelInfo {
   loaded: boolean;
   reason: string | null;
   size: string | null;
+  // Newer servers also describe how the model suits this computer and what is downloaded.
+  sizeBytes?: number | null;
+  tier?: ModelTier;
+  fit?: ModelFit | null;
+  fitNote?: string | null;
+  recommended?: boolean;
+  download?: ModelDownload;
 }
 
 export interface CapabilityModels {
   default: string | null;
+  /** The best model for this computer's hardware (newer servers). */
+  recommended?: string | null;
   models: ModelInfo[];
 }
 
@@ -122,7 +156,102 @@ export interface Health {
   version: string;
   device: string;
   profile: string;
+  /** "auto" = the profile was picked from the hardware. */
+  profileMode?: "auto" | "manual";
 }
+
+export type ProfileName = "auto" | "lite" | "standard" | "quality";
+
+export interface GpuInfo {
+  name: string;
+  vendor: "nvidia" | "apple" | string;
+  vramBytes: number | null;
+  driver: string | null;
+}
+
+export interface HardwareInfo {
+  os: string;
+  arch: string | null;
+  cpu: { name: string | null; cores: number | null };
+  ramBytes: number | null;
+  gpus: GpuInfo[];
+  cudaDriver: string | null;
+  appleSilicon: boolean;
+  torch: { installed: boolean; version: string | null; build: string | null };
+  diskFreeBytes: number | null;
+}
+
+export interface Recommendation {
+  profile: Exclude<ProfileName, "auto">;
+  profileText: string;
+  accelerator: { kind: "cuda" | "mps" | "cpu"; name: string; memoryBytes: number | null; potential: boolean };
+  summary: string;
+  notes: string[];
+  models: Record<string, { fit: ModelFit; note: string; recommended: boolean }>;
+  capabilities: Partial<Record<Capability, string | null>>;
+}
+
+export interface HardwareReport {
+  hardware: HardwareInfo;
+  recommendation: Recommendation;
+  profile: string;
+  profileMode: "auto" | "manual";
+  device: string;
+}
+
+export interface InstallPlan {
+  id: string;
+  label: string;
+  description: string;
+  build: string;
+  approxBytes: number;
+  recommended: boolean;
+}
+
+export interface InstallStatus {
+  state: "idle" | "running" | "done" | "error" | "cancelled";
+  plan: string | null;
+  step: number;
+  steps: string[];
+  error: { code: string; message: string } | null;
+  /** PyTorch was already loaded: restart the server to use the new build. */
+  restartRequired: boolean;
+  log: string[];
+}
+
+export interface SetupStatus {
+  /** All AI packages are installed. */
+  ready: boolean;
+  missing: string[];
+  torch: { installed: boolean; version: string | null; build: string | null };
+  /** PyTorch is installed but not the build that suits this computer (e.g. CPU-only on an NVIDIA PC). */
+  buildMismatch: boolean;
+  canInstall: boolean;
+  reason: string | null;
+  virtualenv: boolean;
+  plans: InstallPlan[];
+  recommendedPlan: string | null;
+  install: InstallStatus;
+}
+
+/**
+ * Model management: hardware, recommendations, downloads and package setup.
+ * Only the local server implements it; the editor hides the manager otherwise.
+ */
+export interface ModelManager {
+  hardware(signal?: AbortSignal): Promise<HardwareReport>;
+  setProfile(profile: ProfileName): Promise<{ profile: string; profileMode: "auto" | "manual" }>;
+  downloads(signal?: AbortSignal): Promise<DownloadJob[]>;
+  download(model: string): Promise<DownloadJob>;
+  cancelDownload(model: string): Promise<DownloadJob>;
+  deleteModel(model: string): Promise<{ id: string; affected: string[]; freedBytes: number }>;
+  setup(signal?: AbortSignal): Promise<SetupStatus>;
+  install(plan: string): Promise<InstallStatus>;
+  cancelInstall(): Promise<InstallStatus>;
+}
+
+export const isModelManager = (p: unknown): p is ModelManager =>
+  !!p && typeof (p as ModelManager).hardware === "function" && typeof (p as ModelManager).download === "function";
 
 export interface Progress {
   /** 0–1, or null when unknown. */
