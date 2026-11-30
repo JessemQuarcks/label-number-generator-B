@@ -107,9 +107,12 @@ describe("Label rendering", () => {
     );
     const root = container.firstElementChild as HTMLElement;
     expect(root.style.isolation).toBe("isolate");
-    const [blended, styled] = Array.from(root.querySelectorAll<HTMLElement>(":scope > div"));
+    const [blended, shadow, styled] = Array.from(root.querySelectorAll<HTMLElement>(":scope > div"));
     expect(blended.style.mixBlendMode).toBe("multiply");
-    expect(styled.style.filter).toMatch(/url\(#.+-ls-styled\)/);
+    // The drop shadow is a copy of the layer beneath it, blended in its own mode.
+    expect(shadow.style.filter).toMatch(/url\(#.+-fx-dropShadow-styled\)/);
+    expect(shadow.style.mixBlendMode).toBe("multiply");
+    expect(styled.style.filter).toBe("");
     expect(container.querySelector("filter feGaussianBlur")).not.toBeNull();
   });
 

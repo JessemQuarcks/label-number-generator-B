@@ -78,7 +78,7 @@ export const Amount = ({
 };
 
 /** An Amount for a size stored in mm and edited in pixels (96 to the inch). */
-export const PxAmount = ({ mm, onChange, ...rest }: { label: string; mm: number; min: number; max: number; onChange: (mm: number) => void }) => (
+export const PxAmount = ({ mm, onChange, ...rest }: { label: string; shown?: string; mm: number; min: number; max: number; onChange: (mm: number) => void }) => (
   <Amount {...rest} value={Math.round(mm * PX_PER_MM)} suffix="px" onChange={(px) => onChange(px / PX_PER_MM)} />
 );
 
@@ -136,6 +136,38 @@ export const Swatch = ({ label, value, onChange }: { label: string; value: strin
     className="h-7 w-9 shrink-0 cursor-pointer rounded-[4px] border border-[var(--border-strong)] bg-transparent p-0.5"
   />
 );
+
+/** Blend mode, with the effect's colour beside it, as in Photoshop. */
+export const ModeAndColor = ({
+  mode,
+  color,
+  colorLabel,
+  onMode,
+  onColor,
+}: {
+  mode: BlendMode;
+  color: string;
+  colorLabel: string;
+  onMode: (mode: BlendMode) => void;
+  onColor: (color: string) => void;
+}) => {
+  const id = useId();
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor={id} className={rowLabel}>
+        Blend mode
+      </label>
+      <select id={id} value={mode} onChange={(e) => onMode(e.target.value as BlendMode)} className={`${inputClass} min-w-0 flex-1 cursor-pointer py-1`}>
+        {FX_MODES.map((m) => (
+          <option key={m.value} value={m.value}>
+            {m.label}
+          </option>
+        ))}
+      </select>
+      <Swatch label={colorLabel} value={color} onChange={onColor} />
+    </div>
+  );
+};
 
 /** A direction on a dial: drag, or use the arrow keys. */
 export const AngleDial = ({ angle, onChange, label = "Light direction" }: { angle: number; onChange: (angle: number) => void; label?: string }) => {

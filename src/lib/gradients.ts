@@ -137,9 +137,123 @@ export const gradientFillCss = (
   }
 };
 
+/** Where a gradient (or pattern) image is drawn, and the box it is fitted to. */
+export interface GradientFrame {
+  /** The image's size, in px. */
+  width: number;
+  height: number;
+  /** The box the gradient spans, in the coordinates `transform` maps from. */
+  box: { x: number; y: number; width: number; height: number };
+  /** SVG transform from the box's coordinates into the image's (none = the same). */
+  transform?: string;
+}
+
+const rgbFill = ([r, gg, b, a]: [number, number, number, number]): string =>
+  `fill="rgb(${Math.round(r * 255)},${Math.round(gg * 255)},${Math.round(b * 255)})"${a < 1 ? ` fill-opacity="${num(a, 3)}"` : ""}`;
+
+/** How many bands an angle or diamond gradient is drawn in — finer than 8-bit colour can show. */
+const BANDS = 192;
+
 /**
- * A gradient as a standalone SVG image of `w`×`h` px, for layer-style
- * overlays (filters can only take in images, not CSS backgrounds).
+ * Bands of a gradient sampled at their middles, with neighbours of the same
+ * colour merged, as [from, to, fill] in 0–1.
+ */
+const bands = (gr: Gradient, count: number, at: (i: number) => number = (i) => (i + 0.5) / count): [number, number, string][] => {
+  const out: [number, number, string][] = [];
+  for (let i = 0; i < count; i++) {
+    const fill = rgbFill(sampleGradient(gr, at(i)));
+    const last = out[out.length - 1];
+    if (last && last[2] === fill) last[1] = (i + 1) / count;
+    else out.push([i / count, (i + 1) / count, fill]);
+  }
+  return out;
+};
+
+/**
+ * A gradient as a standalone SVG image, for layer-style overlays and
+ * strokes (filters can only take in images, not CSS backgrounds).
+ *
+ * Fitted as Photoshop fits a gradient to a layer: the angle is a true angle
+ * whatever the box's shape (0° points right, 90° up), and a linear gradient
+ * runs exactly across the box in that direction, so its two ends just touch
+ * the box's farthest corners. Radial, angle and diamond gradients reach the
+ * box's corners. `offset` moves the centre, as a fraction of the box.
+ */
+export const gradientImage = (
+  gradient: Gradient,
+  style: GradientStyle,
+  angle: number,
+  scale: number,
+  reverse: boolean,
+  frame: GradientFrame,
+  offset: [number, number] = [0, 0]
+): string => {
+  const gr = reverse ? reverseGradient(gradient) : gradient;
+  const stops = sortedStops(gr);
+  const k = clamp(scale / 100, 0.1, 1.5);
+  const { x, y, width: bw, height: bh } = frame.box;
+  const cx = x + bw / 2 + offset[0] * bw;
+  const cy = y + bh / 2 + offset[1] * bh;
+  const rad = (angle * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = -Math.sin(rad);
+  // Far enough from the centre to cover the image, wherever the box puts it.
+  const cover = 4 * Math.hypot(bw, bh) + 2 * Math.hypot(frame.width, frame.height) + 1;
+  const coverRect = `<rect x="${num(cx - cover)}" y="${num(cy - cover)}" width="${num(cover * 2)}" height="${num(cover * 2)}"`;
+  const stopTags = (list: GradientStop[]) =>
+    list.map((s) => `<stop offset="${num(clamp(s.offset))}" stop-color="${hex(s.color)}" stop-opacity="${num(clamp((s.opacity ?? 100) / 100))}"/>`).join("");
+  const radius = Math.max((k * Math.hypot(bw, bh)) / 2, 0.01);
+  const pt = (r: number, dx: number, dy: number) => `${num(cx + dx * r)} ${num(cy + dy * r)}`;
+
+  let body: string;
+  if (style === "linear" || style === "reflected") {
+    // The box's extent along the gradient's direction.
+    const half = Math.max(((Math.abs(bw * ux) + Math.abs(bh * uy)) * k) / 2, 0.01);
+    const list =
+      style === "linear"
+        ? stops
+        : // Mirrored about the centre: the first stop in the middle, the last at both ends.
+          [...stops.map((s) => ({ ...s, offset: 0.5 - s.offset / 2 })).reverse(), ...stops.map((s) => ({ ...s, offset: 0.5 + s.offset / 2 }))];
+    body =
+      `<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="${num(cx - ux * half)}" y1="${num(cy - uy * half)}" x2="${num(cx + ux * half)}" y2="${num(cy + uy * half)}">${stopTags(list)}</linearGradient></defs>` +
+      `${coverRect} fill="url(#g)"/>`;
+  } else if (style === "radial") {
+    body =
+      `<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${num(cx)}" cy="${num(cy)}" r="${num(radius)}">${stopTags(stops)}</radialGradient></defs>` +
+      `${coverRect} fill="url(#g)"/>`;
+  } else if (style === "angle") {
+    // Wedges sweeping counter-clockwise from the angle, as Photoshop's do.
+    // Crisp edges, so neighbouring wedges meet without a hairline between.
+    const dir = (t: number): [number, number] => [Math.cos(rad + t * 2 * Math.PI), -Math.sin(rad + t * 2 * Math.PI)];
+    body = bands(gr, BANDS * 2)
+      .map(([from, to, fill]) => {
+        // Wide wedges are split so each piece's straight edge still covers its arc.
+        const steps = Math.max(1, Math.ceil((to - from) * 8));
+        const pts = [`M${num(cx)} ${num(cy)}`];
+        for (let j = 0; j <= steps; j++) pts.push(`L${pt(cover * 2, ...dir(from + ((to - from) * j) / steps))}`);
+        return `<path d="${pts.join("")}Z" ${fill}/>`;
+      })
+      .join("");
+  } else {
+    // Diamond: nested squares turned to the angle, drawn as rings so a
+    // translucent gradient is not painted over itself.
+    const [vx, vy] = [-uy, ux];
+    const diamond = (r: number) => `M${pt(r, ux, uy)}L${pt(r, vx, vy)}L${pt(r, -ux, -uy)}L${pt(r, -vx, -vy)}Z`;
+    body =
+      bands(gr, BANDS)
+        .map(([from, to, fill]) => `<path d="${diamond(radius * to)}${from > 0 ? diamond(radius * from) : ""}" fill-rule="evenodd" ${fill}/>`)
+        .join("") + `<path d="${diamond(cover * 2)}${diamond(radius)}" fill-rule="evenodd" ${rgbFill(sampleGradient(gr, 1))}/>`;
+  }
+  const crisp = style === "angle" || style === "diamond" ? ` shape-rendering="crispEdges"` : "";
+  const content = frame.transform ? `<g transform="${frame.transform}"${crisp}>${body}</g>` : crisp ? `<g${crisp}>${body}</g>` : body;
+  const w = num(frame.width, 3);
+  const h = num(frame.height, 3);
+  return svgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${content}</svg>`);
+};
+
+/**
+ * A gradient fill layer as an SVG image of `w`×`h` px, stretched to the box
+ * like `gradientFillCss`, for code that samples a fill layer's pixels.
  */
 export const gradientSvg = (
   gradient: Gradient,
@@ -216,14 +330,34 @@ const tileShapes = (kind: PatternKind, fg: string): string => {
  * caller's unit (mm for fill layers, px for overlays) — only the ratio of
  * tile size to box matters.
  */
-export const patternSvg = (p: PatternSpec, w: number, h: number, tile: number): string => {
+export const patternSvg = (
+  p: PatternSpec,
+  w: number,
+  h: number,
+  tile: number,
+  place: {
+    /** Where the pattern's origin sits, in the coordinates `transform` maps from. */
+    offset?: [number, number];
+    /** SVG transform into the image's coordinates — to anchor the pattern elsewhere. */
+    transform?: string;
+    /** The area to cover, in the same coordinates (default: the image). */
+    cover?: { x: number; y: number; width: number; height: number };
+  } = {}
+): string => {
   const size = Math.max(tile, Math.max(w, h) / 400, 0.01);
   const bg = p.background === "none" ? "" : `<rect width="1" height="1" fill="${hex(p.background, "#ffffff")}"/>`;
+  const [ox, oy] = place.offset ?? [0, 0];
+  const at = ox || oy ? `translate(${num(ox)} ${num(oy)}) ` : "";
+  const c = place.cover;
+  const rect = c
+    ? `<rect x="${num(c.x)}" y="${num(c.y)}" width="${num(c.width)}" height="${num(c.height)}" fill="url(#p)"/>`
+    : `<rect width="100%" height="100%" fill="url(#p)"/>`;
   return svgDataUrl(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${num(w, 3)}" height="${num(h, 3)}" viewBox="0 0 ${num(w, 3)} ${num(h, 3)}" preserveAspectRatio="none">` +
-      `<defs><pattern id="p" patternUnits="userSpaceOnUse" width="${num(size)}" height="${num(size)}" patternTransform="rotate(${num(p.angle, 2)})">` +
+      `<defs><pattern id="p" patternUnits="userSpaceOnUse" width="${num(size)}" height="${num(size)}" patternTransform="${at}rotate(${num(p.angle, 2)})">` +
       `<g transform="scale(${num(size)})">${bg}${tileShapes(p.kind, p.foreground)}</g></pattern></defs>` +
-      `<rect width="100%" height="100%" fill="url(#p)"/></svg>`
+      (place.transform ? `<g transform="${place.transform}">${rect}</g>` : rect) +
+      `</svg>`
   );
 };
 

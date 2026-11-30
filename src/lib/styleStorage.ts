@@ -54,6 +54,8 @@ export const normalizeGradient = (v: unknown, fallback: Gradient): Gradient => {
   return stops.length >= 2 ? { stops } : fallback;
 };
 
+const GRADIENT_STYLES: GradientStyle[] = ["linear", "radial", "angle", "reflected", "diamond"];
+
 const PATTERN_KINDS = PATTERNS.map((p) => p.kind) as PatternKind[];
 
 export const normalizePattern = (v: unknown): PatternSpec => {
@@ -86,6 +88,7 @@ export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K>
     else if (field === "pattern") out[field] = normalizePattern(value);
     else if (typeof def === "string" && HEX.test(def)) out[field] = color(value, def);
     else if (field === "style" && key === "bevel") out[field] = pick(value, ["inner", "outer", "emboss", "pillow"] as const, "inner");
+    else if (field === "style" && key === "gradientOverlay") out[field] = pick(value, GRADIENT_STYLES, "linear");
     else if (field === "style") out[field] = pick(value, ["linear", "radial", "reflected"] as const, "linear");
     else if (field === "direction") out[field] = pick(value, ["up", "down"] as const, "up");
     else if (field === "technique") out[field] = pick(value, ["softer", "precise"] as const, "softer");
@@ -104,11 +107,17 @@ export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K>
         scale: [10, 150],
         range: [1, 100],
         noise: [0, 100],
+        jitter: [0, 100],
       };
-      // A bevel, inner shadow or inner glow can be 250 px (about 66 mm) wide.
+      // A bevel, shadow, glow or satin can be 250 px (about 66 mm) wide, and as far away.
       const wide =
-        ((key === "bevel" || key === "innerShadow" || key === "innerGlow") && field === "size") || (key === "innerShadow" && field === "distance");
-      const [lo, hi] = wide ? [0, 67] : range[field] ?? [0, 50];
+        (key !== "stroke" && field === "size") || ((key === "innerShadow" || key === "dropShadow" || key === "satin") && field === "distance");
+      const own: Partial<Record<StyleKey, Record<string, [number, number]>>> = {
+        gradientOverlay: { offsetX: [-150, 150], offsetY: [-150, 150] },
+        // A pattern can be shrunk to 1% or grown to 1000%, and moved freely.
+        patternOverlay: { scale: [1, 1000], offsetX: [-1000, 1000], offsetY: [-1000, 1000] },
+      };
+      const [lo, hi] = wide ? [0, 67] : own[key]?.[field] ?? range[field] ?? [0, 50];
       out[field] = n(value, def, lo, hi);
     }
   }
@@ -209,7 +218,6 @@ const mixer = (v: unknown, fallback: MixerRow): MixerRow =>
     ? [n(v[0], fallback[0], -200, 200), n(v[1], fallback[1], -200, 200), n(v[2], fallback[2], -200, 200), n(v[3], 0, -200, 200)]
     : fallback;
 
-const GRADIENT_STYLES: GradientStyle[] = ["linear", "radial", "angle", "reflected", "diamond"];
 
 export const normalizeAdjustment = (v: unknown): Adjustment | null => {
   if (!isRec(v)) return null;

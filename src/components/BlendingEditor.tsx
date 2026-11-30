@@ -1,17 +1,15 @@
 import { useState } from "react";
 import type { BlendMode, LayerStyle } from "../types";
-import type { SingleStyleKey, StyleKey, StyleOf } from "../lib/layerStyle";
-import { BLEND_MODE_GROUPS, defaultStyle, EFFECT_BLEND_MODES, STYLE_DEFS, styleEnabled, tidyStyle } from "../lib/layerStyle";
+import type { StyleKey } from "../lib/layerStyle";
+import { BLEND_MODE_GROUPS, STYLE_DEFS, styleEnabled, tidyStyle } from "../lib/layerStyle";
 import { strokeSummary } from "../lib/strokes";
 import { PX_PER_MM } from "../lib/units";
-import { Button, ColorInput, Select, Slider, Toggle } from "./controls";
+import { Button, Select, Slider } from "./controls";
 import { Icon } from "./icons";
 import type { LayerStylePage } from "./LayerStyleDialog";
 import { preferredStyle } from "../lib/styleDefaults";
-import { GradientEditor, PatternEditor } from "./GradientEditor";
 
 const LAYER_MODES = BLEND_MODE_GROUPS.flat().map((m) => ({ label: m.label, value: m.mode }));
-const FX_MODES = EFFECT_BLEND_MODES.map((m) => ({ label: m.label, value: m.mode }));
 
 export interface BlendingEditorProps {
   style: LayerStyle | undefined;
@@ -33,8 +31,6 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
   const s: LayerStyle = style ?? {};
   const [open, setOpen] = useState<StyleKey | null>(null);
   const commit = (next: LayerStyle) => onChange(tidyStyle(next));
-  const patch = <K extends SingleStyleKey>(key: K, p: Partial<StyleOf<K>>) =>
-    commit({ ...s, [key]: { ...(s[key] ?? defaultStyle(key)), ...p } });
   /** Switch a style on or off; for Stroke, all of the layer's strokes at once. */
   const toggle = (key: StyleKey, enabled: boolean) => {
     if (key !== "stroke") {
@@ -46,18 +42,6 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
   };
 
   const editor = (key: StyleKey) => {
-    const modeSelect = (value: BlendMode, onSet: (m: BlendMode) => void, label = "Blend mode") => (
-      <Select label={label} value={value} options={FX_MODES} onChange={(m) => onSet(m as BlendMode)} />
-    );
-    const opacitySlider = (value: number, onSet: (v: number) => void, label = "Opacity") => (
-      <Slider label={label} value={value} min={0} max={100} suffix="%" onChange={onSet} />
-    );
-    const mm = (label: string, value: number, onSet: (v: number) => void, max = 10) => (
-      <Slider label={label} value={value} min={0} max={max} step={0.05} suffix="mm" onChange={onSet} />
-    );
-    const angle = (value: number, onSet: (v: number) => void) => (
-      <Slider label="Angle" value={value} min={-180} max={180} suffix="°" onChange={onSet} />
-    );
     switch (key) {
       case "innerShadow":
         // Inner Shadow is edited in the Layer Style dialog, with its preview.
@@ -72,32 +56,6 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
             Inner Glow settings…
           </Button>
         );
-      case "dropShadow": {
-        const v = s[key] ?? defaultStyle(key);
-        return (
-          <>
-            {modeSelect(v.blendMode, (blendMode) => patch(key, { blendMode }))}
-            <ColorInput label="Colour" value={v.color} onChange={(color) => patch(key, { color })} />
-            {opacitySlider(v.opacity, (opacity) => patch(key, { opacity }))}
-            {angle(v.angle, (a) => patch(key, { angle: a }))}
-            {mm("Distance", v.distance, (distance) => patch(key, { distance }))}
-            <Slider label="Spread" value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
-            {mm("Size", v.size, (size) => patch(key, { size }))}
-            <p className="text-[11px] leading-snug text-[var(--text-faint)]">The shadow is drawn beneath the layer in normal mode.</p>
-          </>
-        );
-      }
-      case "outerGlow": {
-        const v = s[key] ?? defaultStyle(key);
-        return (
-          <>
-            <ColorInput label="Colour" value={v.color} onChange={(color) => patch(key, { color })} />
-            {opacitySlider(v.opacity, (opacity) => patch(key, { opacity }))}
-            <Slider label="Spread" value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
-            {mm("Size", v.size, (size) => patch(key, { size }))}
-          </>
-        );
-      }
       case "bevel":
         // Bevel & Emboss is edited in the Layer Style dialog, with its preview.
         return (
@@ -105,61 +63,18 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
             Bevel &amp; Emboss settings…
           </Button>
         );
-      case "satin": {
-        const v = s.satin ?? defaultStyle("satin");
-        return (
-          <>
-            {modeSelect(v.blendMode, (blendMode) => patch("satin", { blendMode }))}
-            <ColorInput label="Colour" value={v.color} onChange={(color) => patch("satin", { color })} />
-            {opacitySlider(v.opacity, (opacity) => patch("satin", { opacity }))}
-            {angle(v.angle, (a) => patch("satin", { angle: a }))}
-            {mm("Distance", v.distance, (distance) => patch("satin", { distance }))}
-            {mm("Size", v.size, (size) => patch("satin", { size }))}
-            <Toggle label="Invert" checked={v.invert} onChange={(invert) => patch("satin", { invert })} />
-          </>
-        );
-      }
-      case "colorOverlay": {
-        const v = s.colorOverlay ?? defaultStyle("colorOverlay");
-        return (
-          <>
-            {modeSelect(v.blendMode, (blendMode) => patch("colorOverlay", { blendMode }))}
-            <ColorInput label="Colour" value={v.color} onChange={(color) => patch("colorOverlay", { color })} />
-            {opacitySlider(v.opacity, (opacity) => patch("colorOverlay", { opacity }))}
-          </>
-        );
-      }
-      case "gradientOverlay": {
-        const v = s.gradientOverlay ?? defaultStyle("gradientOverlay");
-        return (
-          <>
-            {modeSelect(v.blendMode, (blendMode) => patch("gradientOverlay", { blendMode }))}
-            {opacitySlider(v.opacity, (opacity) => patch("gradientOverlay", { opacity }))}
-            <GradientEditor gradient={v.gradient} onChange={(gradient) => patch("gradientOverlay", { gradient })} />
-            <Select
-              label="Style"
-              value={v.style}
-              options={[
-                { label: "Linear", value: "linear" },
-                { label: "Radial", value: "radial" },
-                { label: "Reflected", value: "reflected" },
-              ]}
-              onChange={(st) => patch("gradientOverlay", { style: st as typeof v.style })}
-            />
-            {v.style !== "radial" && angle(v.angle, (a) => patch("gradientOverlay", { angle: a }))}
-            <Slider label="Scale" value={v.scale} min={10} max={150} suffix="%" onChange={(scale) => patch("gradientOverlay", { scale })} />
-            <Toggle label="Reverse" checked={v.reverse} onChange={(reverse) => patch("gradientOverlay", { reverse })} />
-          </>
-        );
-      }
+      case "satin":
+      case "outerGlow":
+      case "dropShadow":
+      case "colorOverlay":
+      case "gradientOverlay":
       case "patternOverlay": {
-        const v = s.patternOverlay ?? defaultStyle("patternOverlay");
+        // These are edited in the Layer Style dialog, with its preview.
+        const label = STYLE_DEFS.find((d) => d.key === key)?.label;
         return (
-          <>
-            {modeSelect(v.blendMode, (blendMode) => patch("patternOverlay", { blendMode }))}
-            {opacitySlider(v.opacity, (opacity) => patch("patternOverlay", { opacity }))}
-            <PatternEditor pattern={v.pattern} onChange={(pattern) => patch("patternOverlay", { pattern })} />
-          </>
+          <Button onClick={() => onBlendingOptions?.(key)} disabled={!onBlendingOptions}>
+            {label} settings…
+          </Button>
         );
       }
       case "stroke": {

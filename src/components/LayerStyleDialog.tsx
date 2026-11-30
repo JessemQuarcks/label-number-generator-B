@@ -13,10 +13,12 @@ import {
   tidyStyle,
   withBlendIfRange,
 } from "../lib/layerStyle";
-import type { SingleStyleKey } from "../lib/layerStyle";
+import type { SingleStyleKey, StyleKey, StyleOf } from "../lib/layerStyle";
 import { preferredStyle } from "../lib/styleDefaults";
 import BevelEmbossPage from "./BevelEmbossPage";
-import { InnerGlowPage, InnerShadowPage } from "./InnerEffectPages";
+import { DropShadowPage, InnerGlowPage, InnerShadowPage, OuterGlowPage } from "./InnerEffectPages";
+import SatinPage from "./SatinPage";
+import { ColorOverlayPage, GradientOverlayPage, PatternOverlayPage } from "./OverlayPages";
 import BlendIfSlider from "./BlendIfSlider";
 import StrokePage from "./StrokePage";
 import Label from "./Label";
@@ -145,11 +147,21 @@ const BlendingOptionsPage = ({ draft, onChange, advanced, inGroup }: PageProps) 
   );
 };
 
-export type LayerStylePage = "blending" | "bevel" | "stroke" | "innerShadow" | "innerGlow";
+export type LayerStylePage =
+  | "blending"
+  | "bevel"
+  | "stroke"
+  | "innerShadow"
+  | "innerGlow"
+  | "satin"
+  | "colorOverlay"
+  | "gradientOverlay"
+  | "patternOverlay"
+  | "outerGlow"
+  | "dropShadow";
 
-/** The single (non-stroke) styles that have a page in the dialog. */
-const PAGED_STYLES: SingleStyleKey[] = ["bevel", "innerShadow", "innerGlow"];
-const isPagedStyle = (id: string): id is SingleStyleKey => (PAGED_STYLES as string[]).includes(id);
+/** The single (non-stroke) styles: each has a page in the dialog. */
+const isPagedStyle = (id: string): id is SingleStyleKey => id !== "stroke" && STYLE_DEFS.some((d) => d.key === id);
 
 /** The draft with one style switched on or off, starting it from the default the first time. */
 const toggleSingle = (draft: LayerStyleDraft, key: SingleStyleKey, enabled: boolean): LayerStyleDraft => ({
@@ -173,69 +185,68 @@ const toggleStrokes = (draft: LayerStyleDraft, enabled: boolean): LayerStyleDraf
   return withStrokes(draft, strokes.map((st) => ({ ...st, enabled })));
 };
 
-/**
- * The dialog's pages, in the sidebar's order. Blending Options, Bevel &
- * Emboss, Stroke, Inner Shadow and Inner Glow are in; the other layer styles get a `render` here as each is
- * brought into the dialog, and show as reserved rows until then.
- */
+/** A single style's settings in the draft (or its default), and a way to replace them. */
+const single = <K extends SingleStyleKey>({ draft, onChange }: PageProps, key: K) => ({
+  value: (draft.layerStyle?.[key] ?? preferredStyle(key)) as StyleOf<K>,
+  set: (value: StyleOf<K>) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), [key]: value }) }),
+  setLight: (globalLight: GlobalLight) => onChange({ ...draft, globalLight }),
+});
+
+/** Each style's page. */
+const STYLE_PAGES: Record<StyleKey, (props: PageProps) => ReactNode> = {
+  bevel: (props) => {
+    const { value, set, setLight } = single(props, "bevel");
+    return <BevelEmbossPage bevel={value} onChange={set} globalLight={props.draft.globalLight} onGlobalLight={setLight} />;
+  },
+  stroke: ({ draft, onChange, strokeSel, onStrokeSel }) => (
+    <StrokePage
+      strokes={draft.layerStyle?.strokes ?? []}
+      selected={strokeSel}
+      onSelect={onStrokeSel}
+      onChange={(strokes, selected) => {
+        onChange(withStrokes(draft, strokes));
+        onStrokeSel(selected);
+      }}
+    />
+  ),
+  innerShadow: (props) => {
+    const { value, set, setLight } = single(props, "innerShadow");
+    return <InnerShadowPage shadow={value} onChange={set} globalLight={props.draft.globalLight} onGlobalLight={setLight} />;
+  },
+  innerGlow: (props) => {
+    const { value, set } = single(props, "innerGlow");
+    return <InnerGlowPage glow={value} onChange={set} />;
+  },
+  satin: (props) => {
+    const { value, set } = single(props, "satin");
+    return <SatinPage satin={value} onChange={set} />;
+  },
+  outerGlow: (props) => {
+    const { value, set } = single(props, "outerGlow");
+    return <OuterGlowPage glow={value} onChange={set} />;
+  },
+  dropShadow: (props) => {
+    const { value, set, setLight } = single(props, "dropShadow");
+    return <DropShadowPage shadow={value} onChange={set} globalLight={props.draft.globalLight} onGlobalLight={setLight} />;
+  },
+  colorOverlay: (props) => {
+    const { value, set } = single(props, "colorOverlay");
+    return <ColorOverlayPage overlay={value} onChange={set} />;
+  },
+  gradientOverlay: (props) => {
+    const { value, set } = single(props, "gradientOverlay");
+    return <GradientOverlayPage overlay={value} onChange={set} />;
+  },
+  patternOverlay: (props) => {
+    const { value, set } = single(props, "patternOverlay");
+    return <PatternOverlayPage overlay={value} onChange={set} />;
+  },
+};
+
+/** The dialog's pages, in the sidebar's order. */
 const PAGES: { id: string; label: string; render?: (props: PageProps) => ReactNode }[] = [
   { id: "blending", label: "Blending Options", render: (props) => <BlendingOptionsPage {...props} /> },
-  ...STYLE_DEFS.map(({ key, label }) =>
-    key === "bevel"
-      ? {
-          id: key as string,
-          label,
-          render: ({ draft, onChange }: PageProps) => (
-            <BevelEmbossPage
-              bevel={draft.layerStyle?.bevel ?? preferredStyle("bevel")}
-              onChange={(bevel) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), bevel }) })}
-              globalLight={draft.globalLight}
-              onGlobalLight={(globalLight) => onChange({ ...draft, globalLight })}
-            />
-          ),
-        }
-      : key === "stroke"
-        ? {
-            id: key as string,
-            label,
-            render: ({ draft, onChange, strokeSel, onStrokeSel }: PageProps) => (
-              <StrokePage
-                strokes={draft.layerStyle?.strokes ?? []}
-                selected={strokeSel}
-                onSelect={onStrokeSel}
-                onChange={(strokes, selected) => {
-                  onChange(withStrokes(draft, strokes));
-                  onStrokeSel(selected);
-                }}
-              />
-            ),
-          }
-        : key === "innerShadow"
-          ? {
-              id: key as string,
-              label,
-              render: ({ draft, onChange }: PageProps) => (
-                <InnerShadowPage
-                  shadow={draft.layerStyle?.innerShadow ?? preferredStyle("innerShadow")}
-                  onChange={(innerShadow) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), innerShadow }) })}
-                  globalLight={draft.globalLight}
-                  onGlobalLight={(globalLight) => onChange({ ...draft, globalLight })}
-                />
-              ),
-            }
-          : key === "innerGlow"
-            ? {
-                id: key as string,
-                label,
-                render: ({ draft, onChange }: PageProps) => (
-                  <InnerGlowPage
-                    glow={draft.layerStyle?.innerGlow ?? preferredStyle("innerGlow")}
-                    onChange={(innerGlow) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), innerGlow }) })}
-                  />
-                ),
-              }
-            : { id: key as string, label }
-  ),
+  ...STYLE_DEFS.map(({ key, label }) => ({ id: key as string, label, render: STYLE_PAGES[key] })),
 ];
 
 const NO_BORDER = { style: "none" as const, width: 0, color: "#000000", radius: 0 };
@@ -444,7 +455,7 @@ const LayerStyleDialog = ({ layerName, initial, advanced, inGroup, initialPage =
                       type="button"
                       disabled={!usable}
                       aria-current={current ? "page" : undefined}
-                      title={!p.render ? `${p.label} is not in this dialog yet` : !usable ? "Adjustment layers have no pixels to style" : undefined}
+                      title={!usable ? "Adjustment layers have no pixels to style" : undefined}
                       onClick={() => {
                         setPageId(p.id);
                         // Opening a style's page switches the style on, as in Photoshop.

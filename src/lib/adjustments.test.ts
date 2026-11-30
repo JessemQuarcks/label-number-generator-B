@@ -16,7 +16,7 @@ import {
 } from "./adjustments";
 import { FilterGraph, LUMA } from "./filterGraph";
 import { gradientFillCss, sampleGradient } from "./gradients";
-import { layerStyleFilter, needsStyleFilter, tidyStyle, defaultStyle } from "./layerStyle";
+import { layerStyleFilter, needsStyleFilter, tidyStyle, defaultStyle, underEffectFilter } from "./layerStyle";
 import { normalizeAdjustment, normalizeLayerStyle } from "./styleStorage";
 import { normalizeState } from "./storage";
 import { createBlankDesign } from "./defaults";
@@ -173,7 +173,7 @@ describe("layer styles", () => {
     expect(layerStyleFilter("x", { ...shape, layerStyle: { blendMode: "multiply" } })).toBeNull();
   });
 
-  it("builds every style into one filter", () => {
+  it("builds every style on the layer into one filter", () => {
     const all = {
       fillOpacity: 50,
       blendIf: { gray: { layer: { black: [20, 60] as [number, number], white: [200, 255] as [number, number] } } },
@@ -189,12 +189,19 @@ describe("layer styles", () => {
       strokes: [defaultStyle("stroke"), { ...defaultStyle("stroke"), fill: "gradient" as const, position: "center" as const }],
     };
     const f = layerStyleFilter("ls", { ...shape, layerStyle: all })!;
-    for (const tag of ["feGaussianBlur", "feOffset", "feMorphology", "feComponentTransfer", "feImage", "feMerge", "feFlood"]) {
+    for (const tag of ["feGaussianBlur", "feOffset", "feMorphology", "feComponentTransfer", "feImage", "feFlood"]) {
       expect(f).toContain(tag);
     }
     expect(f).not.toMatch(/NaN|Infinity|undefined/);
-    // The region grows to fit the shadow outside the box.
+    // The region grows to fit what is painted outside the box.
     expect(Number(/ x="(-[\d.]+)"/.exec(f)![1])).toBeLessThan(-4);
+    // The drop shadow and outer glow lie beneath the layer, each with a filter of its own.
+    for (const key of ["dropShadow", "outerGlow"] as const) {
+      const under = underEffectFilter("fx", { ...shape, layerStyle: all }, key)!;
+      expect(under).toContain("feFlood");
+      expect(under).not.toMatch(/NaN|Infinity|undefined/);
+      expect(Number(/ x="(-[\d.]+)"/.exec(under)![1])).toBeLessThan(-4);
+    }
   });
 
   it("disabled styles are ignored", () => {
@@ -227,7 +234,7 @@ describe("storage", () => {
     })!;
     expect(s.blendMode).toBeUndefined();
     expect(s.dropShadow!.color).toBe("#000000");
-    expect(s.dropShadow!.distance).toBe(50);
+    expect(s.dropShadow!.distance).toBe(67);
     // A save from before several strokes: its one stroke becomes the list.
     expect(s.strokes![0].position).toBe("outside");
   });

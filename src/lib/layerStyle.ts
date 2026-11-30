@@ -3,8 +3,9 @@
  *
  * The blend mode becomes CSS `mix-blend-mode` (so it really composites with
  * the layers beneath). Everything else — fill opacity, Blend If, Dissolve
- * and the ten styles — compiles into one SVG filter per layer, applied after
- * the layer's own effect stack.
+ * and the styles painted on the layer — compiles into one SVG filter per
+ * layer, applied after the layer's own effect stack. Drop Shadow and Outer
+ * Glow are drawn beneath the layer, with blend modes of their own.
  */
 import type {
   BevelStyle,
@@ -15,8 +16,9 @@ import type {
   BlendMode,
   ColorOverlayStyle,
   ContourKind,
+  DropShadowStyle,
   GlobalLight,
-  GlowStyle,
+  Gradient,
   GradientOverlayStyle,
   InnerEffectQuality,
   InnerGlowStyle,
@@ -24,13 +26,14 @@ import type {
   Knockout,
   LabelElement,
   LayerStyle,
+  OuterGlowStyle,
   PatternOverlayStyle,
   SatinStyle,
-  ShadowStyle,
   StrokeStyle,
 } from "../types";
 import { clamp, FilterGraph, filterMarkup, num } from "./filterGraph";
-import { DEFAULT_PATTERN, gradientPreset, gradientSvg, patternSvg } from "./gradients";
+import { DEFAULT_PATTERN, gradientImage, gradientPreset, patternSvg, sampleGradient } from "./gradients";
+import type { GradientFrame } from "./gradients";
 import { PX_PER_MM } from "./units";
 
 /* -------------------------------------------------------------------------
@@ -137,9 +140,9 @@ export const styleLabel = (key: StyleKey): string => STYLE_DEFS.find((d) => d.ke
 
 /** Each style's settings. Stroke is the one a layer can have several of. */
 export interface StyleSettings {
-  dropShadow: ShadowStyle;
+  dropShadow: DropShadowStyle;
   innerShadow: InnerShadowStyle;
-  outerGlow: GlowStyle;
+  outerGlow: OuterGlowStyle;
   innerGlow: InnerGlowStyle;
   bevel: BevelStyle;
   satin: SatinStyle;
@@ -159,7 +162,21 @@ export type SingleStyleKey = Exclude<StyleKey, "stroke">;
 
 export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
   const defaults: { [P in StyleKey]: StyleOf<P> } = {
-    dropShadow: { enabled: true, color: "#000000", opacity: 75, blendMode: "multiply", angle: 120, distance: 1, spread: 0, size: 1 },
+    dropShadow: {
+      enabled: true,
+      color: "#000000",
+      opacity: 75,
+      blendMode: "multiply",
+      angle: 120,
+      useGlobalLight: true,
+      distance: 5 / PX_PER_MM,
+      spread: 0,
+      size: 5 / PX_PER_MM,
+      contour: "linear",
+      antiAliased: false,
+      noise: 0,
+      layerKnocksOut: true,
+    },
     innerShadow: {
       enabled: true,
       color: "#000000",
@@ -174,7 +191,22 @@ export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
       antiAliased: false,
       noise: 0,
     },
-    outerGlow: { enabled: true, color: "#ffffbe", opacity: 75, blendMode: "screen", spread: 0, size: 1.5 },
+    outerGlow: {
+      enabled: true,
+      color: "#ffffbe",
+      opacity: 75,
+      blendMode: "screen",
+      noise: 0,
+      technique: "softer",
+      spread: 0,
+      size: 5 / PX_PER_MM,
+      contour: "linear",
+      antiAliased: false,
+      fill: "color",
+      gradient: { stops: [{ offset: 0, color: "#ffffbe" }, { offset: 1, color: "#ffffbe", opacity: 0 }] },
+      range: 50,
+      jitter: 0,
+    },
     innerGlow: {
       enabled: true,
       color: "#ffffbe",
@@ -187,6 +219,11 @@ export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
       size: 5 / PX_PER_MM,
       contour: "linear",
       antiAliased: false,
+      fill: "color",
+      // Photoshop's: the glow colour fading to transparent.
+      gradient: { stops: [{ offset: 0, color: "#ffffbe" }, { offset: 1, color: "#ffffbe", opacity: 0 }] },
+      range: 50,
+      jitter: 0,
     },
     bevel: {
       enabled: true,
@@ -208,7 +245,18 @@ export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
       shadowOpacity: 75,
       shadowMode: "multiply",
     },
-    satin: { enabled: true, color: "#000000", opacity: 50, blendMode: "multiply", angle: 19, distance: 3, size: 4, invert: true },
+    satin: {
+      enabled: true,
+      color: "#000000",
+      opacity: 50,
+      blendMode: "multiply",
+      angle: 19,
+      distance: 11 / PX_PER_MM,
+      size: 14 / PX_PER_MM,
+      contour: "gaussian",
+      antiAliased: false,
+      invert: true,
+    },
     colorOverlay: { enabled: true, color: "#ff0000", opacity: 100, blendMode: "normal" },
     gradientOverlay: {
       enabled: true,
@@ -219,8 +267,21 @@ export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
       reverse: false,
       opacity: 100,
       blendMode: "normal",
+      alignWithLayer: true,
+      dither: false,
+      offsetX: 0,
+      offsetY: 0,
     },
-    patternOverlay: { enabled: true, pattern: { ...DEFAULT_PATTERN }, opacity: 100, blendMode: "normal" },
+    patternOverlay: {
+      enabled: true,
+      pattern: { ...DEFAULT_PATTERN },
+      opacity: 100,
+      blendMode: "normal",
+      scale: 100,
+      linkWithLayer: true,
+      offsetX: 0,
+      offsetY: 0,
+    },
     stroke: {
       enabled: true,
       size: 3 / PX_PER_MM,
@@ -355,13 +416,33 @@ export const enabledStyles = (s: LayerStyle | undefined): StyleKey[] =>
 /** The strokes that are switched on, top first. */
 export const enabledStrokes = (s: LayerStyle | undefined): StrokeStyle[] => s?.strokes?.filter((st) => st.enabled) ?? [];
 
-/** Anything for the filter to do (blend mode alone needs no filter). */
+/**
+ * The effects painted beneath the layer, bottom first. Each blends with
+ * whatever lies under the layer in its own mode, so the label draws each as
+ * a picture of its own (see `underEffectFilter`) rather than in the layer's
+ * filter.
+ */
+export const UNDER_EFFECTS = ["dropShadow", "outerGlow"] as const;
+export type UnderEffectKey = (typeof UNDER_EFFECTS)[number];
+const isUnderEffect = (key: StyleKey): key is UnderEffectKey => (UNDER_EFFECTS as readonly StyleKey[]).includes(key);
+
+/** The under-effects that are switched on, bottom first. */
+export const enabledUnderEffects = (s: LayerStyle | undefined): UnderEffectKey[] =>
+  s ? UNDER_EFFECTS.filter((k) => !!s[k]?.enabled) : [];
+
+/** The CSS mix-blend-mode an under-effect is laid down with, or undefined for normal. */
+export const underEffectBlendMode = (s: LayerStyle | undefined, key: UnderEffectKey): string | undefined => {
+  const mode = s?.[key]?.blendMode;
+  return mode && FE_BLEND.has(mode) ? cssBlendMode(mode) : undefined;
+};
+
+/** Anything for the layer's own filter to do (blend mode alone needs none, nor do the effects beneath it). */
 export const needsStyleFilter = (s: LayerStyle | undefined): boolean =>
   !!s &&
   ((s.fillOpacity !== undefined && s.fillOpacity < 100) ||
     activeRanges(s.blendIf, "layer").length > 0 ||
     s.blendMode === "dissolve" ||
-    enabledStyles(s).length > 0);
+    enabledStyles(s).some((k) => !isUnderEffect(k)));
 
 /** Drop empty parts so an untouched style is stored as nothing. */
 export const tidyStyle = (s: LayerStyle): LayerStyle | undefined => {
@@ -394,6 +475,22 @@ const lightOffset = (angle: number, distance: number): [number, number] => {
   return [-Math.cos(rad) * px(distance), Math.sin(rad) * px(distance)];
 };
 
+/**
+ * A Photoshop angle on the page, as the layer's filter must use it. The
+ * filter works on the layer before it is rotated or flipped, so the angle
+ * is turned back by the layer's own rotation and flips: the light then
+ * keeps its direction on the page however the layer is turned.
+ */
+const localAngle = (el: Pick<StyleTarget, "type" | "rotation" | "flipX" | "flipY">, angle: number): number => {
+  let a = angle + (el.rotation ?? 0);
+  // Images mirror their picture inside the frame, not the frame (see frameFlips).
+  if (el.type !== "image") {
+    if (el.flipX) a = 180 - a;
+    if (el.flipY) a = -a;
+  }
+  return a;
+};
+
 const blendOnto = (fg: FilterGraph, top: string, bottom: string, mode: BlendMode): string =>
   mode === "normal" || !FE_BLEND.has(mode) ? fg.composite(top, bottom, "over") : fg.blend(top, bottom, mode);
 
@@ -412,22 +509,6 @@ const colored = (fg: FilterGraph, alpha: string, color: string, opacity: number)
 
 const invertAlpha = (fg: FilterGraph, input: string): string => fg.transfer(input, { a: { type: "table", values: "1 0" } });
 
-const shadowOut = (fg: FilterGraph, shape: string, s: ShadowStyle): string => {
-  const [dx, dy] = lightOffset(s.angle, s.distance);
-  const soft = softAlpha(fg, shape, s.size, s.spread);
-  return colored(fg, dx || dy ? fg.offset(soft, dx, dy) : soft, s.color, s.opacity);
-};
-
-const glowOut = (fg: FilterGraph, shape: string, g: GlowStyle): string =>
-  colored(fg, softAlpha(fg, shape, g.size, g.spread), g.color, g.opacity);
-
-/** A contour's 256 samples, as a transfer table. */
-const contourTable = (kind: ContourKind): string => {
-  const values: string[] = [];
-  for (let i = 0; i < 256; i++) values.push(num(contourValue(kind, i / 255), 3));
-  return values.join(" ");
-};
-
 /**
  * Grain: each pixel of `alpha` keeps a random share of itself, the more
  * `noise` (0–100) the less on average — Photoshop's Noise in an effect.
@@ -440,23 +521,110 @@ const grain = (fg: FilterGraph, alpha: string, noise: number): string => {
   return fg.composite(alpha, keep, "in");
 };
 
+/**
+ * Where a glow's falloff lands on its contour. Range 50 leaves it as drawn;
+ * lower squeezes the contour into the strongest part of the glow (a harder,
+ * more solid glow); higher stretches it, so the glow fades sooner and softer.
+ */
+export const glowRange = (x: number, range: number): number => clamp((x * 50) / clamp(range, 1, 100));
+
+/** The contour (and a glow's range) and anti-aliasing of an inner effect, applied to its alpha. */
+const contoured = (fg: FilterGraph, alpha: string, q: Pick<InnerEffectQuality, "contour" | "antiAliased">, range = 50): string => {
+  if (q.contour === "linear" && range === 50) return alpha;
+  const values: string[] = [];
+  for (let i = 0; i < 256; i++) values.push(num(contourValue(q.contour, glowRange(i / 255, range)), 3));
+  const a = fg.transfer(alpha, { a: { type: "table", values: values.join(" ") } });
+  // A stepped contour leaves hard bands; anti-aliasing takes their edge off.
+  return q.contour !== "linear" && q.antiAliased ? fg.blur(a, 0.6) : a;
+};
+
 /** The contour, anti-aliasing and noise of an inner effect, applied to its alpha. */
 const quality = (fg: FilterGraph, alpha: string, q: InnerEffectQuality): string => {
-  let a = alpha;
-  if (q.contour !== "linear") {
-    a = fg.transfer(a, { a: { type: "table", values: contourTable(q.contour) } });
-    // A stepped contour leaves hard bands; anti-aliasing takes their edge off.
-    if (q.antiAliased) a = fg.blur(a, 0.6);
-  }
+  const a = contoured(fg, alpha, q);
   return q.noise > 0 ? grain(fg, a, q.noise) : a;
 };
 
-/** The angle an inner shadow is cast from. */
-export const innerShadowAngle = (s: InnerShadowStyle, light: GlobalLight = DEFAULT_GLOBAL_LIGHT): number =>
-  s.useGlobalLight ? light.angle : s.angle;
+/**
+ * A glow's strength (`alpha`, 1 = strongest) painted with a gradient: the
+ * gradient's left end where the glow is strongest, its right end where it
+ * has faded — colour and opacity both. Jitter scatters each pixel's place
+ * along the gradient.
+ */
+const gradientGlow = (fg: FilterGraph, alpha: string, gradient: Gradient, jitter: number): string => {
+  // The strength as grey on an opaque image, so the tables below can read it.
+  let level = fg.matrix(alpha, [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]);
+  const j = clamp(jitter / 100);
+  if (j > 0) {
+    const noise = fg.raw("feTurbulence", { type: "fractalNoise", baseFrequency: 0.9, numOctaves: 2, seed: 5 });
+    const grey = fg.matrix(noise, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    // level·(1 + 2j·(noise − ½)): fractal noise sits around 0.5, so each pixel
+    // moves by up to about ±j/2 of its strength — the glow scatters, while
+    // the inside it has not reached stays clear.
+    level = fg.arithmetic(level, grey, 2 * j, 1 - j, 0, 0);
+  }
+  const r: string[] = [];
+  const g: string[] = [];
+  const b: string[] = [];
+  const a: string[] = [];
+  for (let i = 0; i < 256; i++) {
+    const [cr, cg, cb, ca] = sampleGradient(gradient, 1 - i / 255);
+    r.push(num(cr, 3));
+    g.push(num(cg, 3));
+    b.push(num(cb, 3));
+    a.push(num(ca, 3));
+  }
+  const table = (v: string[]) => ({ type: "table" as const, values: v.join(" ") });
+  const color = fg.transfer(level, { r: table(r), g: table(g), b: table(b) });
+  const opacity = fg.transfer(fg.matrix(level, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]), { a: table(a) });
+  return fg.composite(color, opacity, "in");
+};
 
-const shadowIn = (fg: FilterGraph, shape: string, s: InnerShadowStyle, light: GlobalLight | undefined): string => {
-  const [dx, dy] = lightOffset(innerShadowAngle(s, light), s.distance);
+/** The angle a shadow (inner or drop) is cast from. */
+export const innerShadowAngle = (s: Pick<InnerShadowStyle, "useGlobalLight" | "angle">, light: GlobalLight = DEFAULT_GLOBAL_LIGHT): number =>
+  s.useGlobalLight ? light.angle : s.angle;
+export const dropShadowAngle = innerShadowAngle;
+
+/** Below this radius (px) a square dilation is indistinguishable from a round one. */
+const ROUND_FROM = 3;
+
+/**
+ * `alpha` grown by `r` px in every direction. feMorphology only grows by a
+ * rectangle, which squares off corners and makes text blocky; three
+ * rectangles laid over each other — wide, tall and square — make a
+ * twelve-sided shape that is round to within a few percent of `r`.
+ */
+const roundDilate = (fg: FilterGraph, alpha: string, r: number): string => {
+  if (r <= 0.01) return alpha;
+  if (r < ROUND_FROM) return fg.morph(alpha, "dilate", r);
+  const grow = (rx: number, ry: number) => fg.raw("feMorphology", { in: alpha, operator: "dilate", radius: `${num(rx, 2)} ${num(ry, 2)}` });
+  const wide = grow(r, r * 0.4142);
+  const tall = grow(r * 0.4142, r);
+  const square = grow(r * 0.7071, r * 0.7071);
+  return fg.composite(fg.composite(wide, tall, "over"), square, "over");
+};
+
+/**
+ * The falloff of an effect outside the layer: the first `spread` percent of
+ * `size` (px) is solid, the rest a blur.
+ */
+const spreadAlpha = (fg: FilterGraph, alpha: string, size: number, spread: number): string => {
+  const s = clamp(spread / 100);
+  const a = s > 0 ? roundDilate(fg, alpha, size * s) : alpha;
+  const std = (size * (1 - s)) / 2;
+  return std > 0.01 ? fg.blur(a, std) : a;
+};
+
+const shadowOut = (fg: FilterGraph, shape: string, s: DropShadowStyle, light: GlobalLight | undefined, el: StyleTarget): string => {
+  const [dx, dy] = lightOffset(localAngle(el, dropShadowAngle(s, light)), s.distance);
+  const soft = spreadAlpha(fg, shape, px(s.size), s.spread);
+  const shifted = dx || dy ? fg.offset(soft, dx, dy) : soft;
+  const shadow = colored(fg, quality(fg, shifted, s), s.color, s.opacity);
+  // Knocked out, the shadow never shows through the layer — however faded its fill.
+  return s.layerKnocksOut ? fg.composite(shadow, shape, "out") : shadow;
+};
+
+const shadowIn = (fg: FilterGraph, shape: string, s: InnerShadowStyle, light: GlobalLight | undefined, el: StyleTarget): string => {
+  const [dx, dy] = lightOffset(localAngle(el, innerShadowAngle(s, light)), s.distance);
   const soft = softAlpha(fg, invertAlpha(fg, shape), s.size, s.spread);
   const shifted = dx || dy ? fg.offset(soft, dx, dy) : soft;
   return fg.composite(colored(fg, quality(fg, shifted, s), s.color, s.opacity), shape, "in");
@@ -488,39 +656,149 @@ const preciseGlow = (fg: FilterGraph, shape: string, g: InnerGlowStyle): string 
   return step > 0.3 ? fg.blur(acc, Math.min(step, 2)) : acc;
 };
 
+/** A glow's falloff (`source`, 1 = strongest) contoured and painted with its colour or gradient, opacity and noise. */
+const paintGlow = (fg: FilterGraph, source: string, g: OuterGlowStyle): string => {
+  const strength = contoured(fg, source, g, g.range ?? 50);
+  if (g.fill !== "gradient") return colored(fg, g.noise > 0 ? grain(fg, strength, g.noise) : strength, g.color, g.opacity);
+  let glow = gradientGlow(fg, strength, g.gradient, g.jitter ?? 0);
+  if (g.opacity < 100) glow = fg.transfer(glow, { a: { type: "linear", slope: clamp(g.opacity / 100), intercept: 0 } });
+  return g.noise > 0 ? grain(fg, glow, g.noise) : glow;
+};
+
 const glowIn = (fg: FilterGraph, shape: string, g: InnerGlowStyle): string => {
   const source =
     g.technique === "precise"
       ? preciseGlow(fg, shape, g)
       : g.source === "center"
         ? softAlpha(fg, fg.morph(shape, "erode", px(g.size) / 2), g.size, g.spread)
-        : softAlpha(fg, invertAlpha(fg, shape), g.size, g.spread);
-  return fg.composite(colored(fg, quality(fg, source, g), g.color, g.opacity), shape, "in");
+        : // A blurred edge is only half strength at the edge itself; doubled, the
+          // glow starts at full strength there, as Photoshop's does, and fades
+          // to almost nothing at `size` in.
+          fg.transfer(softAlpha(fg, invertAlpha(fg, shape), g.size, g.spread), { a: { type: "linear", slope: 2, intercept: 0 } });
+  return fg.composite(paintGlow(fg, source, g), shape, "in");
 };
 
-const satin = (fg: FilterGraph, shape: string, s: SatinStyle): string => {
-  const [dx, dy] = lightOffset(s.angle, s.distance);
+/**
+ * A Precise outer glow's alpha: true distance from the edge, measured by
+ * growing the shape in steps, so the glow follows the outline instead of
+ * melting into a blob. Spread makes the first part of the size solid; from
+ * there it falls from 1 at the edge to 0 at `size` out.
+ */
+const preciseOuterGlow = (fg: FilterGraph, shape: string, g: OuterGlowStyle): string => {
+  const size = px(g.size);
+  const solid = clamp(g.spread / 100);
+  if (size <= 0.01) return shape;
+  if (solid >= 1) return roundDilate(fg, shape, size);
+  let acc = "";
+  for (let k = 1; k <= PRECISE_STEPS; k++) {
+    const band = roundDilate(fg, shape, size * (solid + ((1 - solid) * k) / PRECISE_STEPS));
+    acc = acc ? fg.arithmetic(acc, band, 0, 1, 1 / PRECISE_STEPS, 0) : fg.arithmetic(band, band, 0, 1 / PRECISE_STEPS, 0, 0);
+  }
+  const step = (size * (1 - solid)) / PRECISE_STEPS / 2;
+  return step > 0.3 ? fg.blur(acc, Math.min(step, 2)) : acc;
+};
+
+const glowOut = (fg: FilterGraph, shape: string, g: OuterGlowStyle): string => {
+  const source = g.technique === "precise" ? preciseOuterGlow(fg, shape, g) : spreadAlpha(fg, shape, px(g.size), g.spread);
+  // The glow is a halo: it never shows through the layer itself.
+  return fg.composite(paintGlow(fg, source, g), shape, "out");
+};
+
+/**
+ * Satin: two copies of the layer's shape, slid apart along the angle by the
+ * distance each way; where exactly one of them covers a pixel there is
+ * sheen. That is blurred by the size, optionally inverted, shaped by the
+ * contour and kept inside the layer — Photoshop's own recipe.
+ */
+const satin = (fg: FilterGraph, shape: string, s: SatinStyle, el: StyleTarget): string => {
+  const [dx, dy] = lightOffset(localAngle(el, s.angle), s.distance);
   const a = fg.offset(shape, dx, dy);
   const b = fg.offset(shape, -dx, -dy);
-  let x = fg.blur(fg.composite(a, b, "xor"), px(s.size) / 2);
+  let x = fg.composite(a, b, "xor");
+  const std = px(s.size) / 2;
+  if (std > 0.01) x = fg.blur(x, std);
   if (s.invert) x = invertAlpha(fg, x);
+  x = contoured(fg, x, s);
   return fg.composite(colored(fg, x, s.color, s.opacity), shape, "in");
 };
 
 const colorOverlay = (fg: FilterGraph, shape: string, c: ColorOverlayStyle): string =>
   colored(fg, shape, c.color, c.opacity);
 
-const imageOverlay = (fg: FilterGraph, shape: string, href: string, w: number, h: number, opacity: number): string => {
-  const img = fg.image(href, 0, 0, w, h);
+/**
+ * Where the layer sits on the label, for overlays that can be anchored to
+ * the label rather than the layer: the label's size in px, and the SVG
+ * transform from label px into the layer's own px (undoing its position,
+ * rotation and flips — the filter works before those are applied).
+ */
+interface LabelPlacement {
+  width: number;
+  height: number;
+  transform: string;
+}
+
+/** What a layer-style filter needs to know about its layer. */
+export type StyleTarget = Pick<LabelElement, "width" | "height" | "layerStyle"> &
+  Partial<Pick<LabelElement, "type" | "x" | "y" | "rotation" | "flipX" | "flipY">>;
+
+const labelPlacement = (el: StyleTarget, w: number, h: number, label: { width: number; height: number } | undefined): LabelPlacement | null => {
+  if (!label || el.x === undefined || el.y === undefined) return null;
+  // Images mirror their picture inside the frame, not the frame (see frameFlips).
+  const fx = el.type !== "image" && !!el.flipX;
+  const fy = el.type !== "image" && !!el.flipY;
+  const parts = [
+    `translate(${num(w / 2)} ${num(h / 2)})`,
+    fx || fy ? `scale(${fx ? -1 : 1} ${fy ? -1 : 1})` : "",
+    el.rotation ? `rotate(${num(-el.rotation)})` : "",
+    `translate(${num(-(px(el.x) + w / 2))} ${num(-(px(el.y) + h / 2))})`,
+  ].filter(Boolean);
+  return { width: px(label.width), height: px(label.height), transform: parts.join(" ") };
+};
+
+const imageOverlay = (fg: FilterGraph, shape: string, href: string, w: number, h: number, opacity: number, dithered = false): string => {
+  let img = fg.image(href, 0, 0, w, h);
+  if (dithered) img = dither(fg, img);
   const faded = opacity < 100 ? fg.transfer(img, { a: { type: "linear", slope: opacity / 100, intercept: 0 } }) : img;
   return fg.composite(faded, shape, "in");
 };
 
-const gradientOverlay = (fg: FilterGraph, shape: string, g: GradientOverlayStyle, w: number, h: number): string =>
-  imageOverlay(fg, shape, gradientSvg(g.gradient, g.style, g.angle, g.scale, g.reverse, w, h), w, h, g.opacity);
+/**
+ * A trace of noise — about one level of 255 either way — that breaks up the
+ * bands a smooth gradient can show, as Photoshop's Dither does.
+ */
+const dither = (fg: FilterGraph, img: string): string => {
+  const noise = fg.raw("feTurbulence", { type: "fractalNoise", baseFrequency: 0.95, numOctaves: 1, seed: 11 });
+  const grey = fg.matrix(noise, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  const k = 8 / 255;
+  // Adds k·(noise − ½) to the colour; the alpha it also lifts by k/2 is taken back.
+  const mixed = fg.arithmetic(img, grey, 0, 1, k, -k / 2);
+  return fg.transfer(mixed, { a: { type: "linear", slope: 1, intercept: -k / 2 } });
+};
 
-const patternOverlay = (fg: FilterGraph, shape: string, p: PatternOverlayStyle, w: number, h: number): string =>
-  imageOverlay(fg, shape, patternSvg(p.pattern, w, h, px(p.pattern.scale)), w, h, p.opacity);
+const gradientOverlay = (fg: FilterGraph, shape: string, g: GradientOverlayStyle, w: number, h: number, label: LabelPlacement | null): string => {
+  const frame: GradientFrame =
+    g.alignWithLayer || !label
+      ? { width: w, height: h, box: { x: 0, y: 0, width: w, height: h } }
+      : { width: w, height: h, box: { x: 0, y: 0, width: label.width, height: label.height }, transform: label.transform };
+  const href = gradientImage(g.gradient, g.style, g.angle, g.scale, g.reverse, frame, [(g.offsetX ?? 0) / 100, (g.offsetY ?? 0) / 100]);
+  return imageOverlay(fg, shape, href, w, h, g.opacity, g.dither);
+};
+
+const patternOverlay = (fg: FilterGraph, shape: string, p: PatternOverlayStyle, w: number, h: number, label: LabelPlacement | null): string => {
+  const tile = px(p.pattern.scale) * ((p.scale ?? 100) / 100);
+  const offset: [number, number] = [px(p.offsetX ?? 0), px(p.offsetY ?? 0)];
+  const pad = w + h;
+  const href =
+    p.linkWithLayer !== false || !label
+      ? patternSvg(p.pattern, w, h, tile, { offset })
+      : patternSvg(p.pattern, w, h, tile, {
+          offset,
+          transform: label.transform,
+          // The label, and some way beyond, in case the layer hangs off its edge.
+          cover: { x: -pad, y: -pad, width: label.width + pad * 2, height: label.height + pad * 2 },
+        });
+  return imageOverlay(fg, shape, href, w, h, p.opacity);
+};
 
 const strokeRing = (fg: FilterGraph, shape: string, s: StrokeStyle): string => {
   const size = px(s.size);
@@ -541,7 +819,8 @@ const strokePaint = (fg: FilterGraph, shape: string, s: StrokeStyle, w: number, 
   const ring = strokeRing(fg, shape, s);
   if (s.fill !== "gradient") return colored(fg, ring, s.color, s.opacity);
   const r = strokeReach(s);
-  const href = gradientSvg(s.gradient, s.style, s.angle, s.scale, s.reverse, w + r * 2, h + r * 2);
+  const size = { width: w + r * 2, height: h + r * 2 };
+  const href = gradientImage(s.gradient, s.style, s.angle, s.scale, s.reverse, { ...size, box: { x: 0, y: 0, ...size } });
   const img = fg.image(href, -r, -r, w + r * 2, h + r * 2);
   const faded = s.opacity < 100 ? fg.transfer(img, { a: { type: "linear", slope: s.opacity / 100, intercept: 0 } }) : img;
   return fg.composite(faded, ring, "in");
@@ -639,8 +918,10 @@ export const bevelShadeTable = (b: BevelStyle, altitude: number, highlight: bool
  * the bevel looks the same at any zoom and on paper. `bevelShadeTable` turns
  * that slope into highlight and shadow.
  */
-const bevel = (fg: FilterGraph, shape: string, b: BevelStyle, onto: string, global: GlobalLight | undefined): string => {
-  const { angle, altitude } = bevelLight(b, global);
+const bevel = (fg: FilterGraph, shape: string, b: BevelStyle, onto: string, global: GlobalLight | undefined, el: StyleTarget): string => {
+  const light = bevelLight(b, global);
+  const angle = localAngle(el, light.angle);
+  const altitude = light.altitude;
   const size = Math.max(px(b.size), 1);
   const sigma = size / 2;
   const blurred = fg.blur(shape, sigma);
@@ -723,14 +1004,10 @@ const blendIfWeighted = (fg: FilterGraph, target: string, reader: string, ranges
   return out;
 };
 
-/** How far outside its box a layer's styles can paint, in px. */
+/** How far outside its box a layer's own styles can paint (or read), in px. */
 const reach = (s: LayerStyle): number => {
   let r = 0;
   const on = <K extends SingleStyleKey>(k: K) => (s[k]?.enabled ? (s[k] as StyleOf<K>) : null);
-  const ds = on("dropShadow");
-  if (ds) r = Math.max(r, px(ds.distance + ds.size * 1.5));
-  const og = on("outerGlow");
-  if (og) r = Math.max(r, px(og.size * 1.5));
   for (const st of enabledStrokes(s)) r = Math.max(r, strokeReach(st));
   const bv = on("bevel");
   if (bv && bv.style !== "inner") r = Math.max(r, px(bv.size * 1.5 + bv.soften));
@@ -740,27 +1017,18 @@ const reach = (s: LayerStyle): number => {
   if (is) r = Math.max(r, px(is.distance + is.size * 1.5));
   const ig = on("innerGlow");
   if (ig && ig.source === "edge" && ig.technique === "softer") r = Math.max(r, px(ig.size * 1.5));
+  const sa = on("satin");
+  if (sa) r = Math.max(r, px(sa.distance + sa.size * 1.5));
   return r + 4;
 };
 
 /**
- * The layer-style filter for one layer, sized to its box (mm), or null when
- * the style needs none. `globalLight` is the design's, for styles that use it.
+ * The layer's shape, as its styles see it: the layer after this layer's
+ * Blend If and Dissolve, which decide where it has pixels at all.
  */
-export const layerStyleFilter = (
-  id: string,
-  el: Pick<LabelElement, "width" | "height" | "layerStyle">,
-  globalLight?: GlobalLight
-): string | null => {
-  const s = el.layerStyle;
-  if (!s || !needsStyleFilter(s)) return null;
-  const w = px(el.width);
-  const h = px(el.height);
-  const fg = new FilterGraph();
-  let src = "SourceGraphic";
-
+const styledShape = (fg: FilterGraph, s: LayerStyle): string => {
   // Blend If (this layer): its own grey, red, green or blue decides where it shows.
-  src = blendIfWeighted(fg, src, src, activeRanges(s.blendIf, "layer"));
+  let src = blendIfWeighted(fg, "SourceGraphic", "SourceGraphic", activeRanges(s.blendIf, "layer"));
 
   // Dissolve: a pixel shows fully, or not at all, by chance weighted by alpha.
   if (s.blendMode === "dissolve") {
@@ -772,35 +1040,83 @@ export const layerStyleFilter = (
     const solid = fg.matrix(src, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1]);
     src = fg.composite(solid, hard, "in");
   }
+  return src;
+};
+
+/**
+ * The filter that turns a copy of the layer into one of the effects beneath
+ * it — its drop shadow or its outer glow, and nothing else — or null when
+ * that effect is off. The label draws the copy under the layer with the
+ * effect's blend mode, so a Multiply shadow darkens and a Screen glow
+ * lightens whatever is really there, as in Photoshop.
+ */
+export const underEffectFilter = (id: string, el: StyleTarget, key: UnderEffectKey, globalLight?: GlobalLight): string | null => {
+  const s = el.layerStyle;
+  if (!s || !s[key]?.enabled) return null;
+  const w = px(el.width);
+  const h = px(el.height);
+  const fg = new FilterGraph();
+  const shape = styledShape(fg, s);
+  let pad: number;
+  if (key === "dropShadow") {
+    const ds = s.dropShadow as DropShadowStyle;
+    shadowOut(fg, shape, ds, globalLight, el);
+    pad = px(ds.distance + ds.size * 1.5);
+  } else {
+    const og = s.outerGlow as OuterGlowStyle;
+    glowOut(fg, shape, og);
+    pad = px(og.size * 1.5);
+  }
+  pad += 4;
+  return filterMarkup(id, fg, { x: -pad, y: -pad, width: w + pad * 2, height: h + pad * 2 });
+};
+
+/**
+ * The layer-style filter for one layer, sized to its box (mm), or null when
+ * the style needs none. Drop Shadow and Outer Glow are not in it: they are
+ * drawn beneath the layer, each through its own `underEffectFilter`. `globalLight` is the design's, for styles that use
+ * it; `label` is the design's size (mm), for a gradient overlay not aligned
+ * with the layer or a pattern overlay not linked to it — with it, give the
+ * layer's position, rotation and flips too.
+ */
+export const layerStyleFilter = (
+  id: string,
+  el: StyleTarget,
+  globalLight?: GlobalLight,
+  label?: { width: number; height: number }
+): string | null => {
+  const s = el.layerStyle;
+  if (!s || !needsStyleFilter(s)) return null;
+  const w = px(el.width);
+  const h = px(el.height);
+  const fg = new FilterGraph();
+  const src = styledShape(fg, s);
 
   const shape = src;
   const fill = s.fillOpacity ?? 100;
   let inner = fill < 100 ? fg.transfer(src, { a: { type: "linear", slope: clamp(fill / 100), intercept: 0 } }) : src;
 
   const on = <K extends SingleStyleKey>(k: K) => (s[k]?.enabled ? (s[k] as StyleOf<K>) : null);
+  const placement = labelPlacement(el, w, h, label);
   const po = on("patternOverlay");
-  if (po) inner = blendOnto(fg, patternOverlay(fg, shape, po, w, h), inner, po.blendMode);
+  if (po) inner = blendOnto(fg, patternOverlay(fg, shape, po, w, h, placement), inner, po.blendMode);
   const go = on("gradientOverlay");
-  if (go) inner = blendOnto(fg, gradientOverlay(fg, shape, go, w, h), inner, go.blendMode);
+  if (go) inner = blendOnto(fg, gradientOverlay(fg, shape, go, w, h, placement), inner, go.blendMode);
   const co = on("colorOverlay");
   if (co) inner = blendOnto(fg, colorOverlay(fg, shape, co), inner, co.blendMode);
   const sa = on("satin");
-  if (sa) inner = blendOnto(fg, satin(fg, shape, sa), inner, sa.blendMode);
+  if (sa) inner = blendOnto(fg, satin(fg, shape, sa, el), inner, sa.blendMode);
   const ig = on("innerGlow");
   if (ig) inner = blendOnto(fg, glowIn(fg, shape, ig), inner, ig.blendMode);
   const is = on("innerShadow");
-  if (is) inner = blendOnto(fg, shadowIn(fg, shape, is, globalLight), inner, is.blendMode);
+  if (is) inner = blendOnto(fg, shadowIn(fg, shape, is, globalLight, el), inner, is.blendMode);
   // The bottom stroke first, so the top of the list is painted over the rest.
   for (const st of [...enabledStrokes(s)].reverse()) inner = blendOnto(fg, strokePaint(fg, shape, st, w, h), inner, st.blendMode);
   const bv = on("bevel");
-  if (bv) inner = bevel(fg, shape, bv, inner, globalLight);
+  if (bv) inner = bevel(fg, shape, bv, inner, globalLight, el);
 
-  const under: string[] = [];
-  const ds = on("dropShadow");
-  if (ds) under.push(shadowOut(fg, shape, ds));
-  const og = on("outerGlow");
-  if (og) under.push(glowOut(fg, shape, og));
-  if (under.length) fg.merge([...under, inner]);
+  // A graph that ends on the untouched source would have nothing in it.
+  if (!fg.count) return null;
 
   const pad = reach(s);
   return filterMarkup(id, fg, { x: -pad, y: -pad, width: w + pad * 2, height: h + pad * 2 });

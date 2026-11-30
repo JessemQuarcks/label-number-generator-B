@@ -10,7 +10,17 @@ import { ancestorChain, isEffectivelyVisible } from "../lib/layers";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
 import type { LayerGroup, ShapeElement } from "../types";
 import { adjustmentFilter, fillLayerStyle, isAdjustmentLayer } from "../lib/adjustments";
-import { backdropBlendFilter, cssBlendMode, knockoutShapeStyle, layerStyleFilter, needsBackdrop } from "../lib/layerStyle";
+import {
+  backdropBlendFilter,
+  cssBlendMode,
+  enabledUnderEffects,
+  knockoutShapeStyle,
+  layerStyleFilter,
+  needsBackdrop,
+  underEffectBlendMode,
+  underEffectFilter,
+} from "../lib/layerStyle";
+import type { UnderEffectKey } from "../lib/layerStyle";
 import { safeId } from "../lib/filterGraph";
 import { frameTransformCss } from "../lib/transform";
 import { warpFilter } from "../lib/warpRender";
@@ -46,8 +56,19 @@ const typographyToCss = (t: Typography): CSSProperties => ({
         : "center",
 });
 
+/**
+ * A copy of a layer drawn beneath it as one of its effects (drop shadow or
+ * outer glow): its filter leaves only the effect, which blends with what is
+ * under the layer in the effect's own mode.
+ */
+interface UnderEffect {
+  key: UnderEffectKey;
+  /** CSS mix-blend-mode, or undefined for normal. */
+  blendMode: string | undefined;
+}
+
 /** Absolute placement shared by every element type. */
-const frameStyle = (el: LabelElement, styleFilter?: string, warp?: string): CSSProperties => ({
+const frameStyle = (el: LabelElement, styleFilter?: string, warp?: string, effect?: UnderEffect): CSSProperties => ({
   ...(el.opacity !== undefined && el.opacity !== 100 ? { opacity: el.opacity / 100 } : {}),
   // Images and pixel layers are masked on the picture inside the frame, so
   // effects such as a drop shadow follow the masked shape (Photoshop applies
@@ -64,8 +85,13 @@ const frameStyle = (el: LabelElement, styleFilter?: string, warp?: string): CSSP
     ].filter(Boolean);
     return parts.length ? { filter: parts.join(" ") } : {};
   })(),
-  // The blend mode composites with everything beneath, inside the label.
-  ...(cssBlendMode(el.layerStyle?.blendMode) ? { mixBlendMode: cssBlendMode(el.layerStyle?.blendMode) as CSSProperties["mixBlendMode"] } : {}),
+  // The blend mode composites with everything beneath, inside the label. An
+  // effect beneath the layer blends in its own mode, not the layer's.
+  ...(() => {
+    const mode = effect ? effect.blendMode : cssBlendMode(el.layerStyle?.blendMode);
+    return mode ? { mixBlendMode: mode as CSSProperties["mixBlendMode"] } : {};
+  })(),
+  ...(effect ? { pointerEvents: "none" as const } : {}),
   position: "absolute",
   left: mm(el.x),
   top: mm(el.y),
@@ -126,12 +152,16 @@ interface ElementViewProps {
   styleFilter?: string;
   /** Id of this layer's warp filter, if it is warped. */
   warpFilterId?: string;
+  /** Set when this is not the layer itself but one of the effects beneath it; `styleFilter` is then that effect's. */
+  effect?: UnderEffect;
 }
 
-const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId }: ElementViewProps) => {
+const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId, effect }: ElementViewProps) => {
   // A hidden group hides everything inside it.
   if (!isEffectivelyVisible(element, groups)) return null;
-  const frame = frameStyle(element, styleFilter, warpFilterId);
+  const frame = frameStyle(element, styleFilter, warpFilterId, effect);
+  // An effect's copy is decoration: assistive tech meets the layer once.
+  const fx = effect ? { "aria-hidden": true, "data-layer-effect": effect.key } : {};
 
   switch (element.type) {
     case "text":
@@ -142,6 +172,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
           : formatNumber(number, element);
       return (
         <div
+          {...fx}
           style={{
             ...frame,
             ...typographyToCss(element.typography),
@@ -162,6 +193,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
         if (hidePlaceholders) return null;
         return (
           <div
+            {...fx}
             style={{
               ...frame,
               border: "0.3mm dashed #9ca3af",
@@ -181,10 +213,10 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       // The frame is the visible (cropped) region; the image inside is laid
       // out over the full uncropped frame and clipped by it.
       return (
-        <div style={frame} data-image-frame="">
+        <div {...fx} style={frame} data-image-frame="">
           <img
             src={element.src}
-            alt={element.name}
+            alt={effect ? "" : element.name}
             style={{ ...imageContentStyle(element), ...maskStyle(element.mask) }}
           />
         </div>
@@ -192,13 +224,14 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
     case "shape":
       if (isPathShape(element)) {
         return (
-          <div style={{ ...frame, overflow: "visible" }}>
+          <div {...fx} style={{ ...frame, overflow: "visible" }}>
             <ShapeSvg el={element} />
           </div>
         );
       }
       return (
         <div
+          {...fx}
           style={{
             ...frame,
             // "none" is a real choice: no fill at all, the stroke still shows.
@@ -212,10 +245,10 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       // An empty pixel layer draws nothing, on screen or paper.
       if (!element.src) return null;
       return (
-        <div style={frame}>
+        <div {...fx} style={frame}>
           <img
             src={element.src}
-            alt={element.name}
+            alt={effect ? "" : element.name}
             draggable={false}
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", ...maskStyle(element.mask) }}
           />
@@ -225,7 +258,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       // Adjustment layers draw nothing themselves — Label wraps the layers
       // beneath them in their filter. Fill layers paint their box.
       const fill = fillLayerStyle(element);
-      return fill ? <div style={{ ...frame, ...fill }} data-fill-layer="" /> : null;
+      return fill ? <div {...fx} style={{ ...frame, ...fill }} data-fill-layer="" /> : null;
     }
   }
 };
@@ -323,7 +356,7 @@ const renderStack = (
     }
     settle();
     const styleId = `${uid}-ls-${safeId(element.id)}`;
-    const styleFilter = layerStyleFilter(styleId, element, design.globalLight);
+    const styleFilter = layerStyleFilter(styleId, element, design.globalLight, design);
     if (styleFilter) defs.push(styleFilter);
     const warpId = `${uid}-wp-${safeId(element.id)}`;
     const warp = warpFilter(warpId, element);
@@ -340,6 +373,27 @@ const renderStack = (
         warpFilterId={warp ? warpId : undefined}
       />
     );
+    // Drop shadow and outer glow: copies of the layer, filtered down to the
+    // effect alone, lying beneath it. Each blends with the layers below in
+    // its own mode — and so counts as part of what is beneath the layer.
+    for (const key of enabledUnderEffects(style)) {
+      const fxId = `${uid}-fx-${key}-${safeId(element.id)}`;
+      const fxFilter = underEffectFilter(fxId, element, key, design.globalLight);
+      if (!fxFilter) continue;
+      defs.push(fxFilter);
+      nodes.push(
+        <ElementView
+          key={`${element.id}-fx-${key}`}
+          element={element}
+          number={number}
+          hidePlaceholders={hidePlaceholders}
+          groups={design.groups}
+          styleFilter={fxId}
+          warpFilterId={warp ? warpId : undefined}
+          effect={{ key, blendMode: underEffectBlendMode(style, key) }}
+        />
+      );
+    }
     if (!style || !needsBackdrop(style)) {
       nodes.push(view(element, element.id, styleFilter ? styleId : undefined));
       continue;
@@ -356,7 +410,7 @@ const renderStack = (
       // The bare shape that punches through…
       const shapeStyle = knockoutShapeStyle(style);
       const shapeId = `${uid}-ks-${safeId(element.id)}`;
-      const shapeFilter = layerStyleFilter(shapeId, { ...element, layerStyle: shapeStyle }, design.globalLight);
+      const shapeFilter = layerStyleFilter(shapeId, { ...element, layerStyle: shapeStyle }, design.globalLight, design);
       if (shapeFilter) defs.push(shapeFilter);
       shape = 2;
       extra.push(

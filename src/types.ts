@@ -181,7 +181,7 @@ export interface PatternSpec {
   angle: number;
 }
 
-/** Shared by drop shadow and inner shadow. */
+/** What drop shadow and inner shadow share. */
 export interface ShadowStyle {
   enabled: boolean;
   color: string;
@@ -224,13 +224,39 @@ export interface InnerShadowStyle extends ShadowStyle, InnerEffectQuality {
   useGlobalLight: boolean;
 }
 
+export interface DropShadowStyle extends InnerShadowStyle {
+  /**
+   * The layer hides the shadow behind it, even where its fill is faded or
+   * see-through (Photoshop's "Layer Knocks Out Drop Shadow").
+   */
+  layerKnocksOut: boolean;
+}
+
 /** Softer blurs the edge; Precise follows it exactly, corners and all. */
 export type GlowTechnique = "softer" | "precise";
 
-export interface InnerGlowStyle extends GlowStyle, InnerEffectQuality {
+/** What a glow is painted with: one colour, or a gradient across its falloff. */
+export type GlowFill = "color" | "gradient";
+
+/** An outer glow: a halo around the layer, beneath it. */
+export interface OuterGlowStyle extends GlowStyle, InnerEffectQuality {
+  technique: GlowTechnique;
+  /** Paint with `color`, or with `gradient`. Optional: older saves predate it. */
+  fill: GlowFill;
+  /**
+   * Used when `fill` is "gradient": its left end is where the glow is
+   * strongest, its right end where it has faded.
+   */
+  gradient: Gradient;
+  /** 1–100 percent — how much of the glow's falloff the contour spans (50 = as drawn). */
+  range: number;
+  /** 0–100 percent — scatters the gradient's colours and opacity through the glow. */
+  jitter: number;
+}
+
+export interface InnerGlowStyle extends OuterGlowStyle {
   /** Glow in from the edges, or out from the centre. */
   source: "edge" | "center";
-  technique: GlowTechnique;
 }
 
 export type BevelKind = "inner" | "outer" | "emboss" | "pillow";
@@ -296,8 +322,12 @@ export interface SatinStyle {
   angle: number;
   /** mm */
   distance: number;
-  /** mm */
+  /** mm — how far the sheen is blurred */
   size: number;
+  /** Remaps the sheen from its darkest to its brightest. */
+  contour: ContourKind;
+  /** Smooth the hard edges a stepped contour makes. */
+  antiAliased: boolean;
   invert: boolean;
 }
 
@@ -311,20 +341,42 @@ export interface ColorOverlayStyle {
 export interface GradientOverlayStyle {
   enabled: boolean;
   gradient: Gradient;
-  style: Exclude<GradientStyle, "angle" | "diamond">;
+  style: GradientStyle;
+  /** degrees, counter-clockwise from the right, as in Photoshop */
   angle: number;
   /** 10–150 percent */
   scale: number;
   reverse: boolean;
   opacity: number;
   blendMode: BlendMode;
+  /**
+   * Span the layer's own box (true), or the whole label (false), so
+   * several layers can share one continuous gradient.
+   */
+  alignWithLayer: boolean;
+  /** Add a trace of noise, hiding the bands a smooth gradient can show. */
+  dither: boolean;
+  /** -150…150 percent of the box — moves the gradient's centre. */
+  offsetX: number;
+  offsetY: number;
 }
 
 export interface PatternOverlayStyle {
   enabled: boolean;
+  /** The tile, its colours and angle. Its `scale` is the tile's size at 100%. */
   pattern: PatternSpec;
   opacity: number;
   blendMode: BlendMode;
+  /** 1–1000 percent of the tile's own size. */
+  scale: number;
+  /**
+   * Anchor the pattern to the layer, so it moves with it (true), or to the
+   * label's top-left corner, so it stays put as the layer moves (false).
+   */
+  linkWithLayer: boolean;
+  /** mm — the pattern's shift from its origin. Snap to Origin sets both to 0. */
+  offsetX: number;
+  offsetY: number;
 }
 
 export type StrokePosition = "outside" | "inside" | "center";
@@ -400,9 +452,9 @@ export interface LayerStyle {
   /** Unset means "none". */
   knockout?: Knockout;
   blendIf?: BlendIf;
-  dropShadow?: ShadowStyle;
+  dropShadow?: DropShadowStyle;
   innerShadow?: InnerShadowStyle;
-  outerGlow?: GlowStyle;
+  outerGlow?: OuterGlowStyle;
   innerGlow?: InnerGlowStyle;
   bevel?: BevelStyle;
   satin?: SatinStyle;
