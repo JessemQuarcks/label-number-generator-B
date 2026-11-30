@@ -851,6 +851,144 @@ export type ShapeBlurShape =
   | "heart"
   | "crescent";
 
+/* ---------- Filter ▸ Blur Gallery ---------- */
+
+/** The five blurs of the Blur Gallery. */
+export type BlurGalleryTool = "field" | "iris" | "tiltShift" | "path" | "spin";
+
+/**
+ * Geometry in the Blur Gallery is tied to the layer, so it follows any
+ * transform: positions are 0–1 across and down the layer's box; sizes
+ * (radii, distances) are fractions of the box's longer side. Blur
+ * strengths are document pixels, like every other blur's radius.
+ */
+export interface GalleryPoint {
+  x: number;
+  y: number;
+}
+
+/** Field Blur: a pin that sets the blur at its point; between pins the blur blends smoothly. */
+export interface FieldBlurPin extends GalleryPoint {
+  id: string;
+  /** 0–500 px */
+  blur: number;
+}
+
+/** Iris Blur: sharp inside an ellipse (or rounded rectangle), blurring towards and past its edge. */
+export interface IrisBlurPin extends GalleryPoint {
+  id: string;
+  /** 0–500 px, outside the ellipse. */
+  blur: number;
+  /** Semi-axes, as fractions of the layer's longer side. */
+  rx: number;
+  ry: number;
+  /** Degrees, anticlockwise. */
+  rotation: number;
+  /** 0 (ellipse) – 100 (rectangle). */
+  roundness: number;
+  /** 0–100 %: how much of the ellipse, from its edge inwards, the transition takes. */
+  feather: number;
+  /** 0–100 %: how sharp the centre stays. */
+  focus: number;
+}
+
+/** Tilt-Shift: a sharp band through the pin, blurring away from it on both sides. */
+export interface TiltShiftPin extends GalleryPoint {
+  id: string;
+  /** 0–500 px */
+  blur: number;
+  /** Degrees, anticlockwise from horizontal. */
+  angle: number;
+  /** Half the sharp band (the solid lines), as a fraction of the longer side. */
+  focus: number;
+  /** The fade past it (to the dashed lines), as a fraction of the longer side. */
+  feather: number;
+  /** −100…100 %: stretches the blur along (+, outwards) or across (−) the line from the pin. */
+  distortion: number;
+  /** Distort on both sides, not just below the band. */
+  symmetric: boolean;
+}
+
+/** Path Blur: motion that follows a drawn path. */
+export interface PathBlurPath {
+  id: string;
+  /** Two or more points; a smooth curve passes through them. The arrow points from first to last. */
+  points: GalleryPoint[];
+  /** End Point Speed at the first and last point: 0–1000 px of motion (at Speed 100 %). */
+  startSpeed: number;
+  endSpeed: number;
+}
+
+/** Spin Blur: what is inside an ellipse turns about its centre. */
+export interface SpinBlurPin extends GalleryPoint {
+  id: string;
+  rx: number;
+  ry: number;
+  /** Degrees, anticlockwise. */
+  rotation: number;
+  /** Blur Angle: 0–360°. */
+  angle: number;
+  /** 0–100 %: the fade at the rim. */
+  feather: number;
+}
+
+export type BlurGalleryNoiseType = "uniform" | "gaussian" | "grain";
+
+export interface BlurGallerySettings {
+  kind: "blurGallery";
+  /** The checkbox beside each blur in Blur Tools. */
+  enabled: Record<BlurGalleryTool, boolean>;
+  field: FieldBlurPin[];
+  iris: IrisBlurPin[];
+  tiltShift: TiltShiftPin[];
+  paths: PathBlurPath[];
+  spin: SpinBlurPin[];
+  /** Path Blur's own settings, shared by every path. */
+  path: {
+    /** 0–500 % */
+    speed: number;
+    /** 0–100 %: the trail fades out. */
+    taper: number;
+    /** Blur both ways from each pixel, not only behind it. */
+    centered: boolean;
+    /** Rear Sync Flash: a sharp copy where the motion ends. */
+    flash: "basic" | "rearSync";
+  };
+  /** Effects — Field, Iris and Tilt-Shift. */
+  effects: {
+    /** Light Bokeh, 0–100 %. */
+    bokeh: number;
+    /** Bokeh Color, 0–100 %. */
+    bokehColor: number;
+    /** Light Range, 0–255 levels. */
+    lightLow: number;
+    lightHigh: number;
+  };
+  /** Motion Effects — Path and Spin. */
+  motion: {
+    /** 0–100 % */
+    strobeStrength: number;
+    /** 1–100 */
+    strobeFlashes: number;
+    /** 0–360° */
+    strobeDuration: number;
+  };
+  /** Noise put back into the blurred areas, to match the grain of the sharp ones. */
+  noise: {
+    type: BlurGalleryNoiseType;
+    /** 0–100 % */
+    amount: number;
+    size: number;
+    roughness: number;
+    color: number;
+    highlights: number;
+  };
+  /** More levels and samples: smoother, slower. */
+  highQuality: boolean;
+  /** The noise pattern, fixed per filter. */
+  seed: number;
+}
+
 /** Reduce Noise ▸ Advanced ▸ Per Channel: one colour channel's own settings. */
 export interface ReduceNoiseChannel {
   /** 0–10 */
@@ -977,7 +1115,9 @@ export type FilterSettings =
       radius: number;
       /** 2–255 levels */
       threshold: number;
-    };
+    }
+  // Filter ▸ Blur Gallery
+  | BlurGallerySettings;
 
 export type FilterKind = FilterSettings["kind"];
 

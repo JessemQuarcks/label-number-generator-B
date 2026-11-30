@@ -23,8 +23,9 @@ import { TRANSFORM_MODES } from "./freeTransform";
 import type { WarpStyle } from "../types";
 import { WARP_STYLES } from "./transform";
 import type { MemoryTab } from "./memory";
-import type { FilterKind, SmartObjectSource } from "../types";
-import { BLUR_GALLERY_PLACEHOLDERS, FILTER_DEFS, FILTER_GROUPS, filterLabel } from "./filters";
+import type { BlurGalleryTool, FilterKind, SmartObjectSource } from "../types";
+import { FILTER_DEFS, FILTER_GROUPS, filterLabel } from "./filters";
+import { BLUR_GALLERY_TOOLS } from "./filters/blurGallery";
 import { filterTarget } from "./filterOps";
 import { isSmartTransformed } from "./smartObjects";
 
@@ -165,6 +166,8 @@ export interface MenuCommands {
   // Filters (Filter menu).
   /** Run a filter on the selected layer: a smart filter on a smart object, on the pixels otherwise. */
   filter: (kind: FilterKind) => void;
+  /** Filter ▸ Blur Gallery ▸ …: open the gallery with a pin of that blur. */
+  blurGallery: (tool: BlurGalleryTool) => void;
   /** Filter ▸ Last Filter: the last filter again, with the same settings. */
   lastFilter: () => void;
   /** Filter ▸ Convert for Smart Filters. */
@@ -538,16 +541,14 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
           onSelect: () => cmd.filter(d.kind),
         })),
       },
-      // Placeholder: the Blur Gallery (on-canvas blur controls) is not built yet.
+      // Filter ▸ Blur Gallery: the on-canvas blurs, each opening the gallery workspace with a pin of its own.
       ...(group === "blur"
         ? [
             {
               kind: "submenu" as const,
               label: "Blur Gallery",
-              items: [
-                { kind: "heading" as const, label: "Coming soon" },
-                ...BLUR_GALLERY_PLACEHOLDERS.map((name) => ({ label: name, onSelect: () => {}, disabled: true })),
-              ],
+              disabled: none,
+              items: BLUR_GALLERY_TOOLS.map((t) => ({ label: `${t.label}…`, onSelect: () => cmd.blurGallery(t.tool) })),
             },
           ]
         : []),

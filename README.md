@@ -210,8 +210,36 @@ How they behave:
 - Lens Blur has no layer-mask depth source yet (Transparency and None only) — unlike
   Photoshop, though, it works as a smart filter.
 
-**Filter ▸ Blur Gallery** (Field, Iris, Tilt-Shift, Path and Spin Blur) is listed in the menu
-as a placeholder; it is not built yet.
+### Filter ▸ Blur Gallery
+
+Field Blur, Iris Blur, Tilt-Shift, Path Blur and Spin Blur, placed with pins on the layer in a
+full-window workspace, as in Photoshop. Any mix of them is **one filter** — a single "Blur
+Gallery" smart filter on a smart object (re-open it to edit every pin), or a one-off change of a
+pixel layer's pixels. Type and shapes are offered conversion first, as with every filter.
+
+| Blur | On the canvas | Settings |
+| --- | --- | --- |
+| Field Blur | Click to add pins; drag the ring round a pin to set its blur | Blur per pin (0 px keeps that spot sharp); the blur blends between pins |
+| Iris Blur | Ellipse handles size and turn it, the square knob rounds it, the inner dots set the feather | Blur, Focus, Feather, Roundness, Width, Height, Rotation |
+| Tilt-Shift | Inner handles set the sharp band, outer ones the fade, the square ones turn it | Blur, Distortion, Symmetric Distortion, Angle, Focus band, Feather |
+| Path Blur | Click to place points (Enter or double-click finishes); click a selected path to add a point; red arrows set each end's speed | Basic / Rear Sync Flash, Speed, Taper, Centered Blur, Start and End Point Speed |
+| Spin Blur | Ellipse handles squash and turn it to match a wheel's perspective; the ring sets the angle | Blur Angle, Feather, Width, Height, Rotation |
+
+- **Effects** (Field, Iris, Tilt-Shift): Light Bokeh, Bokeh Color and Light Range. **Motion
+  Effects** (Path, Spin): Strobe Strength, Flashes and Flash Duration. **Noise**: Uniform,
+  Gaussian or Grain; Amount, Size, Roughness, Color and Highlights — added only where the picture
+  was blurred, so blurred areas keep the grain of the sharp ones.
+- Several irises or tilt-shift bands keep **each** subject sharp; Field Blur adds on top.
+- Pins are tied to the layer, so they follow it through any transform; blurs are in document
+  pixels like every other blur, and spread past the layer's edge.
+- Keys: Delete removes the selected pin or point, P toggles the preview, H hides the pins,
+  Ctrl/⌘+Z steps back, Enter applies, Esc cancels. High Quality uses more blur levels and motion
+  samples.
+- The preview renders in the filter worker — a small draft while dragging, full size when the
+  pointer is let go. Field, Iris and Tilt-Shift blur at a ladder of radii (true disc bokeh, on a
+  reduced copy for large radii), so cost does not grow with the number of pins; Path and Spin
+  trace each pixel's motion in two passes (a coarse weighted one, then a short even one), about
+  √length samples per pixel. Not yet: Photoshop's Save Mask to Channels and Selection Bleed.
 
 ### Filter ▸ Noise
 

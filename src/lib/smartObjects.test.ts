@@ -387,6 +387,51 @@ describe("Saving and loading", () => {
     expect(again.filters!.map((f) => f.settings)).toEqual(FILTER_DEFS.map((_, i) => (doc.elements[0].filters as unknown as { settings: unknown }[])[i].settings));
   });
 
+  it("keeps a Blur Gallery's pins and settings, clamped and capped", () => {
+    const doc = raw();
+    const many = Array.from({ length: 50 }, (_, i) => ({ id: `f${i}`, x: 0.5, y: 0.5, blur: 10 }));
+    const wild = {
+      kind: "blurGallery",
+      enabled: { field: false, iris: "yes" },
+      field: [{ id: "a", x: 9, y: -9, blur: 9999 }, "junk", ...many],
+      iris: [{ id: "i", x: 0.3, y: 0.4, blur: 20, rx: -1, ry: 0.2, rotation: 999, roundness: 150, feather: -5, focus: 50 }],
+      tiltShift: [{ x: 0.5, y: 0.5, blur: 5, angle: 30, focus: 0.1, feather: 0.2, distortion: 500, symmetric: 1 }],
+      paths: [
+        { id: "p", points: [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }], startSpeed: 5000, endSpeed: 20 },
+        { id: "lonely", points: [{ x: 0.5, y: 0.5 }] },
+      ],
+      spin: [{ id: "s", x: 0.5, y: 0.5, rx: 0.2, ry: 0.2, rotation: 0, angle: 720, feather: 10 }],
+      path: { speed: 900, taper: 50, centered: false, flash: "rearSync" },
+      effects: { bokeh: 30, bokehColor: 200, lightLow: -4, lightHigh: 400 },
+      motion: { strobeStrength: 60, strobeFlashes: 0, strobeDuration: 999 },
+      noise: { type: "film", amount: 20, size: 10, roughness: 10, color: 10, highlights: 10 },
+      highQuality: true,
+      seed: 31,
+    };
+    doc.elements[0].filters = [{ id: "g", enabled: true, settings: wild, blendMode: "normal", opacity: 100 }] as never;
+    const first = normalizeDesign(doc)!;
+    const g = (first.elements[0] as SmartObjectElement).filters![0].settings;
+    if (g.kind !== "blurGallery") throw new Error("not a gallery");
+    expect(g.enabled).toEqual({ field: false, iris: true, tiltShift: true, path: true, spin: true });
+    expect(g.field).toHaveLength(32);
+    expect(g.field[0]).toEqual({ id: "a", x: 2, y: -1, blur: 500 });
+    expect(g.iris[0]).toMatchObject({ rx: 0.001, ry: 0.2, rotation: 360, roundness: 100, feather: 0, focus: 50 });
+    expect(g.tiltShift[0]).toMatchObject({ distortion: 100, symmetric: false });
+    expect(g.tiltShift[0].id).toBeTruthy();
+    // A path needs two points.
+    expect(g.paths.map((p) => p.id)).toEqual(["p"]);
+    expect(g.paths[0]).toMatchObject({ startSpeed: 1000, endSpeed: 20 });
+    expect(g.spin[0].angle).toBe(360);
+    expect(g.path).toEqual({ speed: 500, taper: 50, centered: false, flash: "rearSync" });
+    expect(g.effects).toEqual({ bokeh: 30, bokehColor: 100, lightLow: 0, lightHigh: 255 });
+    expect(g.motion).toEqual({ strobeStrength: 60, strobeFlashes: 1, strobeDuration: 360 });
+    expect(g.noise.type).toBe("gaussian");
+    expect([g.highQuality, g.seed]).toEqual([true, 31]);
+    // A pin saved without an id gets one; from then on it saves and loads the same.
+    const again = normalizeDesign(JSON.parse(JSON.stringify(first)))!;
+    expect((again.elements[0] as SmartObjectElement).filters![0].settings).toEqual(g);
+  });
+
   it("round-trips through JSON unchanged", () => {
     const d = normalizeDesign(raw())!;
     expect(normalizeDesign(JSON.parse(JSON.stringify(d)))).toEqual(d);

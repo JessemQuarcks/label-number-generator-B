@@ -43,6 +43,8 @@ import type { FilterSettings, ReduceNoiseChannel, SmartFilter, SmartObjectSource
 import { BLEND_MODES } from "./layerStyle";
 import { FILTER_DEFS } from "./filters";
 import { BLUR_SHAPES } from "./filters/blur";
+import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery";
+import type { BlurGallerySettings, GalleryPoint } from "../types";
 import { pruneSources } from "./smartObjects";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
@@ -249,6 +251,100 @@ const FILTER_KINDS = FILTER_DEFS.map((d) => d.kind);
 const BLUR_SHAPE_KINDS = BLUR_SHAPES.map((b) => b.shape);
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
+/* ---------- Blur Gallery ---------- */
+
+/** Pins may sit a little off the layer (Photoshop allows it), but not anywhere. */
+const point = (v: Record<string, unknown>): GalleryPoint => ({ x: within(v.x, 0.5, -1, 2), y: within(v.y, 0.5, -1, 2) });
+const pinIdOf = (v: Record<string, unknown>) => asString(v.id, "", 40) || pinId();
+const size = (v: unknown, fallback: number) => within(v, fallback, 0.001, 4);
+const records = (v: unknown, max: number) => (Array.isArray(v) ? v.filter(isRecord).slice(0, max) : []);
+const pct = (v: unknown, fallback: number) => Math.round(within(v, fallback, 0, 100));
+const gblur = (v: unknown, fallback = 15) => round1(within(v, fallback, GALLERY_LIMITS.blur.min, GALLERY_LIMITS.blur.max));
+
+const normalizeBlurGallery = (value: Record<string, unknown>): BlurGallerySettings => {
+  const d = defaultBlurGallery(Math.max(1, asInteger(value.seed, 1, 1) >>> 0));
+  const en = isRecord(value.enabled) ? value.enabled : {};
+  const path = isRecord(value.path) ? value.path : {};
+  const fx = isRecord(value.effects) ? value.effects : {};
+  const mo = isRecord(value.motion) ? value.motion : {};
+  const nz = isRecord(value.noise) ? value.noise : {};
+  return {
+    ...d,
+    enabled: {
+      field: asBoolean(en.field, true),
+      iris: asBoolean(en.iris, true),
+      tiltShift: asBoolean(en.tiltShift, true),
+      path: asBoolean(en.path, true),
+      spin: asBoolean(en.spin, true),
+    },
+    field: records(value.field, GALLERY_LIMITS.pins).map((p) => ({ id: pinIdOf(p), ...point(p), blur: gblur(p.blur) })),
+    iris: records(value.iris, GALLERY_LIMITS.pins).map((p) => ({
+      id: pinIdOf(p),
+      ...point(p),
+      blur: gblur(p.blur),
+      rx: size(p.rx, 0.22),
+      ry: size(p.ry, 0.16),
+      rotation: round1(within(p.rotation, 0, -360, 360)),
+      roundness: pct(p.roundness, 0),
+      feather: pct(p.feather, 45),
+      focus: pct(p.focus, 100),
+    })),
+    tiltShift: records(value.tiltShift, GALLERY_LIMITS.pins).map((p) => ({
+      id: pinIdOf(p),
+      ...point(p),
+      blur: gblur(p.blur),
+      angle: round1(within(p.angle, 0, -360, 360)),
+      focus: within(p.focus, 0.08, 0, 4),
+      feather: within(p.feather, 0.18, 0, 4),
+      distortion: Math.round(within(p.distortion, 0, -100, 100)),
+      symmetric: asBoolean(p.symmetric, false),
+    })),
+    paths: records(value.paths, GALLERY_LIMITS.pins)
+      .map((p) => ({
+        id: pinIdOf(p),
+        points: records(p.points, GALLERY_LIMITS.points).map(point),
+        startSpeed: Math.round(within(p.startSpeed, 60, GALLERY_LIMITS.endSpeed.min, GALLERY_LIMITS.endSpeed.max)),
+        endSpeed: Math.round(within(p.endSpeed, 60, GALLERY_LIMITS.endSpeed.min, GALLERY_LIMITS.endSpeed.max)),
+      }))
+      .filter((p) => p.points.length >= 2),
+    spin: records(value.spin, GALLERY_LIMITS.pins).map((p) => ({
+      id: pinIdOf(p),
+      ...point(p),
+      rx: size(p.rx, 0.18),
+      ry: size(p.ry, 0.18),
+      rotation: round1(within(p.rotation, 0, -360, 360)),
+      angle: Math.round(within(p.angle, 15, 0, 360)),
+      feather: pct(p.feather, 12),
+    })),
+    path: {
+      speed: Math.round(within(path.speed, 50, 0, 500)),
+      taper: pct(path.taper, 0),
+      centered: asBoolean(path.centered, true),
+      flash: path.flash === "rearSync" ? "rearSync" : "basic",
+    },
+    effects: {
+      bokeh: pct(fx.bokeh, 0),
+      bokehColor: pct(fx.bokehColor, 0),
+      lightLow: Math.round(within(fx.lightLow, 191, 0, 255)),
+      lightHigh: Math.round(within(fx.lightHigh, 255, 0, 255)),
+    },
+    motion: {
+      strobeStrength: pct(mo.strobeStrength, 0),
+      strobeFlashes: Math.round(within(mo.strobeFlashes, 2, 1, 100)),
+      strobeDuration: Math.round(within(mo.strobeDuration, 10, 0, 360)),
+    },
+    noise: {
+      type: asEnum(nz.type, ["uniform", "gaussian", "grain"] as const, "gaussian"),
+      amount: pct(nz.amount, 0),
+      size: pct(nz.size, 25),
+      roughness: pct(nz.roughness, 50),
+      color: pct(nz.color, 0),
+      highlights: pct(nz.highlights, 100),
+    },
+    highQuality: asBoolean(value.highQuality, false),
+  };
+};
+
 const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
   if (!isRecord(value)) return null;
   if (typeof value.kind !== "string" || !(FILTER_KINDS as readonly string[]).includes(value.kind)) return null;
@@ -330,6 +426,8 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
       };
     case "surfaceBlur":
       return { kind, radius: Math.round(within(value.radius, 5, 1, 100)), threshold: Math.round(within(value.threshold, 15, 2, 255)) };
+    case "blurGallery":
+      return normalizeBlurGallery(value);
   }
 };
 

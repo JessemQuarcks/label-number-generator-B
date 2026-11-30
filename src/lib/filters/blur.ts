@@ -122,7 +122,7 @@ export const fitPixels = (img: Pixels, max: number): { img: Pixels; scale: numbe
  * ---------------------------------------------------------------------- */
 
 /** Blurs one plane. Returns the plane it was given (changed) or a new one — never a shared buffer. */
-type PlaneOp = (plane: Float32Array, W: number, H: number) => Float32Array;
+export type PlaneOp = (plane: Float32Array, W: number, H: number) => Float32Array;
 
 /**
  * Apply `op` to alpha and to each colour channel multiplied by alpha, then
@@ -810,7 +810,7 @@ export const radialBlur = (img: Pixels, o: RadialBlurOptions): Pixels => {
  * ---------------------------------------------------------------------- */
 
 /** Is the point (u, v), each in −1…1 with v pointing down, inside the shape? */
-type Inside = (u: number, v: number) => boolean;
+export type Inside = (u: number, v: number) => boolean;
 
 interface KernelRow {
   dy: number;
@@ -938,9 +938,12 @@ const convolveKernel = (p: Float32Array, W: number, H: number, K: Kernel): Float
  */
 const KERNEL_MAX = 12;
 
-/** A plane blurred by the shape at `radius` px. Never changes the plane it is given. */
-const kernelOp = (radius: number, inside: Inside): PlaneOp => {
-  const f = Math.max(1, Math.ceil(radius / KERNEL_MAX));
+/**
+ * A plane blurred by the shape at `radius` px. Never changes the plane it
+ * is given. `maxKernel` is the largest kernel convolved at full resolution.
+ */
+export const kernelOp = (radius: number, inside: Inside, maxKernel = KERNEL_MAX): PlaneOp => {
+  const f = Math.max(1, Math.ceil(radius / Math.max(1, maxKernel)));
   const K = makeKernel(radius / f, inside);
   return (p, W, H) => {
     if (f === 1) return convolveKernel(p, W, H, K);

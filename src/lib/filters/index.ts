@@ -20,18 +20,17 @@ import {
   smartBlur,
   surfaceBlur,
 } from "./blur";
+import { blurGallery, defaultBlurGallery, galleryLabel, galleryReach } from "./blurGallery";
 
 export type { Pixels } from "./noise";
 
-export type FilterGroup = "blur" | "noise";
+/** "blurGallery" isn't a submenu of its own: Filter ▸ Blur Gallery lists its five tools (BLUR_GALLERY_TOOLS). */
+export type FilterGroup = "blur" | "blurGallery" | "noise";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
   { group: "noise", label: "Noise" },
 ];
-
-/** Filter ▸ Blur Gallery: listed in the menu, not built yet. */
-export const BLUR_GALLERY_PLACEHOLDERS = ["Field Blur…", "Iris Blur…", "Tilt-Shift…", "Path Blur…", "Spin Blur…"];
 
 export interface FilterDef {
   kind: FilterKind;
@@ -122,6 +121,14 @@ export const FILTER_DEFS: FilterDef[] = [
     hasDialog: true,
     group: "blur",
     description: "Blurs while preserving edges — removes noise and grain from surfaces such as skin.",
+  },
+  {
+    kind: "blurGallery",
+    label: "Blur Gallery",
+    hasDialog: true,
+    group: "blurGallery",
+    description:
+      "Field, Iris, Tilt-Shift, Path and Spin blurs placed with pins on the layer, with bokeh, strobe and grain — any mix of them in one filter.",
   },
   {
     kind: "addNoise",
@@ -247,6 +254,8 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return { kind, radius: 3, threshold: 25, quality: "low", mode: "normal" };
     case "surfaceBlur":
       return { kind, radius: 5, threshold: 15 };
+    case "blurGallery":
+      return defaultBlurGallery(newSeed());
   }
 };
 
@@ -289,6 +298,8 @@ export const settingsSummary = (s: FilterSettings): string => {
       return `Radius ${s.radius} px · Threshold ${s.threshold}${s.mode === "edgeOnly" ? " · Edge Only" : s.mode === "overlayEdge" ? " · Overlay Edge" : ""}`;
     case "surfaceBlur":
       return `Radius ${s.radius} px · Threshold ${s.threshold}`;
+    case "blurGallery":
+      return galleryLabel(s);
   }
 };
 
@@ -316,6 +327,8 @@ export const filterReach = (s: FilterSettings, pxScale: number, W: number, H: nu
       return s.method === "zoom"
         ? (s.amount / 200) * (Math.max(W, H) / 2)
         : Math.min(1, (s.amount * Math.PI) / 360) * (Math.abs(W - H) / 2);
+    case "blurGallery":
+      return galleryReach(s) * pxScale;
     default:
       return 0;
   }
@@ -377,6 +390,9 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
       return smartBlur(img, { ...s, radius: s.radius * pxScale });
     case "surfaceBlur":
       return surfaceBlur(img, px(s.radius), s.threshold);
+    case "blurGallery":
+      // Like Radial Blur's centre, the pins sit on the layer itself, not on any margin added around it.
+      return blurGallery(img, s, pxScale, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":

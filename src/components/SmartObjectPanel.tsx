@@ -1,7 +1,8 @@
-import type { FilterKind, LabelDesign, SmartObjectElement } from "../types";
+import type { BlurGalleryTool, FilterKind, LabelDesign, SmartObjectElement } from "../types";
 import { Button } from "./controls";
 import { Icon } from "./icons";
 import { FILTER_DEFS, FILTER_GROUPS, filterLabel, settingsSummary } from "../lib/filters";
+import { BLUR_GALLERY_TOOLS } from "../lib/filters/blurGallery";
 import { findSource, instanceCount, isSmartTransformed } from "../lib/smartObjects";
 import { blendModeLabel } from "../lib/layerStyle";
 
@@ -14,6 +15,8 @@ export interface SmartPanelActions {
   onConvertToLayers: () => void;
   onRasterize: () => void;
   onAddFilter: (kind: FilterKind) => void;
+  /** Filter ▸ Blur Gallery ▸ …: open the gallery with a pin of that blur. */
+  onBlurGallery?: (tool: BlurGalleryTool) => void;
   onEditFilter: (filterId: string) => void;
   onToggleFilter: (filterId: string | null) => void;
   onRemoveFilter: (filterId: string) => void;
@@ -145,6 +148,18 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             </div>
           </div>
         ))}
+        {actions.onBlurGallery && (
+          <div role="group" aria-label="Add a Blur Gallery filter" className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">Blur Gallery</span>
+            <div className="flex flex-wrap gap-1">
+              {BLUR_GALLERY_TOOLS.map((t) => (
+                <Button key={t.tool} variant="ghost" onClick={() => actions.onBlurGallery?.(t.tool)} title={t.description}>
+                  <Icon name="plus" size={10} /> {t.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

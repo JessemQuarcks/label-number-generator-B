@@ -10,6 +10,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
   BlendMode,
+  BlurGallerySettings,
+  BlurGalleryTool,
   FilterKind,
   FilterSettings,
   LabelDesign,
@@ -27,6 +29,8 @@ import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters"
 import type { FilterTarget } from "./lib/filterOps";
 import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
 import { fitPixels } from "./lib/filters/blur";
+import { BlurGallery } from "./components/BlurGallery";
+import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
 import {
   contentDesign,
   convertLosses,
@@ -86,7 +90,14 @@ interface FilterSession {
   filterId?: string;
   draft: FilterSettings;
   preview: boolean;
+  /** Blur Gallery: the blur picked from the menu, active first. */
+  tool?: BlurGalleryTool;
 }
+
+/** The Blur Gallery's picture: the whole layer, shrunk to at most this — sharp on a large screen, quick to blur. */
+const GALLERY_SAMPLE_MAX = 1100;
+
+const isGallery = (s: FilterSettings | undefined): s is BlurGallerySettings => s?.kind === "blurGallery";
 
 interface BlendingSession {
   id: string;
@@ -116,9 +127,11 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   const [session, setSession] = useState<FilterSession | null>(null);
   const [blending, setBlending] = useState<BlendingSession | null>(null);
-  const [prompt, setPrompt] = useState<{ id: string; kind: FilterKind } | null>(null);
+  const [prompt, setPrompt] = useState<{ id: string; kind: FilterKind; tool?: BlurGalleryTool } | null>(null);
   /** After converting or rasterising for a filter: run it once the new layer exists. */
-  const [pending, setPending] = useState<{ id: string; kind: FilterKind; type: "smart" | "raster"; settings?: FilterSettings } | null>(null);
+  const [pending, setPending] = useState<{ id: string; kind: FilterKind; type: "smart" | "raster"; settings?: FilterSettings; tool?: BlurGalleryTool } | null>(
+    null
+  );
   const [lastFilter, setLastFilter] = useState<FilterSettings | null>(null);
   /** Last settings per filter, as Photoshop reopens a dialog with them. */
   const lastSettings = useRef(new Map<FilterKind, FilterSettings>());
@@ -174,15 +187,29 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     }
   };
 
-  /** Filter ▸ …: open the filter's dialog (or ask to convert first). */
-  const runFilter = (kind: FilterKind, el: LabelElement | null = single, given?: FilterSettings) => {
+  /**
+   * Filter ▸ …: open the filter's dialog (or ask to convert first). `tool`
+   * is for Filter ▸ Blur Gallery ▸ …: which blur to start with.
+   */
+  const runFilter = (kind: FilterKind, el: LabelElement | null = single, given?: FilterSettings, tool?: BlurGalleryTool) => {
     const target = filterTarget(el);
     if (!el || target === "none") {
       notify("info", el ? `"${el.name}" has no pixels for a filter to work on.` : "Select one layer to filter.");
       return;
     }
     if (target === "needsConversion") {
-      setPrompt({ id: el.id, kind });
+      setPrompt({ id: el.id, kind, tool });
+      return;
+    }
+    if (kind === "blurGallery" && !given) {
+      // As in Photoshop, the gallery opens with one pin of the blur picked — no
+      // pins carried over — but with the last Effects, Motion Effects and Noise.
+      const last = lastSettings.current.get("blurGallery");
+      const prev = isGallery(last) ? last : defaultBlurGallery();
+      const fresh: BlurGallerySettings = { ...prev, field: [], iris: [], tiltShift: [], paths: [], spin: [], seed: newSeed() };
+      const t = tool ?? "field";
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: withNewPin(fresh, t), preview: true, tool: t });
       return;
     }
     const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
@@ -202,7 +229,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     const el = elementById(pending.id);
     if (!el || el.type !== pending.type) return;
     setPending(null);
-    runFilter(pending.kind, el, pending.settings);
+    runFilter(pending.kind, el, pending.settings, pending.tool);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, design]);
 
@@ -256,6 +283,10 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       if (px && (el.type === "raster" || el.type === "image")) pxScale = pxScaleOf(el, px.width);
       if (!live) return;
       if (!px) return setSample(null);
+      if (isGallery(session.draft)) {
+        const fit = fitPixels(px, GALLERY_SAMPLE_MAX);
+        return setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
+      }
       // A blur depends on the whole layer (its centre, its average, what lies a
       // radius away), so its preview shows all of it, shrunk; other filters
       // show a patch at 100 %.
@@ -285,7 +316,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   // Pixel layers preview on the canvas by filtering a copy (debounced).
   useEffect(() => {
-    if (!session || session.target !== "pixels" || !session.preview) {
+    // The Blur Gallery covers the canvas and previews in its own workspace.
+    if (!session || session.target !== "pixels" || !session.preview || isGallery(session.draft)) {
       setPixelPreview(null);
       return;
     }
@@ -327,11 +359,13 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   /** The design as the canvas shows it while a dialog previews. */
   const applyPreview = (d: LabelDesign): LabelDesign => {
-    if (!session?.preview && !blending?.preview) return d;
+    // The Blur Gallery covers the canvas: no need to re-render the layer under it on every drag.
+    const sessionPreview = !!session?.preview && !isGallery(session.draft);
+    if (!sessionPreview && !blending?.preview) return d;
     return {
       ...d,
       elements: d.elements.map((e) => {
-        if (session?.preview && e.id === session.id) {
+        if (session && sessionPreview && e.id === session.id) {
           if (isSmartObject(e)) {
             const filters: SmartFilter[] =
               session.mode === "add"
@@ -522,6 +556,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     | "convertToLayers"
     | "rasterize"
     | "filter"
+    | "blurGallery"
     | "lastFilter"
     | "convertForSmartFilters"
   > = {
@@ -541,6 +576,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     convertToLayers,
     rasterize: () => void rasterize(),
     filter: (kind) => runFilter(kind),
+    blurGallery: (tool) => runFilter("blurGallery", single, undefined, tool),
     lastFilter: () => lastFilter && runFilter(lastFilter.kind, single, lastFilter),
     convertForSmartFilters: () => {
       if (!single || isSmartObject(single)) return;
@@ -558,6 +594,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
         onConvertToLayers: convertToLayers,
         onRasterize: () => void rasterize(selectedSmart),
         onAddFilter: (kind) => runFilter(kind, selectedSmart),
+        onBlurGallery: (tool) => runFilter("blurGallery", selectedSmart, undefined, tool),
         onEditFilter: (fid) => editFilter(selectedSmart.id, fid),
         onToggleFilter: (fid) => toggleFilter(selectedSmart.id, fid),
         onRemoveFilter: (fid) => removeFilter(selectedSmart.id, fid),
@@ -594,7 +631,28 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           if (file) void onReplaceFile(file);
         }}
       />
-      {session && sessionEl && (
+      {session && sessionEl && isGallery(session.draft) && (
+        <BlurGallery
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          tool={session.tool}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && !isGallery(session.draft) && (
         <FilterDialog
           key={sessionKey ?? ""}
           settings={session.draft}
@@ -637,14 +695,14 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
             const p = prompt;
             setPrompt(null);
             const id = designs.convertSelectionToSmartObject([p.id]);
-            if (id) setPending({ id, kind: p.kind, type: "smart" });
+            if (id) setPending({ id, kind: p.kind, type: "smart", tool: p.tool });
           }}
           onRasterize={() => {
             const p = prompt;
             setPrompt(null);
             const el = elementById(p.id);
             void rasterize(el).then((raster) => {
-              if (raster) setPending({ id: raster.id, kind: p.kind, type: "raster" });
+              if (raster) setPending({ id: raster.id, kind: p.kind, type: "raster", tool: p.tool });
             });
           }}
         />

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { STORAGE_KEY } from "./lib/storage";
 import { DEFAULT_TYPOGRAPHY } from "./lib/defaults";
-import type { AppState, LabelDesign, SmartObjectElement } from "./types";
+import type { AppState, BlurGallerySettings, LabelDesign, SmartObjectElement } from "./types";
 
 /**
  * Smart objects and smart filters, end to end: convert, filter with Add
@@ -251,17 +251,104 @@ describe("Filter ▸ Blur", () => {
     await waitFor(() => expect(el("Box A")?.type).toBe("smart"));
   };
 
-  it("lists every blur, and the Blur Gallery as a placeholder", async () => {
+  it("lists every blur, and the five Blur Gallery blurs", async () => {
     await smartBox();
     await menu("Filter", "Blur");
     for (const name of ["Average", "Blur", "Blur More", "Box Blur…", "Gaussian Blur…", "Lens Blur…", "Motion Blur…", "Radial Blur…", "Shape Blur…", "Smart Blur…", "Surface Blur…"]) {
       expect(screen.getByRole("menuitem", { name })).toBeEnabled();
     }
     await userEvent.keyboard("{Escape}{Escape}");
+    // The second Escape also deselects the layer — and with nothing to filter, the gallery is off.
+    await menu("Filter");
+    expect(screen.getByRole("menuitem", { name: "Blur Gallery" })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(row("Box A"));
     await menu("Filter", "Blur Gallery");
     for (const name of ["Field Blur…", "Iris Blur…", "Tilt-Shift…", "Path Blur…", "Spin Blur…"]) {
-      expect(screen.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("menuitem", { name })).not.toHaveAttribute("aria-disabled", "true");
     }
+  });
+
+  it("opens the Blur Gallery from the menu, adds it as one smart filter, and re-opens it to edit", async () => {
+    await smartBox();
+    await menu("Filter", "Blur Gallery", "Iris Blur…");
+    const gallery = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    // Opened on Iris, with one pin.
+    const iris = within(gallery).getByRole("region", { name: "Iris Blur" });
+    expect(within(iris).getByText("1 pin")).toBeInTheDocument();
+    fireEvent.change(within(iris).getByRole("slider", { name: "Blur" }), { target: { value: "40" } });
+    fireEvent.change(within(iris).getByRole("slider", { name: "Roundness" }), { target: { value: "30" } });
+    // Effects and Noise are tabs of their own.
+    fireEvent.change(within(gallery).getByRole("slider", { name: "Light Bokeh" }), { target: { value: "25" } });
+    await userEvent.click(within(gallery).getByRole("tab", { name: "Noise" }));
+    fireEvent.change(within(gallery).getByRole("slider", { name: "Amount" }), { target: { value: "8" } });
+    await userEvent.click(within(gallery).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+    const s = filters()![0] as BlurGallerySettings;
+    expect(s.kind).toBe("blurGallery");
+    expect(s.iris).toHaveLength(1);
+    expect(s.iris[0]).toMatchObject({ blur: 40, roundness: 30, x: 0.5, y: 0.5 });
+    expect(s.effects.bokeh).toBe(25);
+    expect(s.noise.amount).toBe(8);
+    expect([s.field, s.tiltShift, s.paths, s.spin]).toEqual([[], [], [], []]);
+
+    // One row on the layer, named as Photoshop names it.
+    await userEvent.dblClick(within(layersList()).getByText("Blur Gallery"));
+    const edit = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    expect(within(edit).getByRole<HTMLInputElement>("slider", { name: "Blur" }).value).toBe("40");
+    // Add a Spin from the panel, then cancel: nothing changes.
+    await userEvent.click(within(edit).getByRole("button", { name: "Spin Blur" }));
+    await userEvent.click(within(within(edit).getByRole("region", { name: "Spin Blur" })).getByRole("button", { name: "Add pin" }));
+    await userEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
+    expect((filters()![0] as BlurGallerySettings).spin).toEqual([]);
+
+    // Again, and keep it.
+    await userEvent.dblClick(within(layersList()).getByText("Blur Gallery"));
+    const again = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    await userEvent.click(within(again).getByRole("button", { name: "Spin Blur" }));
+    await userEvent.click(within(within(again).getByRole("region", { name: "Spin Blur" })).getByRole("button", { name: "Add pin" }));
+    await userEvent.click(within(again).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect((filters()![0] as BlurGallerySettings).spin).toHaveLength(1));
+    expect(filters()).toHaveLength(1);
+
+    // Last Filter applies the same gallery again, straight away.
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: /Last Filter \(Blur Gallery\)/ }));
+    await waitFor(() => expect(filters()).toHaveLength(2));
+    expect((filters()![1] as BlurGallerySettings).iris[0].blur).toBe(40);
+  });
+
+  it("starts a fresh gallery with the blur picked, carrying over only Effects and Noise", async () => {
+    await smartBox();
+    await menu("Filter", "Blur Gallery", "Tilt-Shift…");
+    const first = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    fireEvent.change(within(first).getByRole("slider", { name: "Bokeh Color" }), { target: { value: "50" } });
+    await userEvent.click(within(first).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+
+    await menu("Filter", "Blur Gallery", "Path Blur…");
+    const second = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    expect(within(second).getByRole("slider", { name: "Bokeh Color" })).toHaveValue("50");
+    await userEvent.click(within(second).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(2));
+    const s = filters()![1] as BlurGallerySettings;
+    expect(s.tiltShift).toEqual([]);
+    expect(s.paths).toHaveLength(1);
+    expect(s.paths[0].points.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("asks to convert a shape first, then opens the gallery on the blur picked", async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Blur Gallery", "Spin Blur…");
+    const ask = await screen.findByRole("dialog", { name: "Smart object or rasterize?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Convert to Smart Object" }));
+    const gallery = await screen.findByRole("dialog", { name: "Blur Gallery" });
+    expect(within(within(gallery).getByRole("region", { name: "Spin Blur" })).getByText("1 pin")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Blur Gallery" })).not.toBeInTheDocument());
+    expect(smartEl("Box A")?.filters ?? []).toEqual([]);
   });
 
   it("adds blurs as smart filters, each with its own dialog and settings", async () => {
