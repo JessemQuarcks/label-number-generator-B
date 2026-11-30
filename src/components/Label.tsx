@@ -1,7 +1,11 @@
 import { useId } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import type { Border, LabelDesign, LabelElement, Typography } from "../types";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Border, LabelDesign, LabelElement, SmartObjectElement, Typography } from "../types";
 import { PX_PER_MM } from "../lib/units";
+import { contentDesign, findSource } from "../lib/smartObjects";
+import { registerDomRasterizer, useSmartRender } from "../lib/smartRender";
+import { context2d, loadImage, makeCanvas } from "../lib/selection/pixels";
 import { formatNumber } from "../lib/numbering";
 import { imageContentStyle } from "../lib/imageEdit";
 import { effectsToCss } from "../lib/effects";
@@ -154,9 +158,94 @@ interface ElementViewProps {
   warpFilterId?: string;
   /** Set when this is not the layer itself but one of the effects beneath it; `styleFilter` is then that effect's. */
   effect?: UnderEffect;
+  /** The design the layer is in — smart objects find their contents on it. */
+  design: LabelDesign;
+  /** Smart object sources being drawn around this layer, outermost first (stops a source drawing itself). */
+  chain: string[];
 }
 
-const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId, effect }: ElementViewProps) => {
+/**
+ * Pictures inlined as data URLs while a design is rasterised: an SVG image
+ * can't load anything external, so the rasteriser fetches them first and
+ * the markup reads them from here (rendering is synchronous, so this is
+ * only ever set for the duration of one render).
+ */
+let inlineSources: Map<string, string> | null = null;
+const imageSrc = (src: string) => inlineSources?.get(src) ?? src;
+
+/**
+ * A smart object: its contents drawn live inside the box (so any transform
+ * stays sharp and non-destructive), or — with smart filters on — the
+ * filtered picture, once it has been rendered.
+ */
+const SmartObjectView = ({
+  element,
+  design,
+  number,
+  hidePlaceholders,
+  frame,
+  fx,
+  chain,
+}: {
+  element: SmartObjectElement;
+  design: LabelDesign;
+  number: number;
+  hidePlaceholders: boolean;
+  frame: CSSProperties;
+  fx: Record<string, unknown>;
+  chain: string[];
+}) => {
+  const uid = safeId(useId());
+  const { url } = useSmartRender(element, design, number);
+  const source = findSource(design.smartObjects, element.sourceId);
+  if (!source || chain.includes(source.id)) return <div {...fx} style={frame} data-smart-object="missing" />;
+  if (url) {
+    return (
+      <div {...fx} style={frame} data-smart-object="filtered">
+        <img
+          src={url}
+          alt={fx["aria-hidden"] ? "" : element.name}
+          draggable={false}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
+        />
+      </div>
+    );
+  }
+  const content = contentDesign(source, design);
+  const { nodes, defs } = renderStack(content, number, hidePlaceholders, `${uid}-so`, false, [...chain, source.id]);
+  return (
+    <div {...fx} style={frame} data-smart-object="">
+      <div
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: mm(source.width),
+          height: mm(source.height),
+          // The contents keep their own layout; the box only stretches them.
+          transform: `scale(${element.width / source.width}, ${element.height / source.height})`,
+          transformOrigin: "0 0",
+          overflow: "hidden",
+          // Flattened like a picture of its own: blend modes stop at its edge.
+          isolation: "isolate",
+        }}
+      >
+        {defs.length > 0 && (
+          <svg
+            aria-hidden="true"
+            width="0"
+            height="0"
+            style={{ position: "absolute", width: 0, height: 0 }}
+            dangerouslySetInnerHTML={{ __html: `<defs>${defs.join("")}</defs>` }}
+          />
+        )}
+        {nodes}
+      </div>
+    </div>
+  );
+};
+
+const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId, effect, design, chain }: ElementViewProps) => {
   // A hidden group hides everything inside it.
   if (!isEffectivelyVisible(element, groups)) return null;
   const frame = frameStyle(element, styleFilter, warpFilterId, effect);
@@ -215,7 +304,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       return (
         <div {...fx} style={frame} data-image-frame="">
           <img
-            src={element.src}
+            src={imageSrc(element.src)}
             alt={effect ? "" : element.name}
             style={{ ...imageContentStyle(element), ...maskStyle(element.mask) }}
           />
@@ -260,6 +349,18 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       const fill = fillLayerStyle(element);
       return fill ? <div {...fx} style={{ ...frame, ...fill }} data-fill-layer="" /> : null;
     }
+    case "smart":
+      return (
+        <SmartObjectView
+          element={element}
+          design={design}
+          number={number}
+          hidePlaceholders={hidePlaceholders}
+          frame={frame}
+          fx={fx}
+          chain={chain}
+        />
+      );
   }
 };
 
@@ -303,7 +404,8 @@ const renderStack = (
   number: number,
   hidePlaceholders: boolean,
   uid: string,
-  forcePaper = false
+  forcePaper = false,
+  chain: string[] = []
 ): { nodes: ReactNode[]; defs: string[] } => {
   const defs: string[] = [];
   const shown = (e: LabelElement) => isEffectivelyVisible(e, design.groups);
@@ -371,6 +473,8 @@ const renderStack = (
         groups={design.groups}
         styleFilter={filterId}
         warpFilterId={warp ? warpId : undefined}
+        design={design}
+        chain={chain}
       />
     );
     // Drop shadow and outer glow: copies of the layer, filtered down to the
@@ -391,6 +495,8 @@ const renderStack = (
           styleFilter={fxId}
           warpFilterId={warp ? warpId : undefined}
           effect={{ key, blendMode: underEffectBlendMode(style, key) }}
+          design={design}
+          chain={chain}
         />
       );
     }
@@ -423,7 +529,7 @@ const renderStack = (
       const start = style.knockout === "shallow" ? groupStart(design, element) : -1;
       const below =
         start > 0
-          ? renderStack({ ...design, elements: design.elements.slice(0, start) }, number, hidePlaceholders, `${uid}-kb-${safeId(element.id)}`, true)
+          ? renderStack({ ...design, elements: design.elements.slice(0, start) }, number, hidePlaceholders, `${uid}-kb-${safeId(element.id)}`, true, chain)
           : { nodes: [paperNode("__paper")], defs: [] };
       defs.push(...below.defs);
       base = 3;
@@ -543,5 +649,98 @@ const Label = ({
     </div>
   );
 };
+
+/* -------------------------------------------------------------------------
+ * Rasterising: the label's own markup, drawn through an SVG <foreignObject>
+ * ---------------------------------------------------------------------- */
+
+const inlined = new Map<string, Promise<string>>();
+
+/** A picture as a data URL (an SVG image can load nothing else). */
+const asDataUrl = (src: string): Promise<string> => {
+  if (!src || src.startsWith("data:")) return Promise.resolve(src);
+  let p = inlined.get(src);
+  if (!p) {
+    p = fetch(src)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+      .then(
+        (blob) =>
+          new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          })
+      )
+      .catch(() => src);
+    inlined.set(src, p);
+  }
+  return p;
+};
+
+const imageSources = (design: LabelDesign): string[] => {
+  const out = new Set<string>();
+  const walk = (els: LabelElement[]) => {
+    for (const e of els) if (e.type === "image" && e.src && !e.src.startsWith("data:")) out.add(e.src);
+  };
+  walk(design.elements);
+  for (const s of design.smartObjects ?? []) walk(s.elements);
+  return [...out];
+};
+
+const cssString = (s: string) => `"${s.replace(/["\\\n<>]/g, "")}"`;
+
+/** The design's uploaded fonts, embedded, so the picture uses them too. */
+const fontFaces = (design: LabelDesign) =>
+  (design.fonts ?? [])
+    .map((f) => `@font-face{font-family:${cssString(f.family)};src:url(${cssString(f.src)});font-weight:${f.weight};font-style:${f.style};}`)
+    .join("");
+
+/**
+ * Draw a design exactly as the editor shows it into width × height pixels.
+ * Null when the browser won't let the picture be read back (some engines
+ * taint canvases that drew a foreignObject).
+ */
+const rasterizeWithMarkup = async (
+  design: LabelDesign,
+  { width, height, number }: { width: number; height: number; number: number }
+): Promise<{ width: number; height: number; data: Uint8ClampedArray } | null> => {
+  if (typeof document === "undefined" || /jsdom/i.test(navigator.userAgent)) return null;
+  const srcs = imageSources(design);
+  const map = new Map<string, string>();
+  await Promise.all(srcs.map(async (s) => map.set(s, await asDataUrl(s))));
+  let markup: string;
+  inlineSources = map;
+  try {
+    markup = renderToStaticMarkup(<Label design={design} number={number} hidePlaceholders />);
+  } finally {
+    inlineSources = null;
+  }
+  // Inside XHTML, SVG elements need their namespace spelled out.
+  markup = markup.replace(/<svg(?![^>]*\bxmlns=)/g, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const w = design.width * PX_PER_MM;
+  const h = design.height * PX_PER_MM;
+  const fonts = fontFaces(design);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
+    `<foreignObject x="0" y="0" width="${w}" height="${h}">` +
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;margin:0;padding:0">` +
+    (fonts ? `<style>${fonts.replace(/</g, "")}</style>` : "") +
+    `${markup}</div></foreignObject></svg>`;
+  const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+  if (!img) return null;
+  const canvas = makeCanvas(width, height);
+  const ctx = context2d(canvas);
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, width, height);
+  try {
+    const data = ctx.getImageData(0, 0, width, height);
+    return { width, height, data: data.data };
+  } catch {
+    return null;
+  }
+};
+
+registerDomRasterizer(rasterizeWithMarkup);
 
 export default Label;

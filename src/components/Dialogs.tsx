@@ -277,6 +277,7 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
       [`${mod} + Alt + R`, "Select and Mask"],
       ["Shift + F6", "Feather"],
       [`${mod} + J`, "Layer via copy"],
+      [`${mod} + Alt + F`, "Last filter, again (same settings)"],
       ["Delete (with a selection)", "Clear / hide the selected pixels"],
       ["J", "Remove tool (AI)"],
     ],

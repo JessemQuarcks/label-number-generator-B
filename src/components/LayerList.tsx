@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import type { ElementType, LabelElement, LayerEffect, LayerGroup } from "../types";
+import type { ElementType, LabelElement, LayerEffect, LayerGroup, SmartObjectElement } from "../types";
+import { filterLabel, settingsSummary } from "../lib/filters";
 import type { DropPosition, PanelRow } from "../lib/layers";
 import { isEffectivelyVisible, panelRows, rowRange } from "../lib/layers";
 import { effectDef } from "../lib/effects";
@@ -16,6 +17,7 @@ const TYPE_ICON: Record<ElementType, IconName> = {
   shape: "shape",
   raster: "pixels",
   adjustment: "adjust",
+  smart: "smart",
 };
 
 /** Kind filters. Icons only — the name shows on hover. */
@@ -26,6 +28,7 @@ const FILTERS: { type: ElementType; label: string; icon: IconName }[] = [
   { type: "image", label: "Images", icon: "image" },
   { type: "raster", label: "Pixel (brush) layers", icon: "pixels" },
   { type: "adjustment", label: "Fill & adjustment layers", icon: "adjust" },
+  { type: "smart", label: "Smart objects", icon: "smart" },
 ];
 
 const iconFor = (el: LabelElement): IconName =>
@@ -63,6 +66,20 @@ export interface LayerListProps {
   onAddMask: () => void;
   /** Open the Layer Style dialog for the selected layer. */
   onBlendingOptions?: () => void;
+  /** Smart objects: double-click the thumbnail to edit the contents. */
+  onEditContents?: (elementId: string) => void;
+  /** Turn one smart filter (or, with null, all of them) on or off. */
+  onSmartFilterToggle?: (elementId: string, filterId: string | null) => void;
+  /** Re-open a smart filter's dialog. */
+  onSmartFilterEdit?: (elementId: string, filterId: string) => void;
+  /** A smart filter's blending options (mode and opacity). */
+  onSmartFilterBlending?: (elementId: string, filterId: string) => void;
+  /** Right-click a smart filter, or the "Smart Filters" row (filterId null). */
+  onSmartFilterContextMenu?: (event: React.MouseEvent, elementId: string, filterId: string | null) => void;
+  /** Drag a smart filter to a new place in the stack (index from the bottom). */
+  onSmartFilterMove?: (elementId: string, filterId: string, toIndex: number) => void;
+  /** Click the filter mask: Shift disables it, Ctrl/⌘ loads it as a selection. */
+  onFilterMaskClick?: (elementId: string, event: React.MouseEvent) => void;
 }
 
 /** Which part of a row the pointer is over while dragging. */
@@ -132,12 +149,20 @@ const LayerList = ({
   onMaskContextMenu,
   onAddMask,
   onBlendingOptions,
+  onEditContents,
+  onSmartFilterToggle,
+  onSmartFilterEdit,
+  onSmartFilterBlending,
+  onSmartFilterContextMenu,
+  onSmartFilterMove,
+  onFilterMaskClick,
 }: LayerListProps) => {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filters, setFilters] = useState<ElementType[]>([]);
   const [foldedEffects, setFoldedEffects] = useState<string[]>([]);
   const [drop, setDrop] = useState<{ id: string; position: DropPosition } | null>(null);
   const dragging = useRef<string[] | null>(null);
+  const draggingFilter = useRef<{ elementId: string; filterId: string } | null>(null);
   const anchor = useRef<string | null>(null);
 
   const filtering = filters.length > 0;
@@ -341,6 +366,146 @@ const LayerList = ({
     );
   };
 
+  /** The "Smart Filters" row and its filters, top (last applied) first, as Photoshop lists them. */
+  const renderSmartFilters = (el: SmartObjectElement, depth: number) => {
+    const filters = el.filters ?? [];
+    if (!filters.length || foldedEffects.includes(el.id)) return null;
+    const allOn = el.filtersEnabled !== false;
+    const mask = el.filterMask;
+    const btn = "flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-faint)] hover:text-[var(--text)]";
+    return (
+      <ul aria-label={`Smart filters on ${el.name}`} className="flex flex-col gap-px">
+        <li>
+          <div
+            className="flex items-center gap-1 rounded-[5px] pr-1 text-[var(--text-faint)] hover:bg-[var(--surface-3)]"
+            style={{ paddingLeft: 8 + (depth + 1) * 14 }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onSmartFilterContextMenu?.(e, el.id, null);
+            }}
+          >
+            <button
+              type="button"
+              aria-label={allOn ? `Turn off all smart filters on ${el.name}` : `Turn on smart filters on ${el.name}`}
+              aria-pressed={allOn}
+              title={allOn ? "Hide all smart filters" : "Show smart filters"}
+              onClick={() => onSmartFilterToggle?.(el.id, null)}
+              className={btn}
+            >
+              <Icon name={allOn ? "eye" : "eyeOff"} size={12} />
+            </button>
+            {mask && (
+              <button
+                type="button"
+                aria-label={`Filter mask of ${el.name}${mask.enabled ? "" : " (disabled)"}`}
+                title="Filter mask · where the smart filters show (white) · Shift-click to disable · Ctrl-click to load as a selection · right-click for more"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onFilterMaskClick?.(el.id, e);
+                }}
+                className="relative h-[16px] w-[22px] shrink-0 overflow-hidden rounded-[3px] border border-[var(--border-strong)] bg-black"
+              >
+                <img src={mask.src} alt="" draggable={false} className="h-full w-full" style={{ objectFit: "fill" }} />
+                {!mask.enabled && (
+                  <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center text-[12px] font-bold leading-none text-[var(--danger)]">
+                    ✕
+                  </span>
+                )}
+              </button>
+            )}
+            <span className={`flex flex-1 items-center gap-1.5 py-1 text-[11px] italic ${allOn ? "" : "opacity-50"}`}>
+              <Icon name="filter" size={11} /> Smart Filters
+            </span>
+          </div>
+        </li>
+        {[...filters].reverse().map((f) => {
+          const label = filterLabel(f.settings);
+          const index = filters.indexOf(f);
+          const blended = f.blendMode !== "normal" || f.opacity !== 100;
+          return (
+            <li key={f.id}>
+              <div
+                className={`group flex items-center gap-1 rounded-[5px] pr-1 text-[var(--text-dim)] hover:bg-[var(--surface-3)] ${
+                  drop?.id === f.id ? (drop.position === "above" ? "drop-above" : "drop-below") : ""
+                }`}
+                style={{ paddingLeft: 8 + (depth + 2) * 14 }}
+                draggable
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  draggingFilter.current = { elementId: el.id, filterId: f.id };
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("application/x-smart-filter", f.id);
+                }}
+                onDragOver={(e) => {
+                  const d = draggingFilter.current;
+                  if (!d || d.elementId !== el.id) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const position = zoneFor(e, false);
+                  if (drop?.id !== f.id || drop.position !== position) setDrop({ id: f.id, position });
+                }}
+                onDrop={(e) => {
+                  const d = draggingFilter.current;
+                  draggingFilter.current = null;
+                  setDrop(null);
+                  if (!d || d.elementId !== el.id || d.filterId === f.id) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // Rows run top (last applied) to bottom: "above" means later in the stack.
+                  const from = filters.findIndex((x) => x.id === d.filterId);
+                  let to = zoneFor(e, false) === "above" ? index + 1 : index;
+                  if (from < to) to -= 1;
+                  onSmartFilterMove?.(el.id, d.filterId, to);
+                }}
+                onDragEnd={() => {
+                  draggingFilter.current = null;
+                  setDrop(null);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onSmartFilterContextMenu?.(e, el.id, f.id);
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label={f.enabled ? `Turn off ${label}` : `Turn on ${label}`}
+                  aria-pressed={f.enabled}
+                  title={f.enabled ? "Turn smart filter off" : "Turn smart filter on"}
+                  onClick={() => onSmartFilterToggle?.(el.id, f.id)}
+                  className={btn}
+                >
+                  <Icon name={f.enabled ? "eye" : "eyeOff"} size={12} />
+                </button>
+                <button
+                  type="button"
+                  title={`${settingsSummary(f.settings)} · double-click to edit · drag to reorder`}
+                  onDoubleClick={() => onSmartFilterEdit?.(el.id, f.id)}
+                  className={`min-w-0 flex-1 truncate py-1 text-left text-[11px] ${f.enabled && allOn ? "" : "line-through opacity-50"}`}
+                >
+                  {label}
+                  {blended && (
+                    <span className="ml-1 text-[10px] text-[var(--text-faint)]">
+                      {blendModeLabel(f.blendMode)} {f.opacity}%
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Blending options for ${label}`}
+                  title="Smart filter blending options (mode and opacity)"
+                  onClick={() => onSmartFilterBlending?.(el.id, f.id)}
+                  className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-faint)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                >
+                  <Icon name="sliders" size={11} />
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+
   return (
     <div className="flex flex-col">
       <div
@@ -434,7 +599,7 @@ const LayerList = ({
             const el = byId.get(row.id);
             if (!el) return null;
             const shown = isEffectivelyVisible(el, groups);
-            const fx = effectsOf(el);
+            const fx = effectsOf(el) ?? (el.type === "smart" ? el.filters ?? [] : null);
             const folded = foldedEffects.includes(el.id);
             return (
               <li key={el.id}>
@@ -461,6 +626,15 @@ const LayerList = ({
                     >
                       <span
                         aria-hidden="true"
+                        title={el.type === "smart" ? "Smart object · double-click to edit its contents" : undefined}
+                        onDoubleClick={
+                          el.type === "smart"
+                            ? (e) => {
+                                e.stopPropagation();
+                                onEditContents?.(el.id);
+                              }
+                            : undefined
+                        }
                         className={`shrink-0 ${selectedIds.includes(el.id) ? "text-[var(--accent)]" : "text-[var(--text-faint)]"}`}
                       >
                         <Icon name={iconFor(el)} size={13} />
@@ -533,22 +707,30 @@ const LayerList = ({
                   {fx && fx.length > 0 && (
                     <button
                       type="button"
-                      aria-label={folded ? `Show effects on ${el.name}` : `Hide effects list on ${el.name}`}
+                      aria-label={
+                        el.type === "smart"
+                          ? folded
+                            ? `Show smart filters on ${el.name}`
+                            : `Hide smart filters list on ${el.name}`
+                          : folded
+                            ? `Show effects on ${el.name}`
+                            : `Hide effects list on ${el.name}`
+                      }
                       aria-expanded={!folded}
-                      title={folded ? "Show effects" : "Fold effects"}
+                      title={el.type === "smart" ? (folded ? "Show smart filters" : "Fold smart filters") : folded ? "Show effects" : "Fold effects"}
                       onClick={() =>
                         setFoldedEffects((cur) => (cur.includes(el.id) ? cur.filter((x) => x !== el.id) : [...cur, el.id]))
                       }
                       className="flex h-6 shrink-0 items-center gap-0.5 rounded-[4px] px-1 text-[var(--text-faint)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
                     >
-                      <Icon name="fx" size={11} />
+                      <Icon name={el.type === "smart" ? "filter" : "fx"} size={11} />
                       <span className={`transition-transform ${folded ? "" : "rotate-90"}`}>
                         <Icon name="chevron" size={9} />
                       </span>
                     </button>
                   )}
                 </div>
-                {renderEffects(el, row.depth)}
+                {el.type === "smart" ? renderSmartFilters(el, row.depth) : renderEffects(el, row.depth)}
               </li>
             );
           })}

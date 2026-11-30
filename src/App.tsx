@@ -101,6 +101,10 @@ import {
 } from "./lib/freeTransform";
 import type { MoveToolPrefs } from "./lib/workspace";
 import HomeScreen from "./components/HomeScreen";
+import { useSmartFilters } from "./useSmartFilters";
+import { exportState } from "./lib/storage";
+import { isContentsDesign } from "./lib/smartObjects";
+import { ensureSmartRenders } from "./lib/smartRender";
 import HomeSettingsDialog from "./components/HomeSettingsDialog";
 import MemoryDialog from "./components/MemoryDialog";
 import type { MemoryTab } from "./lib/memory";
@@ -157,6 +161,14 @@ function App() {
     patchGroup,
     moveLayers,
     updateEffects,
+    convertSelectionToSmartObject,
+    smartObjectViaCopy,
+    smartObjectToLayers,
+    replaceSmartSource,
+    updateElement,
+    replaceElement,
+    openSmartContents,
+    closeSmartContents,
     setSelectedId,
     selectElement,
     setSelection,
@@ -444,6 +456,12 @@ function App() {
     .filter((d): d is NonNullable<typeof d> => !!d);
 
   const closeTab = (id: string) => {
+    // A smart object's contents tab: its edits are already on the document.
+    if (state.designs.find((d) => d.id === id)?.smartContentOf) {
+      updateWs({ openDesignIds: openIds.filter((x) => x !== id) });
+      closeSmartContents(id);
+      return;
+    }
     if (openIds.length <= 1) return;
     const at = openIds.indexOf(id);
     const rest = openIds.filter((x) => x !== id);
@@ -797,11 +815,16 @@ function App() {
       if (timedOut) {
         notify("error", "Some fonts did not load in time — printing with fallbacks.");
       }
+      // Smart filters render asynchronously: finish them before paper. Labels
+      // whose smart objects don't show the serial number share one render.
+      const run = Array.from({ length: Math.min(state.print.count, 60) }, (_, i) => state.print.startNumber + i);
+      for (const n of run) await ensureSmartRenders(activeDesign, n);
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
       window.print();
     } finally {
       setPrinting(false);
     }
-  }, [activeDesign, notify, printing, missingFonts, state.print.count]);
+  }, [activeDesign, notify, printing, missingFonts, state.print.count, state.print.startNumber]);
 
   /* ---------------------------------------------------------------------
    * Selection-wide commands
@@ -1105,7 +1128,15 @@ function App() {
     if (!el) return;
     setSelectedId(id);
     const tab: CategoryId =
-      el.type === "text" ? "text" : el.type === "number" ? "numbering" : el.type === "image" || el.type === "raster" ? "effects" : "shape";
+      el.type === "text"
+        ? "text"
+        : el.type === "number"
+          ? "numbering"
+          : el.type === "image" || el.type === "raster"
+            ? "effects"
+            : el.type === "smart"
+              ? "smart"
+              : "shape";
     openProperties(tab, el.type);
     if (el.type === "text") setFocusContentNonce((n) => n + 1);
   };
@@ -1153,7 +1184,42 @@ function App() {
     if (ai.status === "offline") notify("info", "Start the local AI server to use generative tools — see the Generative AI panel.");
   };
 
+  /** Real documents — not smart object contents open in a tab. */
+  const documents = state.designs.filter((d) => !isContentsDesign(d));
+
+  const smart = useSmartFilters({
+    design: activeDesign,
+    selected,
+    selectedCount,
+    selectedIds,
+    number: state.print.startNumber,
+    selection: sel.hasSelection ? sel.selection : null,
+    loadMaskAsSelection: (el, mode) => void sel.loadLayerMask(el, mode),
+    designs: {
+      patchElement,
+      updateElement,
+      convertSelectionToSmartObject,
+      smartObjectViaCopy,
+      smartObjectToLayers,
+      replaceSmartSource,
+      replaceElement,
+      openSmartContents,
+    },
+    notify,
+    exportDesign: (d) => {
+      const safe = d.name.replace(/[^\w\- ]+/g, "").trim() || "smart-object";
+      download(exportState([d], state.print), `${safe}.json`);
+      notify("info", `Exported the contents of "${d.name}" — import the file to open them as a design.`);
+    },
+    openMenu: (e, items, label) => openContextMenu(e, items, label),
+    settle: () => {
+      if (transform) commitTransform();
+      if (crop) commitCrop();
+    },
+  });
+
   const cmd: MenuCommands = {
+    ...smart.commands,
     home: goHome,
     newProject: () => setNewProject({}),
     newDesign: (preset: Preset) => {
@@ -1281,7 +1347,9 @@ function App() {
 
   const menuCtx: MenuContext = {
     groupSelected: !!selectedGroup,
-    designs: state.designs,
+    designs: documents,
+    smartSource: smart.smartSource,
+    lastFilter: smart.lastFilter,
     activeDesign,
     openIds,
     presets: PRESETS,
@@ -1363,7 +1431,7 @@ function App() {
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (event: KeyboardEvent) => {
-    if (dialog || newProject || homeSettings) return; // the dialog owns the keyboard
+    if (dialog || newProject || homeSettings || smart.dialogOpen) return; // the dialog owns the keyboard
     // On Home, only "open a file" means anything; editor shortcuts would act on a hidden design.
     if (viewRef.current === "home") {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
@@ -1402,6 +1470,8 @@ function App() {
         // Ctrl+T, as in every design app. Browsers keep Ctrl+T for a new tab
         // in an ordinary window, so Ctrl+Alt+T (Photopea's choice) works too.
         if (event.code === "KeyT" && !event.shiftKey) return startTransform("free"), true;
+        // Filter ▸ Last Filter (Ctrl+Alt+F; plain Ctrl+F stays the browser's Find).
+        if (event.code === "KeyF" && event.altKey) return cmd.lastFilter(), true;
         if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
         if (lower === "z" && event.shiftKey) return redo(), true;
         if (lower === "z") return undo(), true;
@@ -1668,6 +1738,7 @@ function App() {
               }}
               onAddMask={addMaskQuick}
               onBlendingOptions={() => openLayerStyle()}
+              {...smart.layerListProps}
               onEffectContextMenu={(e, eid, fxId) => {
                 const el = activeDesign.elements.find((x) => x.id === eid);
                 const fx = el && supportsEffects(el) ? el.effects?.find((f) => f.id === fxId) : undefined;
@@ -1696,6 +1767,7 @@ function App() {
             selectedCount > 1 ? `${selectedCount} items` : selectedGroup ? "Group" : selected ? undefined : "Label",
           content: (
             <Properties
+              smart={smart.smartPanel}
               onSampleBelow={sampleBelow}
               onBlendingOptions={openLayerStyle}
               design={activeDesign}
@@ -1911,7 +1983,7 @@ function App() {
 
         {view === "home" ? (
           <HomeScreen
-            designs={state.designs}
+            designs={documents}
             activeDesign={activeDesign}
             previewNumber={state.print.startNumber}
             prefs={home.prefs}
@@ -2102,7 +2174,7 @@ function App() {
             )}
             <div className="relative min-h-0 flex-1">
               <Canvas
-                design={canvasDesign}
+                design={smart.applyPreview(canvasDesign)}
                 previewNumber={state.print.startNumber}
                 selectedIds={selectedIds}
                 scale={scale}
@@ -2220,7 +2292,7 @@ function App() {
         )}
         {homeSettings && (
           <HomeSettingsDialog
-            designs={state.designs}
+            designs={documents}
             prefs={home.prefs}
             onPrefs={(next) => home.update(next)}
             onClose={() => setHomeSettings(false)}
@@ -2256,6 +2328,7 @@ function App() {
           />
         )}
         {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+        {smart.dialogs}
         {modelsOpen && (
           <ModelManagerDialog
             ai={ai}

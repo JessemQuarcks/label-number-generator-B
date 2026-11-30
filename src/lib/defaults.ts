@@ -135,6 +135,10 @@ export const createElement = (
         height: design.height,
         adjustment: createAdjustment("hueSaturation"),
       };
+    case "smart":
+      // Smart objects are made from layers (Convert to Smart Object), never
+      // drawn from nothing; this is an empty placeholder for completeness.
+      return { ...base, type: "smart", name: "Smart Object", sourceId: "" };
   }
 };
 

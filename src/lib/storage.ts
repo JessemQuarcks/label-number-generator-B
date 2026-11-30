@@ -39,6 +39,9 @@ import { canonicalize } from "./layers";
 import { isMaskSrc, MASK_MAX_PX } from "./masks";
 import { hasDistort, isFlatGrid, WARP_STYLES } from "./transform";
 import type { Warp, WarpStyle } from "../types";
+import type { FilterSettings, ReduceNoiseChannel, SmartFilter, SmartObjectSource } from "../types";
+import { BLEND_MODES } from "./layerStyle";
+import { pruneSources } from "./smartObjects";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -51,6 +54,8 @@ export const MAX_DESIGNS = 100;
 export const MAX_FONTS = 12;
 export const MAX_GROUPS = 100;
 export const MAX_EFFECTS = 20;
+export const MAX_SMART_OBJECTS = 100;
+export const MAX_SMART_FILTERS = 20;
 
 const BORDER_STYLES = [
   "none",
@@ -231,9 +236,94 @@ const normalizeWarp = (value: unknown): Warp | undefined => {
   };
 };
 
-const normalizeElement = (value: unknown): LabelElement | null => {
+const within = (v: unknown, fallback: number, lo: number, hi: number) => Math.min(Math.max(asNumber(v, fallback), lo), hi);
+
+const normalizeChannel = (value: unknown): ReduceNoiseChannel => {
+  const v = isRecord(value) ? value : {};
+  return { strength: Math.round(within(v.strength, 0, 0, 10)), preserveDetails: Math.round(within(v.preserveDetails, 0, 0, 100)) };
+};
+
+const FILTER_KINDS = ["addNoise", "despeckle", "dustScratches", "median", "reduceNoise"] as const;
+
+const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
   if (!isRecord(value)) return null;
-  const type = asEnum(value.type, ["text", "number", "image", "shape", "raster", "adjustment"] as const, "text");
+  if (typeof value.kind !== "string" || !(FILTER_KINDS as readonly string[]).includes(value.kind)) return null;
+  const kind = value.kind as FilterSettings["kind"];
+  switch (kind) {
+    case "addNoise":
+      return {
+        kind,
+        amount: Math.round(within(value.amount, 12.5, 0.1, 400) * 10) / 10,
+        distribution: value.distribution === "gaussian" ? "gaussian" : "uniform",
+        monochromatic: asBoolean(value.monochromatic, false),
+        seed: Math.max(1, asInteger(value.seed, 1, 1) >>> 0),
+      };
+    case "despeckle":
+      return { kind };
+    case "dustScratches":
+      return { kind, radius: Math.round(within(value.radius, 1, 1, 500)), threshold: Math.round(within(value.threshold, 0, 0, 255)) };
+    case "median":
+      return { kind, radius: Math.round(within(value.radius, 1, 1, 500)) };
+    case "reduceNoise": {
+      const pc = isRecord(value.perChannel) ? value.perChannel : null;
+      const perChannel = pc ? { red: normalizeChannel(pc.red), green: normalizeChannel(pc.green), blue: normalizeChannel(pc.blue) } : null;
+      const anyChannel = perChannel && [perChannel.red, perChannel.green, perChannel.blue].some((c) => c.strength > 0);
+      return {
+        kind,
+        strength: Math.round(within(value.strength, 6, 0, 10)),
+        preserveDetails: Math.round(within(value.preserveDetails, 60, 0, 100)),
+        reduceColorNoise: Math.round(within(value.reduceColorNoise, 45, 0, 100)),
+        sharpenDetails: Math.round(within(value.sharpenDetails, 25, 0, 100)),
+        removeJpegArtifact: asBoolean(value.removeJpegArtifact, false),
+        ...(perChannel && anyChannel ? { perChannel } : {}),
+      };
+    }
+  }
+};
+
+const normalizeSmartFilter = (value: unknown): SmartFilter | null => {
+  if (!isRecord(value)) return null;
+  const settings = normalizeFilterSettings(value.settings);
+  if (!settings) return null;
+  return {
+    id: asString(value.id, newId(), 100) || newId(),
+    enabled: asBoolean(value.enabled, true),
+    settings,
+    blendMode: asEnum(value.blendMode, BLEND_MODES, "normal"),
+    opacity: Math.round(within(value.opacity, 100, 0, 100)),
+  };
+};
+
+const normalizeSource = (value: unknown, depth: number): SmartObjectSource | null => {
+  if (!isRecord(value)) return null;
+  const id = asString(value.id, "", 100);
+  if (!id) return null;
+  const elements = Array.isArray(value.elements)
+    ? value.elements
+        .slice(0, MAX_ELEMENTS)
+        .map((e) => normalizeElement(e, depth + 1))
+        .filter((e): e is LabelElement => e !== null)
+    : [];
+  const groups = Array.isArray(value.groups)
+    ? value.groups
+        .slice(0, MAX_GROUPS)
+        .map(normalizeGroup)
+        .filter((g): g is LayerGroup => g !== null)
+    : [];
+  const layers = canonicalize({ elements, groups });
+  return {
+    id,
+    name: asString(value.name, "Smart Object", 120) || "Smart Object",
+    width: Math.min(Math.max(asPositive(value.width, 20), 0.1), MAX_SIZE_MM),
+    height: Math.min(Math.max(asPositive(value.height, 20), 0.1), MAX_SIZE_MM),
+    elements: layers.elements,
+    ...(layers.groups.length ? { groups: layers.groups } : {}),
+  };
+};
+
+const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
+  if (!isRecord(value)) return null;
+  const type = asEnum(value.type, ["text", "number", "image", "shape", "raster", "adjustment", "smart"] as const, "text");
 
   const base = {
     id: asString(value.id, newId(), 100) || newId(),
@@ -343,6 +433,25 @@ const normalizeElement = (value: unknown): LabelElement | null => {
         ...(value.clip === true ? { clip: true } : {}),
       };
     }
+    case "smart": {
+      const sourceId = asString(value.sourceId, "", 100);
+      if (!sourceId || depth > 16) return null;
+      const filters = Array.isArray(value.filters)
+        ? value.filters
+            .slice(0, MAX_SMART_FILTERS)
+            .map(normalizeSmartFilter)
+            .filter((f): f is SmartFilter => f !== null)
+        : [];
+      const filterMask = normalizeMask(value.filterMask);
+      return {
+        ...base,
+        type: "smart",
+        sourceId,
+        ...(filters.length ? { filters } : {}),
+        ...(filters.length && value.filtersEnabled === false ? { filtersEnabled: false } : {}),
+        ...(filters.length && filterMask ? { filterMask } : {}),
+      };
+    }
   }
 };
 
@@ -387,8 +496,25 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     : [];
   // Repairs dangling group references, cycles and split groups.
   const layers = canonicalize({ elements, groups: rawGroups });
+  const seenSources = new Set<string>();
+  const smartObjects = Array.isArray(value.smartObjects)
+    ? value.smartObjects
+        .slice(0, MAX_SMART_OBJECTS)
+        .map((v) => normalizeSource(v, 0))
+        .filter((s): s is SmartObjectSource => {
+          if (!s || seenSources.has(s.id)) return false;
+          seenSources.add(s.id);
+          return true;
+        })
+    : [];
 
-  return {
+  // Smart objects whose contents are missing can't show anything: drop them.
+  const known = new Set(smartObjects.map((s) => s.id));
+  const keep = (e: LabelElement) => e.type !== "smart" || known.has(e.sourceId);
+  const repaired = canonicalize({ elements: layers.elements.filter(keep), groups: layers.groups });
+  const sources = smartObjects.map((s) => (s.elements.every(keep) ? s : { ...s, elements: s.elements.filter(keep) }));
+
+  return pruneSources({
     id: asString(value.id, newId(), 100) || newId(),
     name: asString(value.name, "Imported label", 120) || "Imported label",
     width: Math.min(Math.max(asPositive(value.width, 120), MIN_SIZE_MM), MAX_SIZE_MM),
@@ -396,16 +522,20 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     unit: asEnum(value.unit, UNITS, "mm"),
     background: asCssValue(value.background, "#ffffff"),
     border: normalizeBorder(value.border),
-    elements: layers.elements,
+    elements: repaired.elements,
     fonts,
     // Only written when used, so older saves round-trip unchanged.
-    ...(layers.groups.length ? { groups: layers.groups } : {}),
+    ...(repaired.groups.length ? { groups: repaired.groups } : {}),
+    ...(sources.length ? { smartObjects: sources } : {}),
     ...(normalizeGlobalLight(value.globalLight) ? { globalLight: normalizeGlobalLight(value.globalLight) } : {}),
     ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
       ? { updatedAt: Math.round(value.updatedAt) }
       : {}),
-  };
+  });
 };
+
+/** An open smart object's contents tab: its edits already live on the parent, so it never outlives the session. */
+const isContentsTab = (value: unknown) => isRecord(value) && isRecord(value.smartContentOf);
 
 const normalizePrint = (value: unknown): PrintSettings => {
   if (!isRecord(value)) return { ...DEFAULT_PRINT };
@@ -421,7 +551,7 @@ const normalizePrint = (value: unknown): PrintSettings => {
 
 export const normalizeState = (value: unknown): AppState | null => {
   if (!isRecord(value)) return null;
-  const rawDesigns = Array.isArray(value.designs) ? value.designs : [];
+  const rawDesigns = Array.isArray(value.designs) ? value.designs.filter((d) => !isContentsTab(d)) : [];
   const designs = rawDesigns
     .slice(0, MAX_DESIGNS)
     .map(normalizeDesign)
@@ -482,6 +612,7 @@ export const parseImport = (text: string): ImportResult => {
 
   if (Array.isArray(parsed)) {
     const designs = parsed
+      .filter((d) => !isContentsTab(d))
       .slice(0, MAX_DESIGNS)
       .map(normalizeDesign)
       .filter((d): d is LabelDesign => d !== null);
@@ -501,4 +632,4 @@ export const parseImport = (text: string): ImportResult => {
 };
 
 export const exportState = (designs: LabelDesign[], print: PrintSettings): string =>
-  JSON.stringify({ version: 1, designs, print }, null, 2);
+  JSON.stringify({ version: 1, designs: designs.filter((d) => !d.smartContentOf), print }, null, 2);

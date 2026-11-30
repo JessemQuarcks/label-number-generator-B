@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import SmartObjectPanel from "./SmartObjectPanel";
+import type { SmartPanelActions } from "./SmartObjectPanel";
 import type { ReactNode } from "react";
 import type {
   Border,
@@ -290,6 +292,8 @@ export interface PropertiesProps {
   onSampleBelow?: (id: string) => Promise<Histogram | null>;
   /** Open the Layer Style dialog for a layer. */
   onBlendingOptions?: (id: string, page?: LayerStylePage) => void;
+  /** Smart object commands, for the Smart Object category. */
+  smart?: SmartPanelActions;
 }
 
 /** A fill colour with an explicit "No fill" choice (transparent, stroke stays). */
@@ -349,6 +353,7 @@ const Properties = ({
   effects: fx,
   onSampleBelow,
   onBlendingOptions,
+  smart,
 }: PropertiesProps) => {
   const unit = design.unit;
   const kind = kindOf(selectedCount, selected, !!selectedGroup);
@@ -748,6 +753,10 @@ const Properties = ({
           onSampleBelow={onSampleBelow ? () => onSampleBelow(selected.id) : undefined}
         />
       );
+    }
+
+    if (category === "smart" && selected.type === "smart" && smart) {
+      return <SmartObjectPanel design={design} element={selected} actions={smart} />;
     }
 
     if (category === "blending") {

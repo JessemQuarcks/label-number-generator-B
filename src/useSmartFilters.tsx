@@ -1,0 +1,633 @@
+/**
+ * Smart objects and filters in the editor: the commands behind Layer ▸ Smart
+ * Objects, Layer ▸ Rasterize and the Filter menu, the filter dialogs with
+ * their live preview, and the smart filter rows in the Layers panel.
+ *
+ * Kept out of App so App only wires it up; everything that changes the
+ * design goes through useDesigns, so it is all undoable.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type {
+  BlendMode,
+  FilterKind,
+  FilterSettings,
+  LabelDesign,
+  LabelElement,
+  LayerMask,
+  SmartFilter,
+  SmartObjectElement,
+} from "./types";
+import type { useDesigns } from "./lib/useDesigns";
+import type { Selection, SelectionMode } from "./lib/selection/mask";
+import type { MenuCommands } from "./lib/menus";
+import type { MenuEntry } from "./components/Menu";
+import type { Pixels } from "./lib/filters";
+import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters";
+import type { FilterTarget } from "./lib/filterOps";
+import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, rasterizeLayer } from "./lib/filterOps";
+import {
+  contentDesign,
+  convertLosses,
+  findSource,
+  isSmartObject,
+  moveFilter,
+  resetTransformPatch,
+  withFilters,
+} from "./lib/smartObjects";
+import { smartContentPixels } from "./lib/smartRender";
+import { decodeToGray, decodeToRgba } from "./lib/selection/pixels";
+import { invertPixels, maskFromPixels, solidMask } from "./lib/masks";
+import { isAdjustmentLayer } from "./lib/adjustments";
+import { measureImage, readImageFile } from "./lib/imageFiles";
+import { newId } from "./lib/units";
+import { buildSmartFilterMenu } from "./lib/menus";
+import { ConvertForFilterDialog, FilterDialog, PREVIEW_SIZE, SmartFilterBlendingDialog } from "./components/FilterDialogs";
+import type { SmartPanelActions } from "./components/SmartObjectPanel";
+
+type Designs = ReturnType<typeof useDesigns>;
+
+export interface SmartFiltersDeps {
+  design: LabelDesign;
+  selected: LabelElement | null;
+  selectedCount: number;
+  selectedIds: string[];
+  /** Serial number for previews. */
+  number: number;
+  /** The pixel selection, if there is one. */
+  selection: Selection | null;
+  loadMaskAsSelection: (el: LabelElement, mode?: SelectionMode) => void;
+  designs: Pick<
+    Designs,
+    | "patchElement"
+    | "updateElement"
+    | "convertSelectionToSmartObject"
+    | "smartObjectViaCopy"
+    | "smartObjectToLayers"
+    | "replaceSmartSource"
+    | "replaceElement"
+    | "openSmartContents"
+  >;
+  notify: (tone: "info" | "error", message: string) => void;
+  /** Save a design as a file (Export Contents). */
+  exportDesign: (design: LabelDesign) => void;
+  /** Open a context menu at the pointer. */
+  openMenu: (event: React.MouseEvent, items: MenuEntry[], label: string) => void;
+  /** Finish anything running on the canvas (a transform, a crop) before a dialog opens. */
+  settle: () => void;
+}
+
+interface FilterSession {
+  id: string;
+  target: FilterTarget;
+  mode: "add" | "edit";
+  /** Editing: which smart filter. */
+  filterId?: string;
+  draft: FilterSettings;
+  preview: boolean;
+}
+
+interface BlendingSession {
+  id: string;
+  filterId: string;
+  mode: BlendMode;
+  opacity: number;
+  preview: boolean;
+}
+
+/** The middle PREVIEW_SIZE square of some pixels. */
+const centreCrop = (px: Pixels): Pixels => {
+  const w = Math.min(PREVIEW_SIZE, px.width);
+  const h = Math.min(PREVIEW_SIZE, px.height);
+  const x0 = Math.floor((px.width - w) / 2);
+  const y0 = Math.floor((px.height - h) / 2);
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) data.set(px.data.subarray(((y0 + y) * px.width + x0) * 4, ((y0 + y) * px.width + x0 + w) * 4), y * w * 4);
+  return { width: w, height: h, data };
+};
+
+const kindOfLayer = (el: LabelElement): "type" | "shape" | "fill" =>
+  el.type === "shape" ? "shape" : el.type === "adjustment" ? "fill" : "type";
+
+export const useSmartFilters = (deps: SmartFiltersDeps) => {
+  const { design, selected, selectedCount, selectedIds, number, selection, designs, notify } = deps;
+  const single = selectedCount === 1 ? selected : null;
+
+  const [session, setSession] = useState<FilterSession | null>(null);
+  const [blending, setBlending] = useState<BlendingSession | null>(null);
+  const [prompt, setPrompt] = useState<{ id: string; kind: FilterKind } | null>(null);
+  /** After converting or rasterising for a filter: run it once the new layer exists. */
+  const [pending, setPending] = useState<{ id: string; kind: FilterKind; type: "smart" | "raster"; settings?: FilterSettings } | null>(null);
+  const [lastFilter, setLastFilter] = useState<FilterSettings | null>(null);
+  /** Last settings per filter, as Photoshop reopens a dialog with them. */
+  const lastSettings = useRef(new Map<FilterKind, FilterSettings>());
+  const [sample, setSample] = useState<Pixels | null>(null);
+  const [pixelPreview, setPixelPreview] = useState<{ id: string; src: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const replaceRef = useRef<HTMLInputElement>(null);
+  const replaceTarget = useRef<string | null>(null);
+
+  const elementById = (id: string) => design.elements.find((e) => e.id === id) ?? null;
+  const smartById = (id: string): SmartObjectElement | null => {
+    const el = elementById(id);
+    return isSmartObject(el) ? el : null;
+  };
+
+  /* ---------- running a filter ---------- */
+
+  const remember = (s: FilterSettings) => {
+    lastSettings.current.set(s.kind, s);
+    setLastFilter(s);
+  };
+
+  /** Add a smart filter, or change the pixels — no dialog. */
+  const applyNow = async (el: LabelElement, s: FilterSettings) => {
+    remember(s);
+    const target = filterTarget(el);
+    if (target === "smart" && isSmartObject(el)) {
+      // Filtering with a selection: the filter shows only there (a filter mask from it).
+      const mask = !el.filterMask ? filterMaskFromSelection(el, selection) : null;
+      designs.updateElement(
+        el.id,
+        (cur) =>
+          isSmartObject(cur)
+            ? { filters: [...(cur.filters ?? []), newSmartFilter(s)], ...(mask && !cur.filterMask ? { filterMask: mask } : {}) }
+            : null,
+        `smart-filter-add:${Date.now()}`
+      );
+      notify("info", `Added ${filterLabel(s)} as a smart filter on "${el.name}". Switch it off or edit it in the Layers panel.`);
+      return;
+    }
+    if (target === "pixels" && (el.type === "raster" || el.type === "image")) {
+      setBusy(true);
+      try {
+        const src = await filterLayerPixels(el, s, selection);
+        if (!src) return notify("error", "Couldn't read this layer's pixels in this browser.");
+        designs.patchElement(el.id, { src } as Partial<LabelElement>);
+      } finally {
+        setBusy(false);
+      }
+    }
+  };
+
+  /** Filter ▸ …: open the filter's dialog (or ask to convert first). */
+  const runFilter = (kind: FilterKind, el: LabelElement | null = single, given?: FilterSettings) => {
+    const target = filterTarget(el);
+    if (!el || target === "none") {
+      notify("info", el ? `"${el.name}" has no pixels for a filter to work on.` : "Select one layer to filter.");
+      return;
+    }
+    if (target === "needsConversion") {
+      setPrompt({ id: el.id, kind });
+      return;
+    }
+    const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
+    // Each new Add Noise gets its own grain.
+    const s = base.kind === "addNoise" ? { ...base, seed: newSeed() } : base;
+    if (given || !filterDef(kind).hasDialog) {
+      void applyNow(el, s);
+      return;
+    }
+    deps.settle();
+    setSession({ id: el.id, target, mode: "add", draft: s, preview: true });
+  };
+
+  // Converted or rasterised for a filter: carry on once the new layer is there.
+  useEffect(() => {
+    if (!pending) return;
+    const el = elementById(pending.id);
+    if (!el || el.type !== pending.type) return;
+    setPending(null);
+    runFilter(pending.kind, el, pending.settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, design]);
+
+  const editFilter = (id: string, filterId: string) => {
+    const el = smartById(id);
+    const f = el?.filters?.find((x) => x.id === filterId);
+    if (!el || !f) return;
+    if (!filterDef(f.settings.kind).hasDialog) {
+      notify("info", `${filterLabel(f.settings)} has no settings to edit.`);
+      return;
+    }
+    deps.settle();
+    setSession({ id, target: "smart", mode: "edit", filterId, draft: f.settings, preview: true });
+  };
+
+  const finishSession = (s: FilterSettings) => {
+    const cur = session;
+    setSession(null);
+    setPixelPreview(null);
+    if (!cur) return;
+    const el = elementById(cur.id);
+    if (!el) return;
+    if (cur.mode === "edit") {
+      remember(s);
+      designs.updateElement(
+        cur.id,
+        (e) => (isSmartObject(e) ? { filters: (e.filters ?? []).map((f) => (f.id === cur.filterId ? { ...f, settings: s } : f)) } : null),
+        `smart-filter-edit:${Date.now()}`
+      );
+      return;
+    }
+    void applyNow(el, s);
+  };
+
+  // The dialog's preview square: a patch of what the filter works on.
+  const sessionKey = session ? `${session.id}:${session.filterId ?? "new"}` : null;
+  useEffect(() => {
+    setSample(null);
+    if (!session) return;
+    const el = elementById(session.id);
+    if (!el) return;
+    let live = true;
+    void (async () => {
+      let px: Pixels | null = null;
+      if (isSmartObject(el)) px = await smartContentPixels(el, design, number);
+      else if (el.type === "raster" && el.src) px = await decodeToRgba(el.src, el.pxWidth, el.pxHeight);
+      else if (el.type === "image" && el.src) px = await decodeToRgba(el.src);
+      if (live) setSample(px ? centreCrop(px) : null);
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey]);
+
+  /** Smart filters beneath the one being edited (or all, when adding): the preview square applies them first. */
+  const below = useMemo(() => {
+    if (!session) return undefined;
+    const el = smartById(session.id);
+    if (!el) return undefined;
+    const filters = el.filtersEnabled === false ? [] : el.filters ?? [];
+    const upto = session.mode === "edit" ? filters.findIndex((f) => f.id === session.filterId) : filters.length;
+    return filters.slice(0, Math.max(0, upto)).filter((f) => f.enabled).map((f) => f.settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey]);
+
+  // Pixel layers preview on the canvas by filtering a copy (debounced).
+  useEffect(() => {
+    if (!session || session.target !== "pixels" || !session.preview) {
+      setPixelPreview(null);
+      return;
+    }
+    const el = elementById(session.id);
+    if (!el || (el.type !== "raster" && el.type !== "image")) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void filterLayerPixels(el, session.draft, selection).then((src) => {
+        if (live && src) setPixelPreview({ id: el.id, src });
+      });
+    }, 150);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id, session?.draft, session?.preview, session?.target]);
+
+  /** A filter mask for the filter being added, if it is being added with a selection. */
+  const previewMask = useMemo<LayerMask | null>(() => {
+    if (!session || session.mode !== "add" || session.target !== "smart") return null;
+    const el = smartById(session.id);
+    return el && !el.filterMask ? filterMaskFromSelection(el, selection) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey, selection]);
+
+  /** The design as the canvas shows it while a dialog previews. */
+  const applyPreview = (d: LabelDesign): LabelDesign => {
+    if (!session?.preview && !blending?.preview) return d;
+    return {
+      ...d,
+      elements: d.elements.map((e) => {
+        if (session?.preview && e.id === session.id) {
+          if (isSmartObject(e)) {
+            const filters: SmartFilter[] =
+              session.mode === "add"
+                ? [...(e.filters ?? []), { id: "__preview", enabled: true, settings: session.draft, blendMode: "normal", opacity: 100 }]
+                : (e.filters ?? []).map((f) => (f.id === session.filterId ? { ...f, settings: session.draft } : f));
+            return { ...e, filters, filtersEnabled: true, ...(previewMask ? { filterMask: previewMask } : {}) };
+          }
+          if (pixelPreview?.id === e.id) return { ...e, src: pixelPreview.src } as LabelElement;
+        }
+        if (blending?.preview && e.id === blending.id && isSmartObject(e)) {
+          return {
+            ...e,
+            filters: (e.filters ?? []).map((f) => (f.id === blending.filterId ? { ...f, blendMode: blending.mode, opacity: blending.opacity } : f)),
+          };
+        }
+        return e;
+      }),
+    };
+  };
+
+  /* ---------- smart filters on a layer ---------- */
+
+  const updateFilters = (id: string, fn: (filters: SmartFilter[], el: SmartObjectElement) => Partial<SmartObjectElement>, key: string) =>
+    designs.updateElement(id, (e) => (isSmartObject(e) ? (fn(e.filters ?? [], e) as Partial<LabelElement>) : null), `${key}:${Date.now()}`);
+
+  const toggleFilter = (id: string, filterId: string | null) =>
+    updateFilters(
+      id,
+      (filters, el) =>
+        filterId === null
+          ? { filtersEnabled: el.filtersEnabled === false ? undefined : false }
+          : { filters: filters.map((f) => (f.id === filterId ? { ...f, enabled: !f.enabled } : f)) },
+      "smart-filter-toggle"
+    );
+
+  const removeFilter = (id: string, filterId: string) =>
+    updateFilters(id, (filters) => withFilters(filters.filter((f) => f.id !== filterId)), "smart-filter-delete");
+
+  const clearFilters = (id: string) => updateFilters(id, () => withFilters([]), "smart-filter-clear");
+
+  const reorderFilter = (id: string, filterId: string, to: number) =>
+    updateFilters(id, (filters) => ({ filters: moveFilter(filters, filterId, to) }), "smart-filter-move");
+
+  const openBlending = (id: string, filterId: string) => {
+    const f = smartById(id)?.filters?.find((x) => x.id === filterId);
+    if (f) setBlending({ id, filterId, mode: f.blendMode, opacity: f.opacity, preview: true });
+  };
+
+  /* ---------- the filter mask ---------- */
+
+  const setFilterMask = (id: string, mask: LayerMask | undefined, key: string) =>
+    designs.updateElement(id, (e) => (isSmartObject(e) ? { filterMask: mask } : null), `${key}:${Date.now()}`);
+
+  const toggleFilterMask = (id: string) => {
+    const m = smartById(id)?.filterMask;
+    if (m) setFilterMask(id, { ...m, enabled: !m.enabled }, "filter-mask-toggle");
+  };
+
+  const invertFilterMask = async (id: string) => {
+    const m = smartById(id)?.filterMask;
+    if (!m) return;
+    const px = await decodeToGray(m.src, m.pxWidth, m.pxHeight);
+    if (!px) return notify("error", "Couldn't read the filter mask in this browser.");
+    setFilterMask(id, { ...maskFromPixels(invertPixels(px), m.pxWidth, m.pxHeight), enabled: m.enabled }, "filter-mask-invert");
+  };
+
+  const addFilterMask = (id: string) => {
+    const el = smartById(id);
+    if (!el) return;
+    setFilterMask(id, filterMaskFromSelection(el, selection) ?? solidMask(el, 255), "filter-mask-add");
+  };
+
+  const filterMaskClick = (id: string, event: React.MouseEvent) => {
+    const el = smartById(id);
+    if (!el?.filterMask) return;
+    if (event.shiftKey) return toggleFilterMask(id);
+    if (event.ctrlKey || event.metaKey) return deps.loadMaskAsSelection({ ...el, mask: el.filterMask }, event.altKey ? "subtract" : "new");
+    notify("info", "Filter mask: white shows the smart filters, black hides them. Ctrl-click loads it as a selection; Shift-click disables it.");
+  };
+
+  const filterMenu = (event: React.MouseEvent, id: string, filterId: string | null) => {
+    const el = smartById(id);
+    if (!el) return;
+    const f = filterId ? el.filters?.find((x) => x.id === filterId) : undefined;
+    deps.openMenu(
+      event,
+      buildSmartFilterMenu(
+        {
+          ...(f
+            ? {
+                blending: () => openBlending(id, f.id),
+                edit: () => editFilter(id, f.id),
+                toggle: () => toggleFilter(id, f.id),
+                remove: () => removeFilter(id, f.id),
+              }
+            : {}),
+          toggleAll: () => toggleFilter(id, null),
+          toggleMask: () => toggleFilterMask(id),
+          addMask: () => addFilterMask(id),
+          deleteMask: () => setFilterMask(id, undefined, "filter-mask-delete"),
+          invertMask: () => void invertFilterMask(id),
+          clear: () => clearFilters(id),
+        },
+        { enabled: f?.enabled, allEnabled: el.filtersEnabled !== false, hasMask: !!el.filterMask, maskEnabled: !!el.filterMask?.enabled }
+      ),
+      f ? "Smart filter actions" : "Smart filters actions"
+    );
+  };
+
+  /* ---------- Layer ▸ Smart Objects ---------- */
+
+  const selectedSmart = isSmartObject(single) ? single : null;
+  const smartSource = selectedSmart ? findSource(design.smartObjects, selectedSmart.sourceId) : null;
+
+  const convertToSmartObject = () => {
+    if (!selectedIds.length) return notify("info", "Select the layers to put in a smart object.");
+    const id = designs.convertSelectionToSmartObject(selectedIds);
+    if (id) notify("info", "Converted to a smart object. The original layers are kept inside — Layer ▸ Smart Objects ▸ Edit Contents.");
+  };
+
+  const rasterize = async (el: LabelElement | null = single) => {
+    if (!el) return notify("info", "Select one layer to rasterize.");
+    if (el.type === "image" || el.type === "raster") return notify("info", `"${el.name}" is already pixels.`);
+    if (isAdjustmentLayer(el)) return notify("info", "Adjustment layers have no pixels of their own to rasterize.");
+    setBusy(true);
+    try {
+      const raster = await rasterizeLayer(el, design, number);
+      if (!raster) {
+        notify("error", "Couldn't rasterize in this browser.");
+        return null;
+      }
+      designs.replaceElement(el.id, raster, "rasterize");
+      notify("info", `Rasterized "${el.name}" into a pixel layer.`);
+      return raster;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const convertToLayers = () => {
+    if (!selectedSmart) return;
+    const losses = convertLosses(selectedSmart);
+    if (losses.length && !window.confirm(`Convert "${selectedSmart.name}" to layers? Its ${losses.join(", ")} will be discarded.`)) return;
+    if (!designs.smartObjectToLayers(selectedSmart.id)) notify("error", "Couldn't take the layers out (too many layers in this design?).");
+  };
+
+  const editContents = (id = selectedSmart?.id) => {
+    if (!id) return;
+    const el = smartById(id);
+    if (designs.openSmartContents(id) && el) {
+      notify("info", `Editing the contents of "${el.name}". Every change updates the smart object — close the tab when you're done.`);
+    }
+  };
+
+  const onReplaceFile = async (file: File) => {
+    const id = replaceTarget.current;
+    replaceTarget.current = null;
+    const el = id ? smartById(id) : null;
+    const source = el ? findSource(design.smartObjects, el.sourceId) : null;
+    if (!el || !source) return;
+    try {
+      const src = await readImageFile(file);
+      const natural = await measureImage(src);
+      const width = source.width;
+      const height = natural && natural.width > 0 ? (source.width * natural.height) / natural.width : source.height;
+      designs.replaceSmartSource(source.id, {
+        width,
+        height,
+        elements: [
+          { id: newId(), type: "image", name: file.name.replace(/\.[^.]+$/, "") || "Image", x: 0, y: 0, width, height, rotation: 0, visible: true, src, fit: "fill" },
+        ],
+        groups: undefined,
+      });
+      notify("info", `Replaced the contents of "${el.name}". Its transform and smart filters are kept.`);
+    } catch (error) {
+      notify("error", error instanceof Error ? error.message : "Could not read that image.");
+    }
+  };
+
+  const commands: Pick<
+    MenuCommands,
+    | "convertToSmartObject"
+    | "smartObjectViaCopy"
+    | "editContents"
+    | "replaceContents"
+    | "exportContents"
+    | "resetSmartTransform"
+    | "convertToLayers"
+    | "rasterize"
+    | "filter"
+    | "lastFilter"
+    | "convertForSmartFilters"
+  > = {
+    convertToSmartObject,
+    smartObjectViaCopy: () => selectedSmart && designs.smartObjectViaCopy(selectedSmart.id),
+    editContents: () => editContents(),
+    replaceContents: () => {
+      if (!selectedSmart) return;
+      replaceTarget.current = selectedSmart.id;
+      replaceRef.current?.click();
+    },
+    exportContents: () => {
+      if (!selectedSmart || !smartSource) return;
+      deps.exportDesign({ ...contentDesign(smartSource, design), id: newId(), name: smartSource.name });
+    },
+    resetSmartTransform: () => selectedSmart && smartSource && designs.patchElement(selectedSmart.id, resetTransformPatch(selectedSmart, smartSource)),
+    convertToLayers,
+    rasterize: () => void rasterize(),
+    filter: (kind) => runFilter(kind),
+    lastFilter: () => lastFilter && runFilter(lastFilter.kind, single, lastFilter),
+    convertForSmartFilters: () => {
+      if (!single || isSmartObject(single)) return;
+      if (designs.convertSelectionToSmartObject([single.id])) notify("info", "Converted for smart filters: filters now stay editable.");
+    },
+  };
+
+  const smartPanel: SmartPanelActions | undefined = selectedSmart
+    ? {
+        onEditContents: () => editContents(selectedSmart.id),
+        onViaCopy: () => designs.smartObjectViaCopy(selectedSmart.id),
+        onReplaceContents: commands.replaceContents,
+        onExportContents: commands.exportContents,
+        onResetTransform: commands.resetSmartTransform,
+        onConvertToLayers: convertToLayers,
+        onRasterize: () => void rasterize(selectedSmart),
+        onAddFilter: (kind) => runFilter(kind, selectedSmart),
+        onEditFilter: (fid) => editFilter(selectedSmart.id, fid),
+        onToggleFilter: (fid) => toggleFilter(selectedSmart.id, fid),
+        onRemoveFilter: (fid) => removeFilter(selectedSmart.id, fid),
+      }
+    : undefined;
+
+  const layerListProps = {
+    onEditContents: (id: string) => editContents(id),
+    onSmartFilterToggle: toggleFilter,
+    onSmartFilterEdit: editFilter,
+    onSmartFilterBlending: openBlending,
+    onSmartFilterContextMenu: filterMenu,
+    onSmartFilterMove: reorderFilter,
+    onFilterMaskClick: filterMaskClick,
+  };
+
+  /* ---------- dialogs ---------- */
+
+  const sessionEl = session ? elementById(session.id) : null;
+  const blendingFilter = blending ? smartById(blending.id)?.filters?.find((f) => f.id === blending.filterId) : undefined;
+  const promptEl = prompt ? elementById(prompt.id) : null;
+
+  const dialogs: ReactNode = (
+    <>
+      <input
+        ref={replaceRef}
+        type="file"
+        accept="image/*"
+        hidden
+        aria-label="Replace smart object contents"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void onReplaceFile(file);
+        }}
+      />
+      {session && sessionEl && (
+        <FilterDialog
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={session.target === "smart" ? `Smart filter on "${sessionEl.name}" — the contents stay untouched` : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`}
+          sample={sample}
+          below={below}
+          preview={session.preview}
+          onPreviewChange={(preview) => setSession((s) => (s ? { ...s, preview } : s))}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {blending && blendingFilter && (
+        <SmartFilterBlendingDialog
+          name={filterLabel(blendingFilter.settings)}
+          mode={blending.mode}
+          opacity={blending.opacity}
+          preview={blending.preview}
+          onPreviewChange={(preview) => setBlending((b) => (b ? { ...b, preview } : b))}
+          onChange={(mode, opacity) => setBlending((b) => (b ? { ...b, mode, opacity } : b))}
+          onOk={(mode, opacity) => {
+            const b = blending;
+            setBlending(null);
+            updateFilters(b.id, (filters) => ({ filters: filters.map((f) => (f.id === b.filterId ? { ...f, blendMode: mode, opacity } : f)) }), "smart-filter-blend");
+          }}
+          onCancel={() => setBlending(null)}
+        />
+      )}
+      {prompt && promptEl && (
+        <ConvertForFilterDialog
+          layerKind={kindOfLayer(promptEl)}
+          onCancel={() => setPrompt(null)}
+          onSmart={() => {
+            const p = prompt;
+            setPrompt(null);
+            const id = designs.convertSelectionToSmartObject([p.id]);
+            if (id) setPending({ id, kind: p.kind, type: "smart" });
+          }}
+          onRasterize={() => {
+            const p = prompt;
+            setPrompt(null);
+            const el = elementById(p.id);
+            void rasterize(el).then((raster) => {
+              if (raster) setPending({ id: raster.id, kind: p.kind, type: "raster" });
+            });
+          }}
+        />
+      )}
+    </>
+  );
+
+  return {
+    commands,
+    lastFilter: lastFilter?.kind ?? null,
+    smartSource,
+    applyPreview,
+    layerListProps,
+    smartPanel,
+    dialogs,
+    dialogOpen: !!session || !!blending || !!prompt,
+    busy,
+  };
+};

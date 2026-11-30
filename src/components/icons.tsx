@@ -20,6 +20,8 @@ const Svg = ({ children, size = 16 }: { children: ReactNode; size?: number }) =>
 
 export type IconName =
   | "adjust"
+  | "smart"
+  | "filter"
   | "move"
   | "hand"
   | "zoom"
@@ -290,6 +292,15 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   expand: <path d="M5.5 5.5h5v5h-5z M2 6V2h4 M10 2h4v4 M14 10v4h-4 M6 14H2v-4" />,
+  // A page with the smart object badge in its corner, as Photoshop marks the thumbnail.
+  smart: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="1" />
+      <path d="M9 13.5V9.5h5" />
+      <path d="M10.5 12l1.5-1.5" />
+    </>
+  ),
+  filter: <path d="M2 3h12l-4.5 5.5V13l-3 1.5V8.5z" />,
   server: (
     <>
       <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />

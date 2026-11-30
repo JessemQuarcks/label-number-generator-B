@@ -819,9 +819,115 @@ export type LabelElement =
   | ImageElement
   | ShapeElement
   | RasterElement
-  | AdjustmentElement;
+  | AdjustmentElement
+  | SmartObjectElement;
 
 export type ElementType = LabelElement["type"];
+
+/* -------------------------------------------------------------------------
+ * Smart objects and smart filters
+ * ---------------------------------------------------------------------- */
+
+export type NoiseDistribution = "uniform" | "gaussian";
+
+/** Reduce Noise ▸ Advanced ▸ Per Channel: one colour channel's own settings. */
+export interface ReduceNoiseChannel {
+  /** 0–10 */
+  strength: number;
+  /** 0–100 % */
+  preserveDetails: number;
+}
+
+/**
+ * A filter's settings, as its Photoshop dialog sets them. Lengths (radius)
+ * are in document pixels — 1/300 inch, the editor's print resolution.
+ */
+export type FilterSettings =
+  | {
+      kind: "addNoise";
+      /** 0.1–400 % */
+      amount: number;
+      distribution: NoiseDistribution;
+      monochromatic: boolean;
+      /** The noise pattern. Fixed per filter so the grain doesn't change on every redraw. */
+      seed: number;
+    }
+  | { kind: "despeckle" }
+  | {
+      kind: "dustScratches";
+      /** 1–500 px */
+      radius: number;
+      /** 0–255 levels */
+      threshold: number;
+    }
+  | {
+      kind: "median";
+      /** 1–500 px */
+      radius: number;
+    }
+  | {
+      kind: "reduceNoise";
+      /** 0–10 */
+      strength: number;
+      /** 0–100 % */
+      preserveDetails: number;
+      /** 0–100 % */
+      reduceColorNoise: number;
+      /** 0–100 % */
+      sharpenDetails: number;
+      removeJpegArtifact: boolean;
+      /** Advanced ▸ Per Channel. Optional: unset means every channel at 0. */
+      perChannel?: { red: ReduceNoiseChannel; green: ReduceNoiseChannel; blue: ReduceNoiseChannel };
+    };
+
+export type FilterKind = FilterSettings["kind"];
+
+/**
+ * A filter applied to a smart object. It never touches the contents: the
+ * smart object is redrawn with the filters on top, so each one can be
+ * switched off, re-edited or deleted at any time.
+ */
+export interface SmartFilter {
+  id: string;
+  enabled: boolean;
+  settings: FilterSettings;
+  /** Smart filter blending options: how the filtered result blends with what is beneath it in the stack. */
+  blendMode: BlendMode;
+  /** 0–100 % */
+  opacity: number;
+}
+
+/**
+ * What a smart object holds: the original layers, untouched, laid out on
+ * their own canvas of `width` × `height` mm. Lives on the design and is
+ * shared by every instance pointing at it (Photoshop's linked instances).
+ */
+export interface SmartObjectSource {
+  id: string;
+  name: string;
+  /** mm */
+  width: number;
+  /** mm */
+  height: number;
+  elements: LabelElement[];
+  groups?: LayerGroup[];
+}
+
+/**
+ * A smart object layer. Its box shows the source's contents stretched over
+ * it, so any transform is non-destructive; smart filters apply on top.
+ */
+export interface SmartObjectElement extends ElementBase {
+  type: "smart";
+  /** The SmartObjectSource on the design this instance shows. */
+  sourceId: string;
+  /** Smart filters, bottom (first applied) to top. */
+  filters?: SmartFilter[];
+  /** The "Smart Filters" row's eye: off hides every smart filter at once. Unset means on. */
+  filtersEnabled?: boolean;
+  /** Where the smart filters show (white) or not (black), over the layer box. */
+  filterMask?: LayerMask;
+}
 
 /**
  * A font file embedded in the design. Stored as a data URL so it survives
@@ -861,6 +967,13 @@ export interface LabelDesign {
    * the Home screen. Optional: older saves predate it.
    */
   updatedAt?: number;
+  /** Smart object contents, shared by their instances. Optional: unset means none. */
+  smartObjects?: SmartObjectSource[];
+  /**
+   * Set on the temporary design a smart object's contents open in (Edit
+   * Contents): every change here flows back into that source on the parent.
+   */
+  smartContentOf?: { designId: string; sourceId: string };
 }
 
 export interface PrintSettings {

@@ -24,6 +24,7 @@ export type CategoryId =
   | "border"
   | "group"
   | "adjustment"
+  | "smart"
   | "blending";
 
 export interface Category {
@@ -84,6 +85,12 @@ const CATEGORIES: Record<PropertiesKind, Category[]> = {
     { id: "layer", label: "Layer", icon: "layers" },
     { id: "blending", label: "Blending", icon: "fx" },
     { id: "effects", label: "Effects", icon: "fx" },
+    { id: "arrange", label: "Arrange", icon: "alignHCenter" },
+  ],
+  smart: [
+    { id: "smart", label: "Smart Object", icon: "smart" },
+    { id: "layer", label: "Layer", icon: "layers" },
+    { id: "blending", label: "Blending", icon: "fx" },
     { id: "arrange", label: "Arrange", icon: "alignHCenter" },
   ],
 };

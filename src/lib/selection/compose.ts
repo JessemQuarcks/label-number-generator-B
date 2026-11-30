@@ -22,6 +22,8 @@ import { context2d, loadImage, makeCanvas } from "./pixels";
 import type { Pt } from "../transform";
 import { frameFlips, hasDistort, hasWarp, layerPoint, localToLabel } from "../transform";
 import type { Rgba } from "./wand";
+import { contentDesign, findSource, hasActiveFilters } from "../smartObjects";
+import { peekSmartRender, renderSmartObject } from "../smartRender";
 
 const PT_PER_MM = 72 / 25.4;
 
@@ -36,6 +38,8 @@ export interface ComposeOptions {
   background?: boolean;
   /** Serial number shown by number layers. */
   number?: number;
+  /** Smart object sources already being drawn (internal: stops a source drawing itself). */
+  chain?: string[];
 }
 
 /** CSS filters in mm do not exist on canvas; convert lengths to output px. */
@@ -102,11 +106,18 @@ const wrap = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): st
   return lines;
 };
 
-/** Draw one layer, unrotated, into a canvas the size of its box (or frame). */
+/**
+ * Draw one layer, unrotated, into a canvas the size of its box (or frame).
+ * `bare` leaves out its mask, effects and opacity — the layer's own pixels,
+ * for rasterising it.
+ */
 const drawLayer = async (
   el: LabelElement,
   pxPerMm: number,
-  number: number
+  number: number,
+  design: LabelDesign,
+  chain: string[] = [],
+  bare = false
 ): Promise<{ canvas: HTMLCanvasElement; frame: Rect } | null> => {
   const box: Rect = { x: el.x, y: el.y, width: el.width, height: el.height };
   const canvas = makeCanvas(box.width * pxPerMm, box.height * pxPerMm);
@@ -216,6 +227,28 @@ const drawLayer = async (
       }
       break;
     }
+    case "smart": {
+      const source = findSource(design.smartObjects, el.sourceId);
+      if (!source || chain.includes(source.id)) return null;
+      if (hasActiveFilters(el)) {
+        // The filtered picture, rendered (or waited for) at print size.
+        const url = peekSmartRender(el, design, number) ?? (await renderSmartObject(el, design, number));
+        const img = url ? await loadImage(url) : null;
+        if (img) {
+          cctx.drawImage(img, 0, 0, W, H);
+          break;
+        }
+      }
+      const inner = await composeCanvas(contentDesign(source, design), {
+        pxPerMm: W / source.width,
+        background: false,
+        number,
+        chain: [...chain, source.id],
+      });
+      if (!inner) return null;
+      cctx.drawImage(inner, 0, 0, W, H);
+      break;
+    }
     case "text":
     case "number": {
       const t = el.typography;
@@ -237,6 +270,8 @@ const drawLayer = async (
       break;
     }
   }
+
+  if (bare) return { canvas: content, frame: maskFrame(el) };
 
   // Non-image layers carry their mask over the element box.
   if (el.type !== "image" && el.mask?.enabled && el.mask.src) {
@@ -325,7 +360,7 @@ export const composeCanvas = async (design: LabelDesign, opts: ComposeOptions): 
     const el = design.elements[i];
     if (!isEffectivelyVisible(el, design.groups)) continue;
     if (opts.include && !opts.include(el, i)) continue;
-    const layer = await drawLayer(el, pxPerMm, number);
+    const layer = await drawLayer(el, pxPerMm, number, design, opts.chain);
     if (!layer) continue;
     ctx.save();
     const mode = el.layerStyle?.blendMode;
@@ -355,6 +390,24 @@ export const composeCanvas = async (design: LabelDesign, opts: ComposeOptions): 
     ctx.restore();
   }
   return out;
+};
+
+/**
+ * One layer's own pixels over its box, untransformed and without its mask,
+ * effects or opacity (those stay on the layer) — what rasterising it keeps.
+ * Images are drawn over their visible (cropped) box.
+ */
+export const layerPixels = async (el: LabelElement, design: LabelDesign, pxPerMm: number, number = 1): Promise<Rgba | null> => {
+  const layer = await drawLayer(el, pxPerMm, number, design, [], true);
+  if (!layer) return null;
+  const ctx = context2d(layer.canvas);
+  if (!ctx) return null;
+  try {
+    const data = ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height);
+    return { width: layer.canvas.width, height: layer.canvas.height, data: data.data };
+  } catch {
+    return null;
+  }
 };
 
 /** Render to RGBA pixels. */

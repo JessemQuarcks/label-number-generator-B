@@ -132,6 +132,71 @@ non-destructive and prints exactly as shown.
   a pixel layer) — it never deletes the layer. Ctrl+J copies the selected pixels to
   a new masked layer.
 
+## Smart objects & smart filters
+
+A smart object keeps the original layers untouched inside it, so everything done to
+it can be changed or undone later — exactly as in Photoshop.
+
+- **Layer ▸ Smart Objects ▸ Convert to Smart Object** (also on the layer's right-click
+  menu) puts the selected layers or groups — any kind, any number — inside one smart
+  object layer, where the topmost of them was. **Filter ▸ Convert for Smart Filters**
+  does the same for one layer.
+- **Transforms are non-destructive.** Scale, rotate, skew, distort or warp a smart object
+  as often as you like: its contents are redrawn from the originals each time, never
+  resampled. **Reset Transform** brings back the original size, upright and unmirrored.
+- **Edit Contents** (or double-click the layer's icon) opens the original layers in a
+  tab of their own. Every change there updates the smart object at once, and undoes
+  with it; close the tab when you are done.
+- **Getting the original back:** **Convert to Layers** takes the layers back out, in a
+  group, with the smart object's position, scale, rotation and flips applied (it asks
+  first if smart filters, a layer style or a mask would be lost). **Rasterize** turns
+  the smart object into a pixel layer, with its smart filters baked in.
+- **Linked instances:** duplicating a smart object (Ctrl+D) makes an instance that shares
+  its contents — edit one and they all change. **New Smart Object via Copy** makes an
+  independent copy. **Replace Contents…** swaps in an image (instances keep their
+  transform and filters); **Export Contents…** saves the contents as a design file.
+
+### Smart filters
+
+A filter run on a smart object becomes a *smart filter*. It is listed under the layer
+in the Layers panel and never touches the contents:
+
+- each filter has its own eye; the **Smart Filters** row's eye switches them all off;
+- double-click a filter to change its settings; the sliders button sets its **blending
+  options** (mode and opacity);
+- drag filters to reorder them (they apply bottom to top); right-click for Edit, Disable,
+  Delete, Clear Smart Filters and the filter mask;
+- the **filter mask** decides where the filters show. Running a filter with a pixel
+  selection active makes the mask from the selection (or add one from the right-click
+  menu). Shift-click its thumbnail to turn it off, Ctrl-click to load it as a selection.
+
+On a pixel layer or an image, a filter changes the pixels (inside the selection only,
+if there is one); undo brings them back. On type, shapes and fill layers the editor asks
+first — **Convert to Smart Object** (filter stays editable) or **Rasterize**.
+
+### Filter ▸ Noise
+
+All of Photoshop's noise filters, with their settings. Radii are in document pixels
+(1/300 inch), so a filter covers the same distance on paper at any layer size.
+
+| Filter | Settings |
+| --- | --- |
+| **Add Noise…** | Amount 0.1–400 %, Distribution Uniform / Gaussian, Monochromatic |
+| **Despeckle** | none — blurs everything except edges |
+| **Dust & Scratches…** | Radius 1–500 px, Threshold 0–255 levels |
+| **Median…** | Radius 1–500 px |
+| **Reduce Noise…** | Basic: Strength 0–10, Preserve Details, Reduce Color Noise, Sharpen Details, Remove JPEG Artifact. Advanced ▸ Per Channel: Strength and Preserve Details for Red, Green and Blue |
+
+Each dialog has a 100 % preview square, a **Preview** checkbox for the canvas, and
+**Reset** to Photoshop's defaults; it reopens with the settings you used last.
+**Filter ▸ Last Filter** (Ctrl+Alt+F) runs the last filter again with the same settings.
+Add Noise keeps its grain fixed per filter, so a smart filter looks the same on every
+redraw and print.
+
+Filters run in a Web Worker at print resolution. Filtered smart objects are drawn from
+the label's own HTML (fonts, layer styles and all) through an SVG `foreignObject`;
+where a browser refuses that, the canvas compositor the selection tools use stands in.
+
 ## Generative editing
 
 Results land on **new layers** carrying the selection as their mask, so they can be
@@ -199,6 +264,14 @@ src/lib/selection/   pixel selection engine (pure TypeScript, unit tested)
   compose.ts           renders the label/layers to pixels for analysis and AI input
   useSelection.ts      selection state, tool gestures, AI selection commands
 src/lib/masks.ts     layer masks: geometry (rotation, crop, flips), CSS, storage
+src/lib/smartObjects.ts  smart objects: convert, linked sources, Convert to Layers, contents tabs (pure)
+src/lib/smartRender.ts   filtered smart objects: rasterise contents, run filters, cache by identity
+src/lib/filterOps.ts     filters on layers (smart or destructive), filter masks, Rasterize
+src/lib/filters/
+  noise.ts             Add Noise, Despeckle, Dust & Scratches, Median, Reduce Noise (pure)
+  blend.ts             blend modes and mask mixing on pixels
+  index.ts             the filter catalogue, defaults, and the filter stack
+  runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
 src/lib/layerOps.ts  selection × layer operations (mask from selection, Ctrl+J, …)
 src/lib/ai/
   types.ts             capabilities, request/response shapes, the AiProvider interface

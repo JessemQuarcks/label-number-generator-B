@@ -36,6 +36,17 @@ import {
 import type { HistoryMemory, HistoryStacks } from "./scratch/pager";
 import { hasTokens, HistoryPager, pageIn } from "./scratch/pager";
 import type { ScratchStore } from "./scratch/store";
+import {
+  cloneSource,
+  convertToLayers,
+  convertToSmartObject,
+  findSource,
+  isSmartObject,
+  openContentsDesign,
+  propagateContentEdits,
+  pruneSources,
+} from "./smartObjects";
+import type { SmartObjectSource } from "../types";
 
 const initialState = (): AppState => {
   const restored = loadState();
@@ -273,11 +284,14 @@ export const useDesigns = (scratch?: ScratchStore) => {
     (updater: (design: LabelDesign) => LabelDesign, key: string) => {
       record(key);
       const at = Date.now();
-      setState((prev) => ({
-        ...prev,
+      setState((prev) => {
         // Stamped on every change, for "last edited" on the Home screen.
-        designs: prev.designs.map((d) => (d.id === prev.activeId ? { ...updater(d), updatedAt: at } : d)),
-      }));
+        const designs = prev.designs.map((d) => (d.id === prev.activeId ? { ...updater(d), updatedAt: at } : d));
+        const active = designs.find((d) => d.id === prev.activeId);
+        // Editing a smart object's contents: the change reaches the document
+        // (and every instance) at once, in the same undo step.
+        return { ...prev, designs: active?.smartContentOf ? propagateContentEdits(designs, active.id) : designs };
+      });
     },
     [record]
   );
@@ -295,7 +309,8 @@ export const useDesigns = (scratch?: ScratchStore) => {
         const next = op({ elements: design.elements, groups: design.groups ?? [] });
         const { groups: _old, ...rest } = design;
         void _old;
-        return { ...rest, elements: next.elements, ...(next.groups.length ? { groups: next.groups } : {}) };
+        // Contents nothing points at any more (a deleted smart object) go too.
+        return pruneSources({ ...rest, elements: next.elements, ...(next.groups.length ? { groups: next.groups } : {}) });
       }, key),
     [updateActive]
   );
@@ -484,6 +499,217 @@ export const useDesigns = (scratch?: ScratchStore) => {
     [updateActive]
   );
 
+  /* ---- smart objects ------------------------------------------------------ */
+
+  /** A pool of ids made outside an updater, so a double-invoked updater makes the same ones. */
+  const idPool = () => {
+    const pool: string[] = Array.from({ length: 400 }, () => newId());
+    let used = 0;
+    return () => pool[used++] ?? newId();
+  };
+
+  /** Layer ▸ Smart Objects ▸ Convert to Smart Object. Returns the new layer's id. */
+  const convertSelectionToSmartObject = useCallback(
+    (ids: string[], name?: string): string | null => {
+      const design = activeDesign;
+      if (!design) return null;
+      const makeId = idPool();
+      const preview = convertToSmartObject(
+        { elements: design.elements, groups: design.groups ?? [], smartObjects: design.smartObjects ?? [] },
+        ids,
+        makeId,
+        name
+      );
+      if (!preview) return null;
+      updateActive((d) => {
+        const { groups: _g, ...rest } = d;
+        void _g;
+        return {
+          ...rest,
+          elements: preview.elements,
+          ...(preview.groups.length ? { groups: preview.groups } : {}),
+          smartObjects: preview.smartObjects,
+        };
+      }, `smart-convert:${preview.id}`);
+      setSelectedIds([preview.id]);
+      return preview.id;
+    },
+    [activeDesign, updateActive]
+  );
+
+  /**
+   * Layer ▸ Smart Objects ▸ New Smart Object via Copy: a copy with contents
+   * of its own, not linked to the original.
+   */
+  const smartObjectViaCopy = useCallback(
+    (id: string): string | null => {
+      const design = activeDesign;
+      const el = design?.elements.find((e) => e.id === id);
+      if (!design || !isSmartObject(el)) return null;
+      if (design.elements.length >= MAX_ELEMENTS) return null;
+      const makeId = idPool();
+      const clone = cloneSource(design.smartObjects ?? [], el.sourceId, makeId);
+      if (!clone) return null;
+      const copyId = makeId();
+      updateActive((d) => {
+        const at = d.elements.findIndex((e) => e.id === id);
+        const copy = { ...el, id: copyId, name: `${el.name} copy`, sourceId: clone.id };
+        return {
+          ...d,
+          elements: [...d.elements.slice(0, at + 1), copy, ...d.elements.slice(at + 1)],
+          smartObjects: [...(d.smartObjects ?? []), ...clone.added],
+        };
+      }, `smart-copy:${copyId}`);
+      setSelectedIds([copyId]);
+      return copyId;
+    },
+    [activeDesign, updateActive]
+  );
+
+  /** Layer ▸ Smart Objects ▸ Convert to Layers. Returns the group the layers come back in. */
+  const smartObjectToLayers = useCallback(
+    (id: string): string | null => {
+      const design = activeDesign;
+      if (!design) return null;
+      const makeId = idPool();
+      const next = convertToLayers(
+        { elements: design.elements, groups: design.groups ?? [], smartObjects: design.smartObjects ?? [] },
+        id,
+        makeId
+      );
+      if (!next) return null;
+      if (next.elements.length > MAX_ELEMENTS) return null;
+      updateActive((d) => {
+        const { groups: _g, ...rest } = d;
+        void _g;
+        return pruneSources({
+          ...rest,
+          elements: next.elements,
+          ...(next.groups.length ? { groups: next.groups } : {}),
+          smartObjects: next.smartObjects,
+        });
+      }, `smart-unpack:${id}`);
+      setSelectedIds([next.groupId]);
+      return next.groupId;
+    },
+    [activeDesign, updateActive]
+  );
+
+  /**
+   * Replace a source's contents (Replace Contents…): every linked instance
+   * changes. If the size changes, each instance keeps its scale, so its box
+   * grows or shrinks with the new contents.
+   */
+  const replaceSmartSource = useCallback(
+    (sourceId: string, patch: Partial<Omit<SmartObjectSource, "id">>) =>
+      updateActive((d) => {
+        const old = (d.smartObjects ?? []).find((s) => s.id === sourceId);
+        if (!old) return d;
+        const next = { ...old, ...patch };
+        const kx = next.width / old.width;
+        const ky = next.height / old.height;
+        const resize = (els: LabelElement[]) =>
+          els.map((e) =>
+            isSmartObject(e) && e.sourceId === sourceId && (kx !== 1 || ky !== 1)
+              ? { ...e, x: e.x + (e.width - e.width * kx) / 2, y: e.y + (e.height - e.height * ky) / 2, width: e.width * kx, height: e.height * ky }
+              : e
+          );
+        return {
+          ...d,
+          elements: resize(d.elements),
+          smartObjects: (d.smartObjects ?? []).map((s) => (s.id === sourceId ? next : { ...s, elements: resize(s.elements) })),
+        };
+      }, `smart-replace:${sourceId}:${Date.now()}`),
+    [updateActive]
+  );
+
+  /**
+   * Patch a layer from its current state — safe to call right after another
+   * change in the same tick (a smart object that was just created).
+   */
+  const updateElement = useCallback(
+    (id: string, fn: (el: LabelElement) => Partial<LabelElement> | null, key: string) =>
+      updateActive(
+        (d) => ({
+          ...d,
+          elements: d.elements.map((e) => {
+            if (e.id !== id) return e;
+            const patch = fn(e);
+            return patch ? ({ ...e, ...patch } as LabelElement) : e;
+          }),
+        }),
+        `${key}:${id}`
+      ),
+    [updateActive]
+  );
+
+  /** Swap a layer for another one in place (Rasterize), keeping its id and place. */
+  const replaceElement = useCallback(
+    (id: string, element: LabelElement, key = "replace") =>
+      updateActive(
+        (d) => pruneSources({ ...d, elements: d.elements.map((e) => (e.id === id ? ({ ...element, id } as LabelElement) : e)) }),
+        `${key}:${id}:${Date.now()}`
+      ),
+    [updateActive]
+  );
+
+  /**
+   * Edit Contents: open the smart object's contents in a tab of their own.
+   * Returns the tab's design id. An already open one is reused.
+   */
+  const openSmartContents = useCallback(
+    (id: string): string | null => {
+      const design = activeDesign;
+      const el = design?.elements.find((e) => e.id === id);
+      if (!design || !isSmartObject(el)) return null;
+      const source = findSource(design.smartObjects, el.sourceId);
+      if (!source) return null;
+      const open = stateRef.current.designs.find(
+        (d) => d.smartContentOf?.designId === design.id && d.smartContentOf.sourceId === source.id
+      );
+      if (open) {
+        setState((prev) => ({ ...prev, activeId: open.id }));
+        setSelectedIds([]);
+        return open.id;
+      }
+      if (stateRef.current.designs.length >= MAX_DESIGNS) return null;
+      const contents = openContentsDesign(design, source, newId());
+      // Opening contents isn't an edit: nothing to undo.
+      setState((prev) => ({ ...prev, designs: [...prev.designs, contents], activeId: contents.id }));
+      setSelectedIds([]);
+      return contents.id;
+    },
+    [activeDesign]
+  );
+
+  /** Close a contents tab. Its edits are already on the document; this just drops the tab. */
+  const closeSmartContents = useCallback((id: string) => {
+    setState((prev) => {
+      const tab = prev.designs.find((d) => d.id === id);
+      if (!tab?.smartContentOf) return prev;
+      // Contents opened from inside these contents close with them.
+      const gone = new Set([id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const d of prev.designs) {
+          if (d.smartContentOf && gone.has(d.smartContentOf.designId) && !gone.has(d.id)) {
+            gone.add(d.id);
+            grew = true;
+          }
+        }
+      }
+      const designs = prev.designs.filter((d) => !gone.has(d.id));
+      const parent = designs.find((d) => d.id === tab.smartContentOf?.designId);
+      return {
+        ...prev,
+        designs,
+        activeId: gone.has(prev.activeId ?? "") ? parent?.id ?? designs[0]?.id ?? null : prev.activeId,
+      };
+    });
+    setSelectedIds([]);
+  }, []);
+
   /** Move a layer or group one step through the stacking order, within its group. */
   const reorderElement = useCallback(
     (id: string, direction: -1 | 1) =>
@@ -549,7 +775,8 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setState((prev) => {
         // Never leave the app with nothing to edit.
         if (prev.designs.length <= 1) return prev;
-        const designs = prev.designs.filter((d) => d.id !== id);
+        // Contents opened from this design close with it.
+        const designs = prev.designs.filter((d) => d.id !== id && d.smartContentOf?.designId !== id);
         return {
           ...prev,
           designs,
@@ -640,6 +867,14 @@ export const useDesigns = (scratch?: ScratchStore) => {
     patchGroup,
     moveLayers,
     updateEffects,
+    convertSelectionToSmartObject,
+    smartObjectViaCopy,
+    smartObjectToLayers,
+    replaceSmartSource,
+    updateElement,
+    replaceElement,
+    openSmartContents,
+    closeSmartContents,
     setSelectedId,
     selectElement,
     setSelection,

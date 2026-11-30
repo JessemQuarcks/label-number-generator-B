@@ -23,6 +23,10 @@ import { TRANSFORM_MODES } from "./freeTransform";
 import type { WarpStyle } from "../types";
 import { WARP_STYLES } from "./transform";
 import type { MemoryTab } from "./memory";
+import type { FilterKind, SmartObjectSource } from "../types";
+import { FILTER_DEFS, filterLabel } from "./filters";
+import { filterTarget } from "./filterOps";
+import { isSmartTransformed } from "./smartObjects";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -146,6 +150,25 @@ export interface MenuCommands {
   generateImage: () => void;
   /** Hardware-based model recommendations, downloads and setup. */
   aiModels: () => void;
+
+  // Smart objects (Layer ▸ Smart Objects).
+  convertToSmartObject: () => void;
+  smartObjectViaCopy: () => void;
+  editContents: () => void;
+  replaceContents: () => void;
+  exportContents: () => void;
+  resetSmartTransform: () => void;
+  convertToLayers: () => void;
+  /** Layer ▸ Rasterize: the selected layer as a pixel layer. */
+  rasterize: () => void;
+
+  // Filters (Filter menu).
+  /** Run a filter on the selected layer: a smart filter on a smart object, on the pixels otherwise. */
+  filter: (kind: FilterKind) => void;
+  /** Filter ▸ Last Filter: the last filter again, with the same settings. */
+  lastFilter: () => void;
+  /** Filter ▸ Convert for Smart Filters. */
+  convertForSmartFilters: () => void;
 }
 
 export interface MenuContext {
@@ -173,6 +196,10 @@ export interface MenuContext {
   aiCan: (capability: Capability) => boolean;
   /** The layer whose mask the brush is painting on. */
   maskTarget: string | null;
+  /** The selected smart object's contents, if a smart object is selected. */
+  smartSource?: SmartObjectSource | null;
+  /** The last filter run, for Filter ▸ Last Filter. */
+  lastFilter?: FilterKind | null;
 }
 
 const sep: MenuEntry = { kind: "separator" };
@@ -437,6 +464,118 @@ export const layerPickerItems = (
         })),
       ];
 
+const ALT = isMac ? "⌥" : "Alt+";
+
+/** Layer ▸ Smart Objects. */
+export const smartObjectItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd, selected, selectedCount, groupSelected } = ctx;
+  const smart = selectedCount === 1 && selected?.type === "smart" ? selected : null;
+  const canConvert = selectedCount > 0 || groupSelected;
+  return [
+    { label: "Convert to Smart Object", onSelect: cmd.convertToSmartObject, disabled: !canConvert },
+    { label: "New Smart Object via Copy", onSelect: cmd.smartObjectViaCopy, disabled: !smart },
+    sep,
+    { label: "Edit Contents", onSelect: cmd.editContents, disabled: !smart },
+    { label: "Replace Contents…", onSelect: cmd.replaceContents, disabled: !smart },
+    { label: "Export Contents…", onSelect: cmd.exportContents, disabled: !smart },
+    sep,
+    {
+      label: "Reset Transform",
+      onSelect: cmd.resetSmartTransform,
+      disabled: !smart || !isSmartTransformed(smart, ctx.smartSource ?? null),
+    },
+    { label: "Convert to Layers", onSelect: cmd.convertToLayers, disabled: !smart },
+    { label: "Rasterize", onSelect: cmd.rasterize, disabled: !smart },
+  ];
+};
+
+/** Layer ▸ Rasterize: each kind of layer that has no pixels of its own. */
+export const rasterizeItems = (ctx: MenuContext): MenuEntry[] => {
+  const el = ctx.selectedCount === 1 ? ctx.selected : null;
+  const t = el?.type;
+  const fill = el?.type === "adjustment" && !isAdjustmentLayer(el);
+  return [
+    { label: "Type", onSelect: ctx.cmd.rasterize, disabled: t !== "text" && t !== "number" },
+    { label: "Shape", onSelect: ctx.cmd.rasterize, disabled: t !== "shape" },
+    { label: "Fill Content", onSelect: ctx.cmd.rasterize, disabled: !fill },
+    { label: "Smart Object", onSelect: ctx.cmd.rasterize, disabled: t !== "smart" },
+    sep,
+    {
+      label: "Layer",
+      onSelect: ctx.cmd.rasterize,
+      disabled: !el || !(t === "text" || t === "number" || t === "shape" || t === "smart" || fill),
+    },
+  ];
+};
+
+/** The Filter menu. */
+export const filterItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd } = ctx;
+  const el = ctx.selectedCount === 1 ? ctx.selected : null;
+  const target = filterTarget(el);
+  const none = target === "none";
+  return [
+    {
+      label: ctx.lastFilter ? `Last Filter (${filterLabel(ctx.lastFilter)})` : "Last Filter",
+      shortcut: `${MOD}${ALT}F`,
+      onSelect: cmd.lastFilter,
+      disabled: !ctx.lastFilter || none,
+    },
+    sep,
+    {
+      label: "Convert for Smart Filters",
+      onSelect: cmd.convertForSmartFilters,
+      disabled: !el || target === "smart" || none,
+    },
+    sep,
+    {
+      kind: "submenu",
+      label: "Noise",
+      disabled: none,
+      items: FILTER_DEFS.filter((d) => d.group === "noise").map((d) => ({
+        label: d.hasDialog ? `${d.label}…` : d.label,
+        onSelect: () => cmd.filter(d.kind),
+      })),
+    },
+  ];
+};
+
+/** Right-click on a smart filter row (or, with no filter, on the "Smart Filters" row). */
+export const buildSmartFilterMenu = (
+  actions: {
+    blending?: () => void;
+    edit?: () => void;
+    toggle?: () => void;
+    remove?: () => void;
+    toggleAll: () => void;
+    toggleMask: () => void;
+    addMask: () => void;
+    deleteMask: () => void;
+    invertMask: () => void;
+    clear: () => void;
+  },
+  state: { enabled?: boolean; allEnabled: boolean; hasMask: boolean; maskEnabled: boolean }
+): MenuEntry[] => [
+  ...(actions.edit
+    ? [
+        { label: "Edit Smart Filter Blending Options…", onSelect: actions.blending ?? (() => {}) },
+        { label: "Edit Smart Filter…", onSelect: actions.edit },
+        { label: state.enabled ? "Disable Smart Filter" : "Enable Smart Filter", onSelect: actions.toggle ?? (() => {}) },
+        { label: "Delete Smart Filter", onSelect: actions.remove ?? (() => {}), danger: true },
+        sep,
+      ]
+    : [{ label: state.allEnabled ? "Disable Smart Filters" : "Enable Smart Filters", onSelect: actions.toggleAll }, sep]),
+  ...(state.hasMask
+    ? [
+        { label: state.maskEnabled ? "Disable Filter Mask" : "Enable Filter Mask", onSelect: actions.toggleMask },
+        { label: "Invert Filter Mask", onSelect: actions.invertMask },
+        { label: "Delete Filter Mask", onSelect: actions.deleteMask },
+      ]
+    : [{ label: "Add Filter Mask (from the selection, if any)", onSelect: actions.addMask }]),
+  sep,
+  { label: "Clear Smart Filters", onSelect: actions.clear, danger: true },
+];
+
 /** The Select menu. */
 const selectItems = (ctx: MenuContext): MenuEntry[] => {
   const { cmd, hasPixelSelection } = ctx;
@@ -577,6 +716,9 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group, disabled: nothing },
         { label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
         sep,
+        { kind: "submenu", label: "Smart Objects", items: smartObjectItems(ctx) },
+        { kind: "submenu", label: "Rasterize", items: rasterizeItems(ctx), disabled: selectedCount !== 1 },
+        sep,
         ...effectItems(ctx),
         { label: "Blending options…", onSelect: () => cmd.blendingOptions(), disabled: selectedCount !== 1 },
         { label: "Layer properties…", onSelect: () => cmd.properties(), disabled: selectedCount !== 1 },
@@ -596,6 +738,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
       ],
     },
     { label: "Select", items: selectItems(ctx) },
+    { label: "Filter", items: filterItems(ctx) },
     {
       label: "View",
       items: [
@@ -680,6 +823,22 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
       typeItems.push({ kind: "submenu", label: "Image", items: imageItems(ctx) }, sep);
     } else if (selected.type === "raster") {
       typeItems.push(...effectItems(ctx), sep, ...generativeLayerItems(ctx), sep);
+    } else if (selected.type === "smart") {
+      typeItems.push(
+        { label: "Edit Contents", onSelect: cmd.editContents },
+        { label: "New Smart Object via Copy", onSelect: cmd.smartObjectViaCopy },
+        { label: "Replace Contents…", onSelect: cmd.replaceContents },
+        { label: "Export Contents…", onSelect: cmd.exportContents },
+        {
+          label: "Reset Transform",
+          onSelect: cmd.resetSmartTransform,
+          disabled: !isSmartTransformed(selected, ctx.smartSource ?? null),
+        },
+        { label: "Convert to Layers", onSelect: cmd.convertToLayers },
+        { label: "Rasterize Layer", onSelect: cmd.rasterize },
+        { kind: "submenu", label: "Filter", items: filterItems(ctx) },
+        sep
+      );
     } else if (selected.type === "adjustment") {
       typeItems.push(
         { label: "Edit adjustment…", onSelect: () => cmd.properties("adjustment") },
@@ -688,6 +847,17 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
           : []),
         sep
       );
+    }
+    const kindOfLayer = selected.type;
+    const fillLayer = selected.type === "adjustment" && !isAdjustmentLayer(selected);
+    if (kindOfLayer === "text" || kindOfLayer === "number" || kindOfLayer === "shape" || fillLayer) {
+      typeItems.push({
+        label: kindOfLayer === "shape" ? "Rasterize Shape" : fillLayer ? "Rasterize Fill" : "Rasterize Type",
+        onSelect: cmd.rasterize,
+      });
+    }
+    if (selected.type === "image" || selected.type === "raster") {
+      typeItems.push({ kind: "submenu", label: "Filter", items: filterItems(ctx) });
     }
     typeItems.push(
       { label: "Blending options…", onSelect: () => cmd.blendingOptions() },
@@ -716,6 +886,7 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
     sep,
     { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group },
     ...(groupSelected ? [{ label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup }] : []),
+    ...(selected?.type === "smart" && !multi ? [] : [{ label: "Convert to Smart Object", onSelect: cmd.convertToSmartObject }]),
     sep,
     { kind: "submenu", label: "Arrange", items: arrangeItems(ctx, false) },
     ...(multi
