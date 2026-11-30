@@ -830,6 +830,27 @@ export type ElementType = LabelElement["type"];
 
 export type NoiseDistribution = "uniform" | "gaussian";
 
+export type RadialBlurMethod = "spin" | "zoom";
+export type RadialBlurQuality = "draft" | "good" | "best";
+export type SmartBlurQuality = "low" | "medium" | "high";
+export type SmartBlurMode = "normal" | "edgeOnly" | "overlayEdge";
+/** Lens Blur's depth map: none (even blur) or the layer's transparency. */
+export type LensBlurDepthSource = "none" | "transparency";
+/** The kernels Shape Blur offers. */
+export type ShapeBlurShape =
+  | "circle"
+  | "ring"
+  | "square"
+  | "frame"
+  | "diamond"
+  | "triangle"
+  | "hexagon"
+  | "star"
+  | "burst"
+  | "cross"
+  | "heart"
+  | "crescent";
+
 /** Reduce Noise ▸ Advanced ▸ Per Channel: one colour channel's own settings. */
 export interface ReduceNoiseChannel {
   /** 0–10 */
@@ -878,6 +899,84 @@ export type FilterSettings =
       removeJpegArtifact: boolean;
       /** Advanced ▸ Per Channel. Optional: unset means every channel at 0. */
       perChannel?: { red: ReduceNoiseChannel; green: ReduceNoiseChannel; blue: ReduceNoiseChannel };
+    }
+  // Filter ▸ Blur
+  | { kind: "average" }
+  | { kind: "blur" }
+  | { kind: "blurMore" }
+  | {
+      kind: "boxBlur";
+      /** 1–2000 px */
+      radius: number;
+    }
+  | {
+      kind: "gaussianBlur";
+      /** 0.1–1000 px */
+      radius: number;
+    }
+  | {
+      kind: "lensBlur";
+      depthSource: LensBlurDepthSource;
+      /** 0–255: the depth that stays sharp. */
+      focalDistance: number;
+      invertDepth: boolean;
+      /** Iris shape, by number of blades: 3 (triangle) – 8 (octagon). */
+      blades: number;
+      /** 0–100 px */
+      radius: number;
+      /** 0–100 */
+      bladeCurvature: number;
+      /** 0–360° */
+      rotation: number;
+      /** Specular highlights: 0–100 */
+      brightness: number;
+      /** Specular highlights: 0–255 levels */
+      threshold: number;
+      /** 0–100 % */
+      noiseAmount: number;
+      noiseDistribution: NoiseDistribution;
+      noiseMonochromatic: boolean;
+      /** The noise pattern, fixed per filter. */
+      seed: number;
+    }
+  | {
+      kind: "motionBlur";
+      /** −360…360°, anticlockwise from horizontal */
+      angle: number;
+      /** 1–2000 px */
+      distance: number;
+    }
+  | {
+      kind: "radialBlur";
+      /** 1–100 */
+      amount: number;
+      method: RadialBlurMethod;
+      quality: RadialBlurQuality;
+      /** Blur centre, 0–1 across and down the layer. */
+      centerX: number;
+      centerY: number;
+    }
+  | {
+      kind: "shapeBlur";
+      /** 5–1000 px */
+      radius: number;
+      shape: ShapeBlurShape;
+    }
+  | {
+      kind: "smartBlur";
+      /** 0.1–100 px */
+      radius: number;
+      /** 0.1–100 levels */
+      threshold: number;
+      quality: SmartBlurQuality;
+      mode: SmartBlurMode;
+    }
+  | {
+      kind: "surfaceBlur";
+      /** 1–100 px */
+      radius: number;
+      /** 2–255 levels */
+      threshold: number;
     };
 
 export type FilterKind = FilterSettings["kind"];

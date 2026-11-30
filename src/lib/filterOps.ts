@@ -22,17 +22,18 @@ import type {
   SmartFilter,
   SmartObjectElement,
 } from "../types";
-import { applyFilterStack } from "./filters";
+import { applyFilterStack, filterReach } from "./filters";
+import { padPixels, touchesEdge } from "./filters/blur";
 import { runFilters } from "./filters/runner";
 import { fullFrame } from "./imageEdit";
 import { maskFromPixels, maskFrame, maskPixelSize, selectionToMaskPixels } from "./masks";
 import { NO_BORDER } from "./defaults";
-import { rasterPixelSize } from "./raster";
+import { RASTER_MAX_PX, rasterPixelSize } from "./raster";
 import type { Selection } from "./selection/mask";
 import { isEmptySelection, sampleGray } from "./selection/mask";
 import { decodeToRgba, encodeRgbaPng } from "./selection/pixels";
 import { isAdjustmentLayer } from "./adjustments";
-import { ensureSmartRenders, DOC_PX_PER_MM, rasterizeDesign } from "./smartRender";
+import { ensureSmartRenders, DOC_PX_PER_MM, rasterizeDesign, smartBleed } from "./smartRender";
 import { newId } from "./units";
 
 /** How a filter can reach a layer. */
@@ -99,31 +100,65 @@ const maskSize = (el: LabelElement) => maskPixelSize(maskFrame(el));
  * ---------------------------------------------------------------------- */
 
 /** Buffer pixels per document pixel for a layer's bitmap. */
-const pxScaleOf = (el: RasterElement | ImageElement, width: number) => {
+export const pxScaleOf = (el: RasterElement | ImageElement, width: number) => {
   const mm = el.type === "image" ? fullFrame(el).width : el.width;
   return width / Math.max(mm * DOC_PX_PER_MM, 1e-6);
 };
 
+/** A layer whose box can simply be made bigger around its centre: nothing on it is tied to the box's size. */
+const canGrow = (el: LabelElement) => !el.mask && !el.distort && !el.warp;
+
 /**
- * Filter a pixel layer or image in place. Returns the new picture (a PNG),
- * or null when its pixels can't be read here.
+ * How many pixels to add around a pixel layer so a blur can spread past
+ * its edge, as a blurred layer does in Photoshop — zero when the filter
+ * doesn't spread, nothing is drawn near the edge, or the layer can't grow.
+ */
+const growthFor = (el: RasterElement | ImageElement, img: { width: number; height: number; data: Uint8ClampedArray }, settings: FilterSettings, pxScale: number) => {
+  if (el.type !== "raster" || !canGrow(el)) return 0;
+  const reach = Math.ceil(filterReach(settings, pxScale, img.width, img.height));
+  if (reach <= 0 || !touchesEdge(img, reach)) return 0;
+  const room = Math.floor((RASTER_MAX_PX - Math.max(img.width, img.height)) / 2);
+  return Math.max(0, Math.min(reach, room));
+};
+
+/**
+ * Filter a pixel layer or image in place. Returns what changes on the
+ * layer — the new picture (a PNG) and, where a blur spread past the edge
+ * of a pixel layer, its larger box — or null when its pixels can't be
+ * read here.
  */
 export const filterLayerPixels = async (
   el: RasterElement | ImageElement,
   settings: FilterSettings,
   sel: Selection | null
-): Promise<string | null> => {
+): Promise<Partial<RasterElement> | null> => {
   if (!el.src) return null;
   const img = el.type === "raster" ? await decodeToRgba(el.src, el.pxWidth, el.pxHeight) : await decodeToRgba(el.src);
   if (!img) return null;
   const mask = sel && !isEmptySelection(sel) ? selectionOnPixels(el, sel, img.width, img.height) : null;
+  const pxScale = pxScaleOf(el, img.width);
+  // Inside a selection the result stays inside it; otherwise a blur may need room.
+  const pad = mask ? 0 : growthFor(el, img, settings, pxScale);
   const out = await runFilters({
-    img,
+    img: padPixels(img, pad),
     stack: [{ settings, blendMode: "normal", opacity: 100 }],
     mask,
-    pxScale: pxScaleOf(el, img.width),
+    pxScale,
+    pad,
   });
-  return encodeRgbaPng(out);
+  const src = encodeRgbaPng(out);
+  if (!pad || el.type !== "raster") return { src };
+  const mmX = (pad * el.width) / img.width;
+  const mmY = (pad * el.height) / img.height;
+  return {
+    src,
+    x: el.x - mmX,
+    y: el.y - mmY,
+    width: el.width + 2 * mmX,
+    height: el.height + 2 * mmY,
+    pxWidth: out.width,
+    pxHeight: out.height,
+  };
 };
 
 /** Same, synchronously on given pixels — for tests and previews. */
@@ -133,12 +168,12 @@ export const filterPixelsNow = applyFilterStack;
  * Rasterize
  * ---------------------------------------------------------------------- */
 
-/** The layer alone, at the origin and untransformed, as a design the size of its box. */
-const isolate = (el: LabelElement, design: LabelDesign): LabelDesign => {
+/** The layer alone, untransformed, as a design the size of its box plus `margin` mm on every side. */
+const isolate = (el: LabelElement, design: LabelDesign, margin = 0): LabelDesign => {
   const bare = {
     ...el,
-    x: 0,
-    y: 0,
+    x: margin,
+    y: margin,
     rotation: 0,
     visible: true,
   } as LabelElement;
@@ -146,8 +181,8 @@ const isolate = (el: LabelElement, design: LabelDesign): LabelDesign => {
   return {
     ...design,
     id: `raster-${el.id}`,
-    width: el.width,
-    height: el.height,
+    width: el.width + 2 * margin,
+    height: el.height + 2 * margin,
     background: "transparent",
     border: { ...NO_BORDER },
     elements: [bare],
@@ -162,8 +197,14 @@ const isolate = (el: LabelElement, design: LabelDesign): LabelDesign => {
  * on the layer, as in Photoshop.
  */
 export const rasterizeLayer = async (el: LabelElement, design: LabelDesign, number = 1): Promise<RasterElement | null> => {
-  const { pxWidth, pxHeight } = rasterPixelSize(el.width, el.height);
-  const alone = isolate(el, design);
+  // A smart object whose blurs spread past its box keeps that spread: the pixel layer is that much bigger.
+  const bleed = el.type === "smart" && canGrow(el) ? smartBleed(el) : null;
+  const marginX = bleed ? bleed.x * el.width : 0;
+  const marginY = bleed ? bleed.y * el.height : 0;
+  const margin = Math.max(marginX, marginY);
+  const box = { x: el.x - margin, y: el.y - margin, width: el.width + 2 * margin, height: el.height + 2 * margin };
+  const { pxWidth, pxHeight } = rasterPixelSize(box.width, box.height);
+  const alone = isolate(el, design, margin);
   await ensureSmartRenders(alone, number);
   const px = await rasterizeDesign(alone, { width: pxWidth, height: pxHeight, number });
   if (!px) return null;
@@ -174,10 +215,7 @@ export const rasterizeLayer = async (el: LabelElement, design: LabelDesign, numb
   return {
     id: el.id,
     name: el.name,
-    x: el.x,
-    y: el.y,
-    width: el.width,
-    height: el.height,
+    ...box,
     rotation: el.rotation,
     visible: el.visible,
     ...keep,

@@ -20,7 +20,8 @@ import { duplicateItems } from "./layers";
 import { normalizeDesign, normalizeState } from "./storage";
 import { DEFAULT_TYPOGRAPHY } from "./defaults";
 import { filterTarget } from "./filterOps";
-import { smartRenderKey } from "./smartRender";
+import { renderSize, smartBleed, smartRenderKey } from "./smartRender";
+import { defaultSettings, FILTER_DEFS } from "./filters";
 
 const box = (id: string, x: number, y: number, extra: Partial<LabelElement> = {}): LabelElement =>
   ({
@@ -262,6 +263,23 @@ describe("Smart filters", () => {
     expect(k).toBe(smartRenderKey(smart({ filters: [noise] }), d, 2));
   });
 
+  it("leave room around the box for blurs to spread into, and none for filters that don't", () => {
+    const blur = (radius: number) => ({ id: "b", enabled: true, settings: { kind: "gaussianBlur" as const, radius }, blendMode: "normal" as const, opacity: 100 });
+    expect(smartBleed(smart())).toEqual({ px: 0, x: 0, y: 0 });
+    expect(smartBleed(smart({ filters: [noise] })).px).toBe(0);
+    // 10 mm at 300 dpi is 118 px; a 4 px Gaussian reaches 12 px.
+    const el = smart({ filters: [noise, blur(4)], height: 20 });
+    const size = renderSize(el);
+    expect(smartBleed(el)).toEqual({ px: 12, x: 12 / size.width, y: 12 / size.height });
+    // Off, it needs none; a different radius is a different picture.
+    expect(smartBleed(smart({ filters: [{ ...blur(4), enabled: false }] })).px).toBe(0);
+    expect(smartBleed(smart({ filters: [blur(4)], filtersEnabled: false })).px).toBe(0);
+    const source = { id: "src", name: "S", width: 10, height: 10, elements: [box("b", 0, 0)] };
+    expect(smartRenderKey(smart({ filters: [blur(4)] }), { smartObjects: [source] }, 1)).not.toBe(
+      smartRenderKey(smart({ filters: [blur(5)] }), { smartObjects: [source] }, 1)
+    );
+  });
+
   it("go on smart objects; pixel layers change in place; type asks first", () => {
     expect(filterTarget(smart())).toBe("smart");
     expect(filterTarget(text("t", 0, 0))).toBe("needsConversion");
@@ -325,6 +343,48 @@ describe("Saving and loading", () => {
     expect(s.filters![2].settings).toMatchObject({ removeJpegArtifact: true, perChannel: { blue: { strength: 4, preserveDetails: 20 } } });
     expect(d.smartObjects!.map((x) => x.id)).toEqual(["src"]);
     expect(d.smartObjects![0].elements[0]).toMatchObject({ type: "shape", fill: "#00f" });
+  });
+
+  it("keeps every blur's settings, clamped to its dialog's limits", () => {
+    const doc = raw();
+    const wild: Record<string, unknown>[] = [
+      { kind: "average" },
+      { kind: "blur" },
+      { kind: "blurMore" },
+      { kind: "boxBlur", radius: 99999 },
+      { kind: "gaussianBlur", radius: 0.04 },
+      { kind: "gaussianBlur", radius: 12.34 },
+      { kind: "lensBlur", depthSource: "transparency", focalDistance: 300, invertDepth: true, blades: 12, radius: 250, bladeCurvature: 40, rotation: 400, brightness: 50, threshold: 200, noiseAmount: 500, noiseDistribution: "gaussian", noiseMonochromatic: true, seed: 77 },
+      { kind: "lensBlur" },
+      { kind: "motionBlur", angle: -45, distance: 0 },
+      { kind: "radialBlur", amount: 500, method: "zoom", quality: "ultra", centerX: 2, centerY: -1 },
+      { kind: "shapeBlur", radius: 1, shape: "banana" },
+      { kind: "shapeBlur", radius: 40, shape: "heart" },
+      { kind: "smartBlur", radius: 500, threshold: 0, quality: "high", mode: "edgeOnly" },
+      { kind: "surfaceBlur", radius: 0, threshold: 0 },
+    ];
+    doc.elements[0].filters = wild.map((settings, i) => ({ id: `b${i}`, enabled: true, settings, blendMode: "normal", opacity: 100 })) as never;
+    const s = normalizeDesign(doc)!.elements[0] as SmartObjectElement;
+    expect(s.filters!.map((f) => f.settings)).toEqual([
+      { kind: "average" },
+      { kind: "blur" },
+      { kind: "blurMore" },
+      { kind: "boxBlur", radius: 2000 },
+      { kind: "gaussianBlur", radius: 0.1 },
+      { kind: "gaussianBlur", radius: 12.3 },
+      { kind: "lensBlur", depthSource: "transparency", focalDistance: 255, invertDepth: true, blades: 8, radius: 100, bladeCurvature: 40, rotation: 360, brightness: 50, threshold: 200, noiseAmount: 100, noiseDistribution: "gaussian", noiseMonochromatic: true, seed: 77 },
+      { ...defaultSettings("lensBlur"), seed: 1 },
+      { kind: "motionBlur", angle: -45, distance: 1 },
+      { kind: "radialBlur", amount: 100, method: "zoom", quality: "good", centerX: 1, centerY: 0 },
+      { kind: "shapeBlur", radius: 5, shape: "circle" },
+      { kind: "shapeBlur", radius: 40, shape: "heart" },
+      { kind: "smartBlur", radius: 100, threshold: 0.1, quality: "high", mode: "edgeOnly" },
+      { kind: "surfaceBlur", radius: 1, threshold: 2 },
+    ]);
+    // Every filter in the catalogue survives a save with its factory settings.
+    doc.elements[0].filters = FILTER_DEFS.map((d, i) => ({ id: `d${i}`, enabled: true, settings: defaultSettings(d.kind), blendMode: "normal", opacity: 100 })) as never;
+    const again = normalizeDesign(doc)!.elements[0] as SmartObjectElement;
+    expect(again.filters!.map((f) => f.settings)).toEqual(FILTER_DEFS.map((_, i) => (doc.elements[0].filters as unknown as { settings: unknown }[])[i].settings));
   });
 
   it("round-trips through JSON unchanged", () => {

@@ -24,7 +24,7 @@ import type { WarpStyle } from "../types";
 import { WARP_STYLES } from "./transform";
 import type { MemoryTab } from "./memory";
 import type { FilterKind, SmartObjectSource } from "../types";
-import { FILTER_DEFS, filterLabel } from "./filters";
+import { BLUR_GALLERY_PLACEHOLDERS, FILTER_DEFS, FILTER_GROUPS, filterLabel } from "./filters";
 import { filterTarget } from "./filterOps";
 import { isSmartTransformed } from "./smartObjects";
 
@@ -528,15 +528,30 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
       disabled: !el || target === "smart" || none,
     },
     sep,
-    {
-      kind: "submenu",
-      label: "Noise",
-      disabled: none,
-      items: FILTER_DEFS.filter((d) => d.group === "noise").map((d) => ({
-        label: d.hasDialog ? `${d.label}…` : d.label,
-        onSelect: () => cmd.filter(d.kind),
-      })),
-    },
+    ...FILTER_GROUPS.flatMap(({ group, label }): MenuEntry[] => [
+      {
+        kind: "submenu",
+        label,
+        disabled: none,
+        items: FILTER_DEFS.filter((d) => d.group === group).map((d) => ({
+          label: d.hasDialog ? `${d.label}…` : d.label,
+          onSelect: () => cmd.filter(d.kind),
+        })),
+      },
+      // Placeholder: the Blur Gallery (on-canvas blur controls) is not built yet.
+      ...(group === "blur"
+        ? [
+            {
+              kind: "submenu" as const,
+              label: "Blur Gallery",
+              items: [
+                { kind: "heading" as const, label: "Coming soon" },
+                ...BLUR_GALLERY_PLACEHOLDERS.map((name) => ({ label: name, onSelect: () => {}, disabled: true })),
+              ],
+            },
+          ]
+        : []),
+    ]),
   ];
 };
 

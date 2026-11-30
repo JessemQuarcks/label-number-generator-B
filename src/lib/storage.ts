@@ -41,6 +41,8 @@ import { hasDistort, isFlatGrid, WARP_STYLES } from "./transform";
 import type { Warp, WarpStyle } from "../types";
 import type { FilterSettings, ReduceNoiseChannel, SmartFilter, SmartObjectSource } from "../types";
 import { BLEND_MODES } from "./layerStyle";
+import { FILTER_DEFS } from "./filters";
+import { BLUR_SHAPES } from "./filters/blur";
 import { pruneSources } from "./smartObjects";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
@@ -243,7 +245,9 @@ const normalizeChannel = (value: unknown): ReduceNoiseChannel => {
   return { strength: Math.round(within(v.strength, 0, 0, 10)), preserveDetails: Math.round(within(v.preserveDetails, 0, 0, 100)) };
 };
 
-const FILTER_KINDS = ["addNoise", "despeckle", "dustScratches", "median", "reduceNoise"] as const;
+const FILTER_KINDS = FILTER_DEFS.map((d) => d.kind);
+const BLUR_SHAPE_KINDS = BLUR_SHAPES.map((b) => b.shape);
+const round1 = (v: number) => Math.round(v * 10) / 10;
 
 const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
   if (!isRecord(value)) return null;
@@ -278,6 +282,54 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
         ...(perChannel && anyChannel ? { perChannel } : {}),
       };
     }
+    case "average":
+    case "blur":
+    case "blurMore":
+      return { kind };
+    case "boxBlur":
+      return { kind, radius: Math.round(within(value.radius, 5, 1, 2000)) };
+    case "gaussianBlur":
+      return { kind, radius: round1(within(value.radius, 2, 0.1, 1000)) };
+    case "lensBlur":
+      return {
+        kind,
+        depthSource: value.depthSource === "transparency" ? "transparency" : "none",
+        focalDistance: Math.round(within(value.focalDistance, 0, 0, 255)),
+        invertDepth: asBoolean(value.invertDepth, false),
+        blades: Math.round(within(value.blades, 6, 3, 8)),
+        radius: Math.round(within(value.radius, 15, 0, 100)),
+        bladeCurvature: Math.round(within(value.bladeCurvature, 0, 0, 100)),
+        rotation: Math.round(within(value.rotation, 0, 0, 360)),
+        brightness: Math.round(within(value.brightness, 0, 0, 100)),
+        threshold: Math.round(within(value.threshold, 255, 0, 255)),
+        noiseAmount: Math.round(within(value.noiseAmount, 0, 0, 100)),
+        noiseDistribution: value.noiseDistribution === "gaussian" ? "gaussian" : "uniform",
+        noiseMonochromatic: asBoolean(value.noiseMonochromatic, false),
+        seed: Math.max(1, asInteger(value.seed, 1, 1) >>> 0),
+      };
+    case "motionBlur":
+      return { kind, angle: Math.round(within(value.angle, 0, -360, 360)), distance: Math.round(within(value.distance, 10, 1, 2000)) };
+    case "radialBlur":
+      return {
+        kind,
+        amount: Math.round(within(value.amount, 10, 1, 100)),
+        method: value.method === "zoom" ? "zoom" : "spin",
+        quality: asEnum(value.quality, ["draft", "good", "best"] as const, "good"),
+        centerX: within(value.centerX, 0.5, 0, 1),
+        centerY: within(value.centerY, 0.5, 0, 1),
+      };
+    case "shapeBlur":
+      return { kind, radius: Math.round(within(value.radius, 5, 5, 1000)), shape: asEnum(value.shape, BLUR_SHAPE_KINDS, "circle") };
+    case "smartBlur":
+      return {
+        kind,
+        radius: round1(within(value.radius, 3, 0.1, 100)),
+        threshold: round1(within(value.threshold, 25, 0.1, 100)),
+        quality: asEnum(value.quality, ["low", "medium", "high"] as const, "low"),
+        mode: asEnum(value.mode, ["normal", "edgeOnly", "overlayEdge"] as const, "normal"),
+      };
+    case "surfaceBlur":
+      return { kind, radius: Math.round(within(value.radius, 5, 1, 100)), threshold: Math.round(within(value.threshold, 15, 2, 255)) };
   }
 };
 

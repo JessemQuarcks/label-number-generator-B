@@ -1,6 +1,6 @@
 /**
- * Runs filter stacks off the main thread, so a large Median or Reduce Noise
- * never freezes the editor. Messages: { id, img, stack, mask, pxScale } in,
+ * Runs filter stacks off the main thread, so a large blur, Median or Reduce Noise
+ * never freezes the editor. Messages: { id, img, stack, mask, pxScale, pad } in,
  * { id, img } or { id, error } out; pixel buffers are transferred, not copied.
  */
 import { applyFilterStack } from "./index";
@@ -12,9 +12,9 @@ const ctx = self as unknown as {
 };
 
 ctx.onmessage = (e) => {
-  const { id, img, stack, mask, pxScale } = e.data;
+  const { id, img, stack, mask, pxScale, pad } = e.data;
   try {
-    const out = applyFilterStack(img, stack, mask, pxScale);
+    const out = applyFilterStack(img, stack, mask, pxScale, pad ?? 0);
     ctx.postMessage({ id, img: out }, [out.data.buffer]);
   } catch (error) {
     ctx.postMessage({ id, error: error instanceof Error ? error.message : String(error) });

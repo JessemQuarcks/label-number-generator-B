@@ -279,7 +279,7 @@ describe("Blending and the filter stack", () => {
 
 describe("The catalogue", () => {
   it("lists every Photoshop Noise filter with its factory settings", () => {
-    expect(FILTER_DEFS.map((d) => d.label)).toEqual(["Add Noise", "Despeckle", "Dust & Scratches", "Median", "Reduce Noise"]);
+    expect(FILTER_DEFS.filter((d) => d.group === "noise").map((d) => d.label)).toEqual(["Add Noise", "Despeckle", "Dust & Scratches", "Median", "Reduce Noise"]);
     expect(defaultSettings("addNoise")).toMatchObject({ amount: 12.5, distribution: "uniform", monochromatic: false });
     expect(defaultSettings("dustScratches")).toEqual({ kind: "dustScratches", radius: 1, threshold: 0 });
     expect(defaultSettings("median")).toEqual({ kind: "median", radius: 1 });

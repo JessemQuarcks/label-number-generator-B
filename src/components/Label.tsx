@@ -196,17 +196,30 @@ const SmartObjectView = ({
   chain: string[];
 }) => {
   const uid = safeId(useId());
-  const { url } = useSmartRender(element, design, number);
+  const { url, bleed } = useSmartRender(element, design, number);
   const source = findSource(design.smartObjects, element.sourceId);
   if (!source || chain.includes(source.id)) return <div {...fx} style={frame} data-smart-object="missing" />;
   if (url) {
     return (
-      <div {...fx} style={frame} data-smart-object="filtered">
+      // A blur spreads past the box: the picture carries that margin, and shows it.
+      <div {...fx} style={bleed.x || bleed.y ? { ...frame, overflow: "visible" } : frame} data-smart-object="filtered">
         <img
           src={url}
           alt={fx["aria-hidden"] ? "" : element.name}
           draggable={false}
-          style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
+          style={
+            bleed.x || bleed.y
+              ? {
+                  position: "absolute",
+                  left: `${-bleed.x * 100}%`,
+                  top: `${-bleed.y * 100}%`,
+                  width: `${(1 + 2 * bleed.x) * 100}%`,
+                  height: `${(1 + 2 * bleed.y) * 100}%`,
+                  maxWidth: "none",
+                  pointerEvents: "none",
+                }
+              : { position: "absolute", inset: 0, width: "100%", height: "100%" }
+          }
         />
       </div>
     );

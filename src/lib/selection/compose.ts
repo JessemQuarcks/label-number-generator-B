@@ -23,7 +23,7 @@ import type { Pt } from "../transform";
 import { frameFlips, hasDistort, hasWarp, layerPoint, localToLabel } from "../transform";
 import type { Rgba } from "./wand";
 import { contentDesign, findSource, hasActiveFilters } from "../smartObjects";
-import { peekSmartRender, renderSmartObject } from "../smartRender";
+import { peekSmartRender, renderSmartObject, smartBleed } from "../smartRender";
 
 const PT_PER_MM = 72 / 25.4;
 
@@ -235,7 +235,9 @@ const drawLayer = async (
         const url = peekSmartRender(el, design, number) ?? (await renderSmartObject(el, design, number));
         const img = url ? await loadImage(url) : null;
         if (img) {
-          cctx.drawImage(img, 0, 0, W, H);
+          // The picture carries a margin for blurs; here only the box itself is drawn.
+          const b = smartBleed(el);
+          cctx.drawImage(img, -b.x * W, -b.y * H, W * (1 + 2 * b.x), H * (1 + 2 * b.y));
           break;
         }
       }

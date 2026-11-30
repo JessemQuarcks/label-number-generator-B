@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { BlendMode, FilterSettings, ReduceNoiseChannel } from "../types";
+import type { BlendMode, FilterSettings, ReduceNoiseChannel, ShapeBlurShape } from "../types";
 import { Modal } from "./Dialogs";
 import { Button, NumberInput, SegmentedControl, Select, Slider } from "./controls";
 import type { Pixels } from "../lib/filters";
-import { applyFilterStack, defaultSettings, FILTER_LIMITS, filterDef } from "../lib/filters";
+import { applyFilterStack, BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES } from "../lib/filters";
+import { BLUR_SHAPES, kernelCoverage } from "../lib/filters/blur";
 import { BLEND_MODE_GROUPS } from "../lib/layerStyle";
 import { context2d } from "../lib/selection/pixels";
 
@@ -16,8 +17,33 @@ const Actions = ({ children }: { children: ReactNode }) => <div className="mt-4 
 
 export const PREVIEW_SIZE = 168;
 
-const PreviewSquare = ({ sample, settings, below }: { sample: Pixels | null; settings: FilterSettings; below?: FilterSettings[] }) => {
+const PreviewSquare = ({
+  sample,
+  scale = 1,
+  fit = false,
+  settings,
+  below,
+  marker,
+  onPick,
+}: {
+  sample: Pixels | null;
+  /** Sample pixels per document pixel, so radii show at their true size. */
+  scale?: number;
+  /** The sample is the whole layer shrunk to fit, not a patch at 100 %. */
+  fit?: boolean;
+  settings: FilterSettings;
+  below?: FilterSettings[];
+  /** A point to mark on the picture (Radial Blur's centre), 0–1 across and down. */
+  marker?: { x: number; y: number };
+  /** Click or drag on the picture: where, 0–1 across and down. */
+  onPick?: (x: number, y: number) => void;
+}) => {
   const ref = useRef<HTMLCanvasElement>(null);
+  const pick = (e: React.PointerEvent<HTMLElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    if (!onPick || !box.width || !box.height) return;
+    onPick(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)), Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)));
+  };
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const canvas = ref.current;
@@ -27,7 +53,7 @@ const PreviewSquare = ({ sample, settings, below }: { sample: Pixels | null; set
       const ctx = context2d(canvas);
       if (!ctx) return setBusy(false);
       const stack = [...(below ?? []), settings].map((s) => ({ settings: s, blendMode: "normal" as BlendMode, opacity: 100 }));
-      const out = applyFilterStack(sample, stack);
+      const out = applyFilterStack(sample, stack, null, scale);
       const data = ctx.createImageData(out.width, out.height);
       data.data.set(out.data);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -35,11 +61,11 @@ const PreviewSquare = ({ sample, settings, below }: { sample: Pixels | null; set
       setBusy(false);
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [sample, settings, below]);
+  }, [sample, settings, below, scale]);
   return (
     <figure className="flex flex-col items-center gap-1">
       <div
-        className="relative overflow-hidden rounded-[var(--radius)] border border-[var(--border)]"
+        className="relative flex items-center justify-center overflow-hidden rounded-[var(--radius)] border border-[var(--border)]"
         style={{
           width: PREVIEW_SIZE,
           height: PREVIEW_SIZE,
@@ -52,21 +78,44 @@ const PreviewSquare = ({ sample, settings, below }: { sample: Pixels | null; set
         }}
       >
         {sample ? (
-          <canvas
-            ref={ref}
-            width={sample.width}
-            height={sample.height}
-            aria-label="Filter preview at 100 %"
-            role="img"
-            style={{ width: sample.width, height: sample.height, imageRendering: "pixelated" }}
-          />
+          <div
+            className="relative shrink-0"
+            style={{ width: sample.width, height: sample.height, cursor: onPick ? "crosshair" : undefined, touchAction: onPick ? "none" : undefined }}
+            onPointerDown={
+              onPick
+                ? (e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    pick(e);
+                  }
+                : undefined
+            }
+            onPointerMove={onPick ? (e) => e.buttons === 1 && pick(e) : undefined}
+          >
+            <canvas
+              ref={ref}
+              width={sample.width}
+              height={sample.height}
+              aria-label={fit ? "Filter preview of the whole layer" : "Filter preview at 100 %"}
+              role="img"
+              style={{ display: "block", width: sample.width, height: sample.height, imageRendering: "pixelated" }}
+            />
+            {marker && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white"
+                style={{ left: `${marker.x * 100}%`, top: `${marker.y * 100}%`, boxShadow: "0 0 0 1px #000, inset 0 0 0 1px #000" }}
+              />
+            )}
+          </div>
         ) : (
           <span className="flex h-full items-center justify-center px-3 text-center text-[10.5px] text-[var(--text-faint)]">
             Preview unavailable here — the canvas shows the result.
           </span>
         )}
       </div>
-      <figcaption className="text-[10px] text-[var(--text-faint)]">{busy ? "Rendering…" : "100 %"}</figcaption>
+      <figcaption className="text-[10px] text-[var(--text-faint)]">
+        {busy ? "Rendering…" : fit ? (onPick ? "Whole layer · click to set the centre" : "Whole layer") : "100 %"}
+      </figcaption>
     </figure>
   );
 };
@@ -96,6 +145,207 @@ const RadiusInput = ({ value, onChange }: { value: number; onChange: (v: number)
     <Slider label="Radius" value={Math.min(value, 100)} min={1} max={100} step={1} suffix=" px" onChange={(v) => onChange(Math.round(v))} />
   </div>
 );
+
+/** A typed value with a slider beneath it. The slider covers the useful range; the box takes the whole of it. */
+const ValueField = ({
+  label,
+  suffix,
+  value,
+  min,
+  max,
+  sliderMax = max,
+  step = 1,
+  resetTo,
+  hint,
+  onChange,
+}: {
+  label: string;
+  suffix?: string;
+  value: number;
+  min: number;
+  max: number;
+  sliderMax?: number;
+  /** 1 for whole numbers, 0.1 for one decimal. */
+  step?: number;
+  resetTo?: number;
+  hint?: string;
+  onChange: (v: number) => void;
+}) => {
+  const snap = (v: number) => (step >= 1 ? Math.round(v) : Math.round(v * 10) / 10);
+  return (
+    <div className="flex flex-col gap-2">
+      <NumberInput
+        label={label}
+        suffix={suffix}
+        value={value}
+        min={min}
+        allowMin
+        max={max}
+        step={step}
+        integer={step >= 1}
+        onChange={(v) => onChange(snap(v))}
+        hint={hint}
+      />
+      <Slider
+        label={label}
+        value={Math.min(value, sliderMax)}
+        min={min}
+        max={sliderMax}
+        step={step}
+        suffix={suffix ? ` ${suffix}` : undefined}
+        onChange={(v) => onChange(snap(v))}
+        resetTo={resetTo}
+      />
+    </div>
+  );
+};
+
+const PX_HINT = "Document pixels: 1 px = 1/300 inch.";
+
+const Check = ({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) => (
+  <label className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    {label}
+  </label>
+);
+
+const Legend = ({ children }: { children: ReactNode }) => (
+  <legend className="mb-1.5 text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">{children}</legend>
+);
+
+/** A dial for an angle: drag the hand round. 0° points right, angles grow anticlockwise, as in Photoshop. */
+const AngleDial = ({ value, onChange }: { value: number; onChange: (deg: number) => void }) => {
+  const size = 44;
+  const rad = (value * Math.PI) / 180;
+  const point = (e: React.PointerEvent<SVGSVGElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const dx = e.clientX - (box.left + box.width / 2);
+    const dy = e.clientY - (box.top + box.height / 2);
+    if (dx || dy) onChange(Math.round((Math.atan2(-dy, dx) * 180) / Math.PI));
+  };
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="-22 -22 44 44"
+      role="img"
+      aria-label={`Angle dial, ${value}°`}
+      className="shrink-0 cursor-pointer touch-none"
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        point(e);
+      }}
+      onPointerMove={(e) => e.buttons === 1 && point(e)}
+    >
+      <circle r="20" fill="var(--surface-2)" stroke="var(--border-strong)" />
+      <line x1={-Math.cos(rad) * 19} y1={Math.sin(rad) * 19} x2={Math.cos(rad) * 19} y2={-Math.sin(rad) * 19} stroke="var(--text-faint)" strokeDasharray="2 2" />
+      <line x1="0" y1="0" x2={Math.cos(rad) * 19} y2={-Math.sin(rad) * 19} stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" />
+      <circle r="2" fill="var(--accent)" />
+    </svg>
+  );
+};
+
+/** One Shape Blur kernel, drawn from the very coverage the filter uses. */
+const ShapeSwatch = ({ shape }: { shape: ShapeBlurShape }) => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const R = 11;
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas ? context2d(canvas) : null;
+    const def = BLUR_SHAPES.find((b) => b.shape === shape);
+    if (!ctx || !def) return;
+    const { r, cov } = kernelCoverage(R, def.inside);
+    const size = 2 * r + 1;
+    const data = ctx.createImageData(size, size);
+    for (let i = 0; i < cov.length; i += 1) {
+      data.data[i * 4] = data.data[i * 4 + 1] = data.data[i * 4 + 2] = 255;
+      data.data[i * 4 + 3] = Math.round(cov[i] * 255);
+    }
+    ctx.putImageData(data, 0, 0);
+  }, [shape]);
+  return <canvas ref={ref} width={2 * R + 1} height={2 * R + 1} aria-hidden="true" style={{ width: 2 * R + 1, height: 2 * R + 1 }} />;
+};
+
+const ShapePicker = ({ value, onChange }: { value: ShapeBlurShape; onChange: (shape: ShapeBlurShape) => void }) => (
+  <fieldset>
+    <Legend>Shape</Legend>
+    <div role="radiogroup" aria-label="Shape" className="grid grid-cols-6 gap-1">
+      {BLUR_SHAPES.map((b) => (
+        <button
+          key={b.shape}
+          type="button"
+          role="radio"
+          aria-checked={value === b.shape}
+          aria-label={b.label}
+          title={b.label}
+          onClick={() => onChange(b.shape)}
+          className={`flex items-center justify-center rounded-[5px] border p-1 ${
+            value === b.shape ? "border-[var(--accent)] bg-[var(--accent)]" : "border-[var(--border)] bg-[#3a3a3a] hover:border-[var(--border-strong)]"
+          }`}
+        >
+          <ShapeSwatch shape={b.shape} />
+        </button>
+      ))}
+    </div>
+  </fieldset>
+);
+
+type Of<K extends FilterSettings["kind"]> = Extract<FilterSettings, { kind: K }>;
+
+const LensBlurControls = ({ s, set }: { s: Of<"lensBlur">; set: (patch: Partial<Of<"lensBlur">>) => void }) => {
+  const d = defaultSettings("lensBlur") as Of<"lensBlur">;
+  const depth = s.depthSource !== "none";
+  const int = (v: number) => Math.round(v);
+  return (
+    <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+      <fieldset className="flex flex-col gap-2">
+        <Legend>Iris</Legend>
+        <Select label="Shape" value={s.blades} onChange={(blades) => set({ blades })} options={IRIS_SHAPES.map((i) => ({ label: i.label, value: i.blades }))} />
+        <Slider label="Radius" value={s.radius} min={0} max={100} suffix=" px" onChange={(v) => set({ radius: int(v) })} resetTo={d.radius} />
+        <Slider label="Blade Curvature" value={s.bladeCurvature} min={0} max={100} onChange={(v) => set({ bladeCurvature: int(v) })} resetTo={d.bladeCurvature} />
+        <Slider label="Rotation" value={s.rotation} min={0} max={360} suffix="°" onChange={(v) => set({ rotation: int(v) })} resetTo={d.rotation} />
+      </fieldset>
+      <div className="flex flex-col gap-3">
+        <fieldset className="flex flex-col gap-2">
+          <Legend>Specular Highlights</Legend>
+          <Slider label="Brightness" value={s.brightness} min={0} max={100} onChange={(v) => set({ brightness: int(v) })} resetTo={d.brightness} />
+          <Slider label="Threshold" value={s.threshold} min={0} max={255} onChange={(v) => set({ threshold: int(v) })} resetTo={d.threshold} />
+        </fieldset>
+        <fieldset className="flex flex-col gap-2">
+          <Legend>Depth Map</Legend>
+          <Select
+            label="Source"
+            value={s.depthSource}
+            onChange={(depthSource) => set({ depthSource })}
+            options={[
+              { label: "None", value: "none" },
+              { label: "Transparency", value: "transparency" },
+            ]}
+          />
+          {depth && (
+            <>
+              <Slider label="Blur Focal Distance" value={s.focalDistance} min={0} max={255} onChange={(v) => set({ focalDistance: int(v) })} resetTo={d.focalDistance} />
+              <Check label="Invert" checked={s.invertDepth} onChange={(invertDepth) => set({ invertDepth })} />
+            </>
+          )}
+        </fieldset>
+      </div>
+      <fieldset className="col-span-2 flex flex-col gap-2">
+        <Legend>Noise</Legend>
+        <Slider label="Amount" value={s.noiseAmount} min={0} max={100} suffix=" %" onChange={(v) => set({ noiseAmount: int(v) })} resetTo={d.noiseAmount} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {(["uniform", "gaussian"] as const).map((dist) => (
+            <label key={dist} className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
+              <input type="radio" name="lens-noise-distribution" checked={s.noiseDistribution === dist} onChange={() => set({ noiseDistribution: dist })} />
+              {dist === "uniform" ? "Uniform" : "Gaussian"}
+            </label>
+          ))}
+          <Check label="Monochromatic" checked={s.noiseMonochromatic} onChange={(noiseMonochromatic) => set({ noiseMonochromatic })} />
+        </div>
+      </fieldset>
+    </div>
+  );
+};
 
 const ReduceNoiseControls = ({
   s,
@@ -181,8 +431,12 @@ export interface FilterDialogProps {
   settings: FilterSettings;
   /** Where it applies, for the subtitle: "Smart filter on “Logo”". */
   target: string;
-  /** A patch of the layer at 100 %, for the preview square (null while loading or where pixels can't be read). */
+  /** What the preview square shows: a patch of the layer at 100 %, or (blurs) the whole of it shrunk to fit. Null while loading or where pixels can't be read. */
   sample: Pixels | null;
+  /** Sample pixels per document pixel. */
+  sampleScale?: number;
+  /** The sample is the whole layer, shrunk. */
+  sampleFit?: boolean;
   /** Filters beneath this one, already applied to what the preview shows. */
   below?: FilterSettings[];
   preview: boolean;
@@ -193,8 +447,20 @@ export interface FilterDialogProps {
   onCancel: () => void;
 }
 
-/** Filter ▸ Noise ▸ Add Noise… / Dust & Scratches… / Median… / Reduce Noise… */
-export const FilterDialog = ({ settings: initial, target, sample, below, preview, onPreviewChange, onChange, onOk, onCancel }: FilterDialogProps) => {
+/** The settings dialog of any filter in Filter ▸ Blur or Filter ▸ Noise. */
+export const FilterDialog = ({
+  settings: initial,
+  target,
+  sample,
+  sampleScale,
+  sampleFit,
+  below,
+  preview,
+  onPreviewChange,
+  onChange,
+  onOk,
+  onCancel,
+}: FilterDialogProps) => {
   const [s, setS] = useState<FilterSettings>(initial);
   const def = filterDef(initial.kind);
   const update = (next: FilterSettings) => {
@@ -260,13 +526,198 @@ export const FilterDialog = ({ settings: initial, target, sample, below, preview
     case "reduceNoise":
       controls = <ReduceNoiseControls s={s} set={(patch) => set<"reduceNoise">(patch)} />;
       break;
+    case "boxBlur":
+      controls = (
+        <ValueField
+          label="Radius"
+          suffix="px"
+          value={s.radius}
+          {...BLUR_LIMITS.boxRadius}
+          sliderMax={250}
+          hint={PX_HINT}
+          onChange={(radius) => set<"boxBlur">({ radius })}
+        />
+      );
+      break;
+    case "gaussianBlur":
+      controls = (
+        <ValueField
+          label="Radius"
+          suffix="px"
+          value={s.radius}
+          {...BLUR_LIMITS.gaussianRadius}
+          sliderMax={250}
+          step={0.1}
+          hint={PX_HINT}
+          onChange={(radius) => set<"gaussianBlur">({ radius })}
+        />
+      );
+      break;
+    case "motionBlur":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <div className="flex items-end gap-3">
+            <div className="min-w-0 flex-1">
+              <NumberInput
+                label="Angle"
+                suffix="°"
+                value={s.angle}
+                min={BLUR_LIMITS.motionAngle.min}
+                allowMin
+                max={BLUR_LIMITS.motionAngle.max}
+                step={1}
+                integer
+                onChange={(v) => set<"motionBlur">({ angle: Math.round(v) })}
+              />
+            </div>
+            <AngleDial value={s.angle} onChange={(angle) => set<"motionBlur">({ angle })} />
+          </div>
+          <ValueField
+            label="Distance"
+            suffix="px"
+            value={s.distance}
+            {...BLUR_LIMITS.motionDistance}
+            sliderMax={500}
+            hint={PX_HINT}
+            onChange={(distance) => set<"motionBlur">({ distance })}
+          />
+        </div>
+      );
+      break;
+    case "radialBlur":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField label="Amount" value={s.amount} {...BLUR_LIMITS.radialAmount} resetTo={10} onChange={(amount) => set<"radialBlur">({ amount })} />
+          <SegmentedControl
+            label="Blur Method"
+            value={s.method}
+            onChange={(method) => set<"radialBlur">({ method })}
+            options={[
+              { label: "Spin", value: "spin", title: "Blur along circles around the centre; Amount is the rotation in degrees" },
+              { label: "Zoom", value: "zoom", title: "Blur along lines out from the centre" },
+            ]}
+          />
+          <SegmentedControl
+            label="Quality"
+            value={s.quality}
+            onChange={(quality) => set<"radialBlur">({ quality })}
+            options={[
+              { label: "Draft", value: "draft", title: "Fastest, a little grainy" },
+              { label: "Good", value: "good", title: "Smooth" },
+              { label: "Best", value: "best", title: "Smoothest on large blurs; slower" },
+            ]}
+          />
+          <fieldset>
+            <Legend>Blur Center</Legend>
+            <div className="grid grid-cols-2 gap-2">
+              <NumberInput
+                label="Across"
+                suffix="%"
+                value={Math.round(s.centerX * 100)}
+                min={0}
+                allowMin
+                max={100}
+                step={1}
+                integer
+                onChange={(v) => set<"radialBlur">({ centerX: v / 100 })}
+              />
+              <NumberInput
+                label="Down"
+                suffix="%"
+                value={Math.round(s.centerY * 100)}
+                min={0}
+                allowMin
+                max={100}
+                step={1}
+                integer
+                onChange={(v) => set<"radialBlur">({ centerY: v / 100 })}
+              />
+            </div>
+          </fieldset>
+        </div>
+      );
+      break;
+    case "shapeBlur":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField
+            label="Radius"
+            suffix="px"
+            value={s.radius}
+            {...BLUR_LIMITS.shapeRadius}
+            sliderMax={250}
+            hint={PX_HINT}
+            onChange={(radius) => set<"shapeBlur">({ radius })}
+          />
+          <ShapePicker value={s.shape} onChange={(shape) => set<"shapeBlur">({ shape })} />
+        </div>
+      );
+      break;
+    case "smartBlur":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField label="Radius" suffix="px" value={s.radius} {...BLUR_LIMITS.smartRadius} step={0.1} resetTo={3} onChange={(radius) => set<"smartBlur">({ radius })} />
+          <ValueField
+            label="Threshold"
+            suffix="levels"
+            value={s.threshold}
+            {...BLUR_LIMITS.smartThreshold}
+            step={0.1}
+            resetTo={25}
+            onChange={(threshold) => set<"smartBlur">({ threshold })}
+          />
+          <Select
+            label="Quality"
+            value={s.quality}
+            onChange={(quality) => set<"smartBlur">({ quality })}
+            options={[
+              { label: "Low", value: "low" },
+              { label: "Medium", value: "medium" },
+              { label: "High", value: "high" },
+            ]}
+          />
+          <Select
+            label="Mode"
+            value={s.mode}
+            onChange={(mode) => set<"smartBlur">({ mode })}
+            options={[
+              { label: "Normal", value: "normal" },
+              { label: "Edge Only", value: "edgeOnly" },
+              { label: "Overlay Edge", value: "overlayEdge" },
+            ]}
+          />
+        </div>
+      );
+      break;
+    case "surfaceBlur":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField label="Radius" suffix="px" value={s.radius} {...BLUR_LIMITS.surfaceRadius} resetTo={5} hint={PX_HINT} onChange={(radius) => set<"surfaceBlur">({ radius })} />
+          <ValueField
+            label="Threshold"
+            suffix="levels"
+            value={s.threshold}
+            {...BLUR_LIMITS.surfaceThreshold}
+            resetTo={15}
+            onChange={(threshold) => set<"surfaceBlur">({ threshold })}
+          />
+        </div>
+      );
+      break;
+    case "lensBlur":
+      controls = <LensBlurControls s={s} set={(patch) => set<"lensBlur">(patch)} />;
+      break;
     case "despeckle":
-      controls = <p className="text-[11px] text-[var(--text-dim)]">Despeckle has no settings.</p>;
+    case "average":
+    case "blur":
+    case "blurMore":
+      controls = <p className="text-[11px] text-[var(--text-dim)]">{def.label} has no settings.</p>;
       break;
   }
+  const wide = s.kind === "lensBlur";
 
   return (
-    <Modal title={def.label} onClose={onCancel} width={s.kind === "reduceNoise" ? "34rem" : "30rem"}>
+    <Modal title={def.label} onClose={onCancel} width={wide ? "44rem" : s.kind === "reduceNoise" ? "34rem" : "30rem"}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -277,7 +728,15 @@ export const FilterDialog = ({ settings: initial, target, sample, below, preview
           {target}. {def.description}
         </p>
         <div className="flex gap-4">
-          <PreviewSquare sample={sample} settings={s} below={below} />
+          <PreviewSquare
+            sample={sample}
+            scale={sampleScale}
+            fit={sampleFit}
+            settings={s}
+            below={below}
+            marker={s.kind === "radialBlur" ? { x: s.centerX, y: s.centerY } : undefined}
+            onPick={s.kind === "radialBlur" ? (centerX, centerY) => set<"radialBlur">({ centerX, centerY }) : undefined}
+          />
           <div className="min-w-0 flex-1">{controls}</div>
         </div>
         <div className="mt-4 flex items-center justify-between gap-2">
@@ -290,7 +749,7 @@ export const FilterDialog = ({ settings: initial, target, sample, below, preview
               onClick={() => {
                 const fresh = defaultSettings(s.kind);
                 // Keep the grain: "Reset" restores settings, not the random pattern.
-                update(s.kind === "addNoise" && fresh.kind === "addNoise" ? { ...fresh, seed: s.seed } : fresh);
+                update("seed" in s && "seed" in fresh ? ({ ...fresh, seed: s.seed } as FilterSettings) : fresh);
               }}
               title="Back to Photoshop's default settings"
             >

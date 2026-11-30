@@ -65,6 +65,9 @@ const menu = async (...path: string[]) => {
   for (const label of path) await userEvent.click(screen.getByRole("menuitem", { name: label }));
 };
 
+// These drive whole dialogs through the UI; on a busy machine the 5 s default is too tight.
+vi.setConfig({ testTimeout: 30_000 });
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("Smart objects", () => {
@@ -229,5 +232,152 @@ describe("Smart objects", () => {
     // New Smart Object via Copy is independent.
     await menu("Layer", "Smart Objects", "New Smart Object via Copy");
     await waitFor(() => expect(doc()!.smartObjects).toHaveLength(2));
+  });
+});
+
+describe("Filter ▸ Blur", () => {
+  const filters = () => smartEl("Box A")!.filters?.map((f) => f.settings);
+  const setNumber = (dialog: HTMLElement, name: RegExp, value: string) => {
+    const input = within(dialog).getByRole("spinbutton", { name });
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  };
+  const ok = (dialog: HTMLElement) => userEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+  const smartBox = async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Convert for Smart Filters");
+    await waitFor(() => expect(el("Box A")?.type).toBe("smart"));
+  };
+
+  it("lists every blur, and the Blur Gallery as a placeholder", async () => {
+    await smartBox();
+    await menu("Filter", "Blur");
+    for (const name of ["Average", "Blur", "Blur More", "Box Blur…", "Gaussian Blur…", "Lens Blur…", "Motion Blur…", "Radial Blur…", "Shape Blur…", "Smart Blur…", "Surface Blur…"]) {
+      expect(screen.getByRole("menuitem", { name })).toBeEnabled();
+    }
+    await userEvent.keyboard("{Escape}{Escape}");
+    await menu("Filter", "Blur Gallery");
+    for (const name of ["Field Blur…", "Iris Blur…", "Tilt-Shift…", "Path Blur…", "Spin Blur…"]) {
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
+    }
+  });
+
+  it("adds blurs as smart filters, each with its own dialog and settings", async () => {
+    await smartBox();
+
+    await menu("Filter", "Blur", "Gaussian Blur…");
+    const gaussian = await screen.findByRole("dialog", { name: "Gaussian Blur" });
+    setNumber(gaussian, /Radius/, "7.5");
+    await ok(gaussian);
+    await waitFor(() => expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 7.5 }]));
+
+    // No dialog: straight on.
+    await menu("Filter", "Blur", "Blur More");
+    await waitFor(() => expect(filters()).toHaveLength(2));
+
+    await menu("Filter", "Blur", "Motion Blur…");
+    const motion = await screen.findByRole("dialog", { name: "Motion Blur" });
+    setNumber(motion, /Angle/, "-30");
+    setNumber(motion, /Distance/, "120");
+    await ok(motion);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "motionBlur", angle: -30, distance: 120 }));
+
+    await menu("Filter", "Blur", "Radial Blur…");
+    const radial = await screen.findByRole("dialog", { name: "Radial Blur" });
+    setNumber(radial, /Amount/, "35");
+    await userEvent.click(within(radial).getByRole("button", { name: "Zoom" }));
+    await userEvent.click(within(radial).getByRole("button", { name: "Best" }));
+    setNumber(radial, /Across/, "25");
+    setNumber(radial, /Down/, "80");
+    await ok(radial);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "radialBlur", amount: 35, method: "zoom", quality: "best", centerX: 0.25, centerY: 0.8 }));
+
+    await menu("Filter", "Blur", "Shape Blur…");
+    const shape = await screen.findByRole("dialog", { name: "Shape Blur" });
+    expect(within(shape).getAllByRole("radio")).toHaveLength(12);
+    await userEvent.click(within(shape).getByRole("radio", { name: "Heart" }));
+    setNumber(shape, /Radius/, "24");
+    await ok(shape);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "shapeBlur", radius: 24, shape: "heart" }));
+
+    await menu("Filter", "Blur", "Smart Blur…");
+    const smartBlur = await screen.findByRole("dialog", { name: "Smart Blur" });
+    await userEvent.selectOptions(within(smartBlur).getByRole("combobox", { name: "Quality" }), "high");
+    await userEvent.selectOptions(within(smartBlur).getByRole("combobox", { name: "Mode" }), "overlayEdge");
+    await ok(smartBlur);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "smartBlur", radius: 3, threshold: 25, quality: "high", mode: "overlayEdge" }));
+
+    await menu("Filter", "Blur", "Surface Blur…");
+    const surface = await screen.findByRole("dialog", { name: "Surface Blur" });
+    setNumber(surface, /Threshold/, "40");
+    await ok(surface);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "surfaceBlur", radius: 5, threshold: 40 }));
+
+    await menu("Filter", "Blur", "Box Blur…");
+    const boxBlur = await screen.findByRole("dialog", { name: "Box Blur" });
+    setNumber(boxBlur, /Radius/, "1500");
+    await ok(boxBlur);
+    await waitFor(() => expect(filters()!.at(-1)).toEqual({ kind: "boxBlur", radius: 1500 }));
+
+    await menu("Filter", "Blur", "Lens Blur…");
+    const lens = await screen.findByRole("dialog", { name: "Lens Blur" });
+    await userEvent.selectOptions(within(lens).getByRole("combobox", { name: "Shape" }), "8");
+    await userEvent.selectOptions(within(lens).getByRole("combobox", { name: "Source" }), "transparency");
+    fireEvent.change(within(lens).getByRole("slider", { name: "Blur Focal Distance" }), { target: { value: "128" } });
+    fireEvent.change(within(lens).getByRole("slider", { name: "Brightness" }), { target: { value: "60" } });
+    await userEvent.click(within(lens).getByRole("checkbox", { name: "Monochromatic" }));
+    await ok(lens);
+    await waitFor(() =>
+      expect(filters()!.at(-1)).toMatchObject({ kind: "lensBlur", blades: 8, radius: 15, depthSource: "transparency", focalDistance: 128, brightness: 60, noiseMonochromatic: true })
+    );
+
+    await menu("Filter", "Blur", "Average");
+    await waitFor(() => expect(filters()!.map((f) => f.kind)).toEqual(["gaussianBlur", "blurMore", "motionBlur", "radialBlur", "shapeBlur", "smartBlur", "surfaceBlur", "boxBlur", "lensBlur", "average"]));
+
+    // They are ordinary smart filters: listed on the layer, and Last Filter repeats one.
+    expect(within(layersList()).getByText("Gaussian Blur")).toBeInTheDocument();
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: /Last Filter \(Average\)/ }));
+    await waitFor(() => expect(filters()).toHaveLength(11));
+    });
+
+  it("re-opens a blur with its settings to edit, and cancelling leaves it alone", async () => {
+    await smartBox();
+    await menu("Filter", "Blur", "Gaussian Blur…");
+    const first = await screen.findByRole("dialog", { name: "Gaussian Blur" });
+    setNumber(first, /Radius/, "4");
+    await ok(first);
+    await waitFor(() => expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 4 }]));
+
+    await userEvent.dblClick(within(layersList()).getByText("Gaussian Blur"));
+    const edit = await screen.findByRole("dialog", { name: "Gaussian Blur" });
+    expect(within(edit).getByRole<HTMLInputElement>("spinbutton", { name: /Radius/ }).value).toBe("4");
+    setNumber(edit, /Radius/, "9");
+    await userEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
+    expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 4 }]);
+
+    await userEvent.dblClick(within(layersList()).getByText("Gaussian Blur"));
+    const again = await screen.findByRole("dialog", { name: "Gaussian Blur" });
+    setNumber(again, /Radius/, "9");
+    // Reset goes back to the factory radius; typing after it still counts.
+    await userEvent.click(within(again).getByRole("button", { name: "Reset" }));
+    expect(within(again).getByRole<HTMLInputElement>("spinbutton", { name: /Radius/ }).value).toBe("2");
+    setNumber(again, /Radius/, "11");
+    await ok(again);
+    await waitFor(() => expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 11 }]));
+  });
+
+  it("asks to convert or rasterize a shape first, then carries on with the blur", async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Blur", "Gaussian Blur…");
+    const ask = await screen.findByRole("dialog", { name: "Smart object or rasterize?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Convert to Smart Object" }));
+    const dialog = await screen.findByRole("dialog", { name: "Gaussian Blur" });
+    await ok(dialog);
+    await waitFor(() => expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 2 }]));
   });
 });

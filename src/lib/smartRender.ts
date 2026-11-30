@@ -15,7 +15,8 @@
 import { useEffect, useReducer } from "react";
 import type { LabelDesign, SmartObjectElement, SmartObjectSource } from "../types";
 import type { Pixels } from "./filters";
-import { activeFilters } from "./filters";
+import { activeFilters, stackBleed } from "./filters";
+import { padGray, padPixels } from "./filters/blur";
 import { runFilters } from "./filters/runner";
 import { RASTER_DPI, RASTER_MAX_PX } from "./raster";
 import { composeCanvas } from "./selection/compose";
@@ -113,6 +114,21 @@ export const renderSize = (el: Pick<SmartObjectElement, "width" | "height">) => 
   };
 };
 
+/**
+ * Blurs spread what is drawn past the layer's box, as they do in Photoshop.
+ * The filtered picture is therefore rendered with a transparent margin
+ * around the box: `px` buffer pixels per side, which is `x` and `y` as
+ * fractions of the box's width and height. Zero when no filter spreads.
+ */
+export const smartBleed = (el: SmartObjectElement) => {
+  const { width, height, pxScale } = renderSize(el);
+  const px = hasActiveFilters(el) ? stackBleed(activeFilters(el.filters, el.filtersEnabled !== false), pxScale, width, height) : 0;
+  return { px, x: px / width, y: px / height };
+};
+
+export type Bleed = Pick<ReturnType<typeof smartBleed>, "x" | "y">;
+const NO_BLEED: Bleed = { x: 0, y: 0 };
+
 export const smartRenderKey = (el: SmartObjectElement, design: Pick<LabelDesign, "smartObjects">, number: number): string | null => {
   const source = findSource(design.smartObjects, el.sourceId);
   if (!source || !hasActiveFilters(el)) return null;
@@ -133,7 +149,7 @@ const results = new Map<string, string | null>();
 const inflight = new Map<string, Promise<string | null>>();
 const contentPixels = new Map<string, Pixels>();
 /** The last finished picture per layer (and serial number, if it shows one), shown while a newer one renders. */
-const lastGood = new Map<string, string>();
+const lastGood = new Map<string, { url: string; bleed: Bleed }>();
 const goodKey = (el: SmartObjectElement, design: Pick<LabelDesign, "smartObjects">, number: number) => {
   const source = findSource(design.smartObjects, el.sourceId);
   // Never show one label's number on another while it renders.
@@ -145,6 +161,9 @@ const remember = <V>(map: Map<string, V>, key: string, value: V, limit: number) 
   map.set(key, value);
   while (map.size > limit) map.delete(map.keys().next().value as string);
 };
+
+/** The render each layer's on-screen picture is waiting for, by layer id. */
+const rendering = new Map<string, Promise<unknown>>();
 
 /** The cached picture for this smart object as it is now, or undefined if it has not been rendered. */
 export const peekSmartRender = (el: SmartObjectElement, design: Pick<LabelDesign, "smartObjects">, number: number): string | null | undefined => {
@@ -158,6 +177,7 @@ export const clearSmartRenders = () => {
   inflight.clear();
   contentPixels.clear();
   lastGood.clear();
+  rendering.clear();
 };
 
 /** Render every filtered smart object in a design first — needed before the design itself is rasterised. */
@@ -196,7 +216,7 @@ export const smartContentPixels = async (
 
 /**
  * The smart object with its smart filters applied, as a PNG data URL the
- * size of `renderSize(el)`. Null when it can't be drawn here (no canvas).
+ * size of `renderSize(el)` plus `smartBleed(el).px` on every side. Null when it can't be drawn here (no canvas).
  */
 export const renderSmartObject = (el: SmartObjectElement, design: LabelDesign, number: number, depth = 0): Promise<string | null> => {
   const key = smartRenderKey(el, design, number);
@@ -210,13 +230,24 @@ export const renderSmartObject = (el: SmartObjectElement, design: LabelDesign, n
     const px = await smartContentPixels(el, design, number, depth);
     if (!px) return null;
     const mask = el.filterMask?.enabled ? await decodeToGray(el.filterMask.src, width, height) : null;
-    const out = await runFilters({ img: px, stack: activeFilters(el.filters, el.filtersEnabled !== false), mask, pxScale });
+    // Room around the box for blurs to spread into; the mask's edge carries on outwards.
+    const pad = smartBleed(el).px;
+    const out = await runFilters({
+      img: padPixels(px, pad),
+      stack: activeFilters(el.filters, el.filtersEnabled !== false),
+      mask: mask ? padGray(mask, width, height, pad) : null,
+      pxScale,
+      pad,
+    });
     return encodeRgbaPng(out);
   })().then(
     (url) => {
       inflight.delete(key);
       remember(results, key, url, RESULT_LIMIT);
-      if (url) lastGood.set(goodKey(el, design, number), url);
+      if (url) {
+        const { x, y } = smartBleed(el);
+        lastGood.set(goodKey(el, design, number), { url, bleed: { x, y } });
+      }
       return url;
     },
     () => {
@@ -240,11 +271,23 @@ export const useSmartRender = (el: SmartObjectElement, design: LabelDesign, numb
   useEffect(() => {
     if (!key || results.has(key)) return;
     let live = true;
-    // A short pause lets a burst of changes (a slider drag) settle first.
-    const timer = window.setTimeout(() => {
-      void renderSmartObject(el, design, number).then(() => {
+    // A short pause lets a burst of changes (a slider drag) settle first. And
+    // one render per layer at a time: while one runs, only the newest request
+    // waits for it — the ones in between are never started, so a slow filter
+    // can't fall further and further behind the slider.
+    const start = () => {
+      if (!live) return;
+      const job = renderSmartObject(el, design, number);
+      rendering.set(el.id, job);
+      void job.then(() => {
+        if (rendering.get(el.id) === job) rendering.delete(el.id);
         if (live) bump();
       });
+    };
+    const timer = window.setTimeout(() => {
+      const running = rendering.get(el.id);
+      if (running) void running.then(start, start);
+      else start();
     }, 40);
     return () => {
       live = false;
@@ -253,7 +296,10 @@ export const useSmartRender = (el: SmartObjectElement, design: LabelDesign, numb
     // The key captures everything about el and design that matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  if (!key) return { url: null, pending: false };
+  if (!key) return { url: null, pending: false, bleed: NO_BLEED };
   const done = results.get(key);
-  return { url: done ?? lastGood.get(goodKey(el, design, number)) ?? null, pending: done === undefined };
+  if (done) return { url: done, pending: false, bleed: smartBleed(el) as Bleed };
+  // The previous picture, laid out with the margin it was rendered with.
+  const prev = lastGood.get(goodKey(el, design, number));
+  return { url: prev?.url ?? null, pending: done === undefined, bleed: prev?.bleed ?? NO_BLEED };
 };

@@ -174,6 +174,45 @@ On a pixel layer or an image, a filter changes the pixels (inside the selection 
 if there is one); undo brings them back. On type, shapes and fill layers the editor asks
 first — **Convert to Smart Object** (filter stays editable) or **Rasterize**.
 
+### Filter ▸ Blur
+
+All eleven of Photoshop's blur filters, with their settings. Each works as a smart filter
+(editable, maskable, with blending options) and on pixel layers and images.
+
+| Filter | Settings |
+| --- | --- |
+| **Average** | none — fills the layer (or the selection) with its average colour |
+| **Blur** / **Blur More** | none — a light softening, and one about three times as strong |
+| **Box Blur…** | Radius 1–2000 px |
+| **Gaussian Blur…** | Radius 0.1–1000 px |
+| **Lens Blur…** | Iris: Shape (triangle–octagon), Radius 0–100, Blade Curvature, Rotation. Specular Highlights: Brightness, Threshold. Depth Map: Source (None / Transparency), Blur Focal Distance, Invert. Noise: Amount, Uniform / Gaussian, Monochromatic |
+| **Motion Blur…** | Angle −360…360° (dial), Distance 1–2000 px |
+| **Radial Blur…** | Amount 1–100, Method Spin / Zoom, Quality Draft / Good / Best, Blur Center (click the preview) |
+| **Shape Blur…** | Radius 5–1000 px, twelve kernel shapes |
+| **Smart Blur…** | Radius 0.1–100, Threshold 0.1–100, Quality Low / Medium / High, Mode Normal / Edge Only / Overlay Edge |
+| **Surface Blur…** | Radius 1–100 px, Threshold 2–255 levels |
+
+How they behave:
+
+- **Transparency is respected.** Blurs work on premultiplied colour, so a shape's edge
+  softens without a dark fringe.
+- **Blurs spread past the layer's box**, as in Photoshop. A blurred smart object is drawn
+  with the margin its filters need; a pixel layer grows by it (unless it has a mask, distort
+  or warp, or a selection is active — then the blur stays inside). Images keep their frame:
+  at its edge the outermost pixels repeat, like at the edge of a Photoshop canvas.
+- **The dialog previews the whole layer**, shrunk to fit, with radii to scale — a blur
+  depends on what is a radius away, and on the layer's centre and average.
+- **Speed does not depend on the radius.** Gaussian is the true bell curve (within 1 %): its
+  own kernel at full size up to 6 px, and on a reduced copy beyond. Box uses running sums,
+  Motion a running sum along sheared rows, Shape and Lens kernel rows from prefix sums,
+  Surface and Smart a sliding histogram. Radial's Draft and Good work in polar coordinates;
+  **Best** samples every pixel's own arc and is the slowest filter here on large layers.
+- Lens Blur has no layer-mask depth source yet (Transparency and None only) — unlike
+  Photoshop, though, it works as a smart filter.
+
+**Filter ▸ Blur Gallery** (Field, Iris, Tilt-Shift, Path and Spin Blur) is listed in the menu
+as a placeholder; it is not built yet.
+
 ### Filter ▸ Noise
 
 All of Photoshop's noise filters, with their settings. Radii are in document pixels
@@ -187,7 +226,7 @@ All of Photoshop's noise filters, with their settings. Radii are in document pix
 | **Median…** | Radius 1–500 px |
 | **Reduce Noise…** | Basic: Strength 0–10, Preserve Details, Reduce Color Noise, Sharpen Details, Remove JPEG Artifact. Advanced ▸ Per Channel: Strength and Preserve Details for Red, Green and Blue |
 
-Each dialog has a 100 % preview square, a **Preview** checkbox for the canvas, and
+Each dialog has a preview square (a patch at 100 %; the whole layer for blurs), a **Preview** checkbox for the canvas, and
 **Reset** to Photoshop's defaults; it reopens with the settings you used last.
 **Filter ▸ Last Filter** (Ctrl+Alt+F) runs the last filter again with the same settings.
 Add Noise keeps its grain fixed per filter, so a smart filter looks the same on every
@@ -269,6 +308,7 @@ src/lib/smartRender.ts   filtered smart objects: rasterise contents, run filters
 src/lib/filterOps.ts     filters on layers (smart or destructive), filter masks, Rasterize
 src/lib/filters/
   noise.ts             Add Noise, Despeckle, Dust & Scratches, Median, Reduce Noise (pure)
+  blur.ts              Average, Blur, Blur More, Box, Gaussian, Lens, Motion, Radial, Shape, Smart, Surface (pure)
   blend.ts             blend modes and mask mixing on pixels
   index.ts             the filter catalogue, defaults, and the filter stack
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline

@@ -25,7 +25,8 @@ import type { MenuEntry } from "./components/Menu";
 import type { Pixels } from "./lib/filters";
 import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters";
 import type { FilterTarget } from "./lib/filterOps";
-import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, rasterizeLayer } from "./lib/filterOps";
+import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
+import { fitPixels } from "./lib/filters/blur";
 import {
   contentDesign,
   convertLosses,
@@ -35,7 +36,7 @@ import {
   resetTransformPatch,
   withFilters,
 } from "./lib/smartObjects";
-import { smartContentPixels } from "./lib/smartRender";
+import { renderSize, smartContentPixels } from "./lib/smartRender";
 import { decodeToGray, decodeToRgba } from "./lib/selection/pixels";
 import { invertPixels, maskFromPixels, solidMask } from "./lib/masks";
 import { isAdjustmentLayer } from "./lib/adjustments";
@@ -121,9 +122,12 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   const [lastFilter, setLastFilter] = useState<FilterSettings | null>(null);
   /** Last settings per filter, as Photoshop reopens a dialog with them. */
   const lastSettings = useRef(new Map<FilterKind, FilterSettings>());
-  const [sample, setSample] = useState<Pixels | null>(null);
-  const [pixelPreview, setPixelPreview] = useState<{ id: string; src: string } | null>(null);
+  /** The dialog's preview picture, and how many of its pixels make one document pixel. */
+  const [sample, setSample] = useState<{ px: Pixels; scale: number; fit: boolean } | null>(null);
+  const [pixelPreview, setPixelPreview] = useState<{ id: string; patch: Partial<LabelElement> } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The canvas preview of a pixel layer that is being filtered right now. */
+  const previewJob = useRef<Promise<void> | null>(null);
   const replaceRef = useRef<HTMLInputElement>(null);
   const replaceTarget = useRef<string | null>(null);
 
@@ -161,9 +165,9 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     if (target === "pixels" && (el.type === "raster" || el.type === "image")) {
       setBusy(true);
       try {
-        const src = await filterLayerPixels(el, s, selection);
-        if (!src) return notify("error", "Couldn't read this layer's pixels in this browser.");
-        designs.patchElement(el.id, { src } as Partial<LabelElement>);
+        const patch = await filterLayerPixels(el, s, selection);
+        if (!patch) return notify("error", "Couldn't read this layer's pixels in this browser.");
+        designs.patchElement(el.id, patch as Partial<LabelElement>);
       } finally {
         setBusy(false);
       }
@@ -182,8 +186,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       return;
     }
     const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
-    // Each new Add Noise gets its own grain.
-    const s = base.kind === "addNoise" ? { ...base, seed: newSeed() } : base;
+    // Each new filter with noise in it gets its own grain.
+    const s = "seed" in base ? { ...base, seed: newSeed() } : base;
     if (given || !filterDef(kind).hasDialog) {
       void applyNow(el, s);
       return;
@@ -243,10 +247,24 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     let live = true;
     void (async () => {
       let px: Pixels | null = null;
-      if (isSmartObject(el)) px = await smartContentPixels(el, design, number);
-      else if (el.type === "raster" && el.src) px = await decodeToRgba(el.src, el.pxWidth, el.pxHeight);
+      let pxScale = 1;
+      if (isSmartObject(el)) {
+        px = await smartContentPixels(el, design, number);
+        pxScale = renderSize(el).pxScale;
+      } else if (el.type === "raster" && el.src) px = await decodeToRgba(el.src, el.pxWidth, el.pxHeight);
       else if (el.type === "image" && el.src) px = await decodeToRgba(el.src);
-      if (live) setSample(px ? centreCrop(px) : null);
+      if (px && (el.type === "raster" || el.type === "image")) pxScale = pxScaleOf(el, px.width);
+      if (!live) return;
+      if (!px) return setSample(null);
+      // A blur depends on the whole layer (its centre, its average, what lies a
+      // radius away), so its preview shows all of it, shrunk; other filters
+      // show a patch at 100 %.
+      if (filterDef(session.draft.kind).group === "blur") {
+        const fit = fitPixels(px, PREVIEW_SIZE);
+        setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
+      } else {
+        setSample({ px: centreCrop(px), scale: pxScale, fit: false });
+      }
     })();
     return () => {
       live = false;
@@ -274,10 +292,23 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     const el = elementById(session.id);
     if (!el || (el.type !== "raster" && el.type !== "image")) return;
     let live = true;
-    const timer = window.setTimeout(() => {
-      void filterLayerPixels(el, session.draft, selection).then((src) => {
-        if (live && src) setPixelPreview({ id: el.id, src });
+    // One preview at a time: while one runs, only the newest settings wait for it.
+    const start = () => {
+      if (!live) return;
+      const job = filterLayerPixels(el, session.draft, selection).then(
+        (patch) => {
+          if (live && patch) setPixelPreview({ id: el.id, patch: patch as Partial<LabelElement> });
+        },
+        () => {}
+      );
+      previewJob.current = job;
+      void job.then(() => {
+        if (previewJob.current === job) previewJob.current = null;
       });
+    };
+    const timer = window.setTimeout(() => {
+      if (previewJob.current) void previewJob.current.then(start);
+      else start();
     }, 150);
     return () => {
       live = false;
@@ -308,7 +339,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
                 : (e.filters ?? []).map((f) => (f.id === session.filterId ? { ...f, settings: session.draft } : f));
             return { ...e, filters, filtersEnabled: true, ...(previewMask ? { filterMask: previewMask } : {}) };
           }
-          if (pixelPreview?.id === e.id) return { ...e, src: pixelPreview.src } as LabelElement;
+          if (pixelPreview?.id === e.id) return { ...e, ...pixelPreview.patch } as LabelElement;
         }
         if (blending?.preview && e.id === blending.id && isSmartObject(e)) {
           return {
@@ -568,7 +599,9 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           key={sessionKey ?? ""}
           settings={session.draft}
           target={session.target === "smart" ? `Smart filter on "${sessionEl.name}" — the contents stay untouched` : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`}
-          sample={sample}
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          sampleFit={sample?.fit}
           below={below}
           preview={session.preview}
           onPreviewChange={(preview) => setSession((s) => (s ? { ...s, preview } : s))}

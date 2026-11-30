@@ -1,7 +1,7 @@
 import type { FilterKind, LabelDesign, SmartObjectElement } from "../types";
 import { Button } from "./controls";
 import { Icon } from "./icons";
-import { FILTER_DEFS, filterLabel, settingsSummary } from "../lib/filters";
+import { FILTER_DEFS, FILTER_GROUPS, filterLabel, settingsSummary } from "../lib/filters";
 import { findSource, instanceCount, isSmartTransformed } from "../lib/smartObjects";
 import { blendModeLabel } from "../lib/layerStyle";
 
@@ -133,13 +133,18 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             ))}
           </ul>
         )}
-        <div className="flex flex-wrap gap-1">
-          {FILTER_DEFS.map((d) => (
-            <Button key={d.kind} variant="ghost" onClick={() => actions.onAddFilter(d.kind)}>
-              <Icon name="plus" size={10} /> {d.label}
-            </Button>
-          ))}
-        </div>
+        {FILTER_GROUPS.map(({ group, label }) => (
+          <div key={group} role="group" aria-label={`Add a ${label} filter`} className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">{label}</span>
+            <div className="flex flex-wrap gap-1">
+              {FILTER_DEFS.filter((d) => d.group === group).map((d) => (
+                <Button key={d.kind} variant="ghost" onClick={() => actions.onAddFilter(d.kind)}>
+                  <Icon name="plus" size={10} /> {d.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

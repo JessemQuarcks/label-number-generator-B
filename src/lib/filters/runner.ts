@@ -10,6 +10,8 @@ export interface FilterJob {
   stack: StackEntry[];
   mask: Uint8ClampedArray | null;
   pxScale: number;
+  /** Transparent margin (px per side) already added around the layer. */
+  pad?: number;
 }
 
 type Pending = { resolve: (p: Pixels) => void; reject: (e: Error) => void; job: FilterJob };
@@ -23,7 +25,7 @@ const inline = (job: FilterJob): Promise<Pixels> =>
     // Yield first, so the UI paints before a long filter starts.
     setTimeout(() => {
       try {
-        resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale));
+        resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale, job.pad ?? 0));
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
