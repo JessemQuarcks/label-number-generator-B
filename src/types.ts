@@ -209,9 +209,28 @@ export interface GlowStyle {
   size: number;
 }
 
-export interface InnerGlowStyle extends GlowStyle {
+/** What the inner effects share: the falloff's contour and its grain. */
+export interface InnerEffectQuality {
+  /** Remaps the effect's falloff, from its outer edge to its inner one. */
+  contour: ContourKind;
+  /** Smooth the hard edges a stepped contour makes. */
+  antiAliased: boolean;
+  /** 0–100 percent — random grain through the effect. */
+  noise: number;
+}
+
+export interface InnerShadowStyle extends ShadowStyle, InnerEffectQuality {
+  /** Take the angle from the design's global light instead of `angle`. */
+  useGlobalLight: boolean;
+}
+
+/** Softer blurs the edge; Precise follows it exactly, corners and all. */
+export type GlowTechnique = "softer" | "precise";
+
+export interface InnerGlowStyle extends GlowStyle, InnerEffectQuality {
   /** Glow in from the edges, or out from the centre. */
   source: "edge" | "center";
+  technique: GlowTechnique;
 }
 
 export type BevelKind = "inner" | "outer" | "emboss" | "pillow";
@@ -382,7 +401,7 @@ export interface LayerStyle {
   knockout?: Knockout;
   blendIf?: BlendIf;
   dropShadow?: ShadowStyle;
-  innerShadow?: ShadowStyle;
+  innerShadow?: InnerShadowStyle;
   outerGlow?: GlowStyle;
   innerGlow?: InnerGlowStyle;
   bevel?: BevelStyle;

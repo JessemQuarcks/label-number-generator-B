@@ -4,7 +4,7 @@ import type { SingleStyleKey, StyleKey, StyleOf } from "../lib/layerStyle";
 import { BLEND_MODE_GROUPS, defaultStyle, EFFECT_BLEND_MODES, STYLE_DEFS, styleEnabled, tidyStyle } from "../lib/layerStyle";
 import { strokeSummary } from "../lib/strokes";
 import { PX_PER_MM } from "../lib/units";
-import { Button, ColorInput, SegmentedControl, Select, Slider, Toggle } from "./controls";
+import { Button, ColorInput, Select, Slider, Toggle } from "./controls";
 import { Icon } from "./icons";
 import type { LayerStylePage } from "./LayerStyleDialog";
 import { preferredStyle } from "../lib/styleDefaults";
@@ -59,8 +59,20 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
       <Slider label="Angle" value={value} min={-180} max={180} suffix="°" onChange={onSet} />
     );
     switch (key) {
-      case "dropShadow":
-      case "innerShadow": {
+      case "innerShadow":
+        // Inner Shadow is edited in the Layer Style dialog, with its preview.
+        return (
+          <Button onClick={() => onBlendingOptions?.("innerShadow")} disabled={!onBlendingOptions}>
+            Inner Shadow settings…
+          </Button>
+        );
+      case "innerGlow":
+        return (
+          <Button onClick={() => onBlendingOptions?.("innerGlow")} disabled={!onBlendingOptions}>
+            Inner Glow settings…
+          </Button>
+        );
+      case "dropShadow": {
         const v = s[key] ?? defaultStyle(key);
         return (
           <>
@@ -69,35 +81,20 @@ const BlendingEditor = ({ style, opacity, onOpacityChange, onChange, stylesAllow
             {opacitySlider(v.opacity, (opacity) => patch(key, { opacity }))}
             {angle(v.angle, (a) => patch(key, { angle: a }))}
             {mm("Distance", v.distance, (distance) => patch(key, { distance }))}
-            <Slider label={key === "dropShadow" ? "Spread" : "Choke"} value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
+            <Slider label="Spread" value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
             {mm("Size", v.size, (size) => patch(key, { size }))}
-            {key === "dropShadow" && (
-              <p className="text-[11px] leading-snug text-[var(--text-faint)]">The shadow is drawn beneath the layer in normal mode.</p>
-            )}
+            <p className="text-[11px] leading-snug text-[var(--text-faint)]">The shadow is drawn beneath the layer in normal mode.</p>
           </>
         );
       }
-      case "outerGlow":
-      case "innerGlow": {
+      case "outerGlow": {
         const v = s[key] ?? defaultStyle(key);
         return (
           <>
-            {key === "innerGlow" && modeSelect(v.blendMode, (blendMode) => patch(key, { blendMode }))}
             <ColorInput label="Colour" value={v.color} onChange={(color) => patch(key, { color })} />
             {opacitySlider(v.opacity, (opacity) => patch(key, { opacity }))}
-            <Slider label={key === "outerGlow" ? "Spread" : "Choke"} value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
+            <Slider label="Spread" value={v.spread} min={0} max={100} suffix="%" onChange={(spread) => patch(key, { spread })} />
             {mm("Size", v.size, (size) => patch(key, { size }))}
-            {key === "innerGlow" && (
-              <SegmentedControl
-                label="Source"
-                value={s.innerGlow?.source ?? "edge"}
-                options={[
-                  { label: "Edge", value: "edge" as const },
-                  { label: "Center", value: "center" as const },
-                ]}
-                onChange={(source) => patch("innerGlow", { source })}
-              />
-            )}
           </>
         );
       }

@@ -13,8 +13,10 @@ import {
   tidyStyle,
   withBlendIfRange,
 } from "../lib/layerStyle";
+import type { SingleStyleKey } from "../lib/layerStyle";
 import { preferredStyle } from "../lib/styleDefaults";
 import BevelEmbossPage from "./BevelEmbossPage";
+import { InnerGlowPage, InnerShadowPage } from "./InnerEffectPages";
 import BlendIfSlider from "./BlendIfSlider";
 import StrokePage from "./StrokePage";
 import Label from "./Label";
@@ -143,7 +145,17 @@ const BlendingOptionsPage = ({ draft, onChange, advanced, inGroup }: PageProps) 
   );
 };
 
-export type LayerStylePage = "blending" | "bevel" | "stroke";
+export type LayerStylePage = "blending" | "bevel" | "stroke" | "innerShadow" | "innerGlow";
+
+/** The single (non-stroke) styles that have a page in the dialog. */
+const PAGED_STYLES: SingleStyleKey[] = ["bevel", "innerShadow", "innerGlow"];
+const isPagedStyle = (id: string): id is SingleStyleKey => (PAGED_STYLES as string[]).includes(id);
+
+/** The draft with one style switched on or off, starting it from the default the first time. */
+const toggleSingle = (draft: LayerStyleDraft, key: SingleStyleKey, enabled: boolean): LayerStyleDraft => ({
+  ...draft,
+  layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), [key]: { ...(draft.layerStyle?.[key] ?? preferredStyle(key)), enabled } }),
+});
 
 /** The draft with its strokes replaced. */
 const withStrokes = (draft: LayerStyleDraft, strokes: StrokeStyle[]): LayerStyleDraft => ({
@@ -163,7 +175,7 @@ const toggleStrokes = (draft: LayerStyleDraft, enabled: boolean): LayerStyleDraf
 
 /**
  * The dialog's pages, in the sidebar's order. Blending Options, Bevel &
- * Emboss and Stroke are in; the other layer styles get a `render` here as each is
+ * Emboss, Stroke, Inner Shadow and Inner Glow are in; the other layer styles get a `render` here as each is
  * brought into the dialog, and show as reserved rows until then.
  */
 const PAGES: { id: string; label: string; render?: (props: PageProps) => ReactNode }[] = [
@@ -198,7 +210,31 @@ const PAGES: { id: string; label: string; render?: (props: PageProps) => ReactNo
               />
             ),
           }
-        : { id: key as string, label }
+        : key === "innerShadow"
+          ? {
+              id: key as string,
+              label,
+              render: ({ draft, onChange }: PageProps) => (
+                <InnerShadowPage
+                  shadow={draft.layerStyle?.innerShadow ?? preferredStyle("innerShadow")}
+                  onChange={(innerShadow) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), innerShadow }) })}
+                  globalLight={draft.globalLight}
+                  onGlobalLight={(globalLight) => onChange({ ...draft, globalLight })}
+                />
+              ),
+            }
+          : key === "innerGlow"
+            ? {
+                id: key as string,
+                label,
+                render: ({ draft, onChange }: PageProps) => (
+                  <InnerGlowPage
+                    glow={draft.layerStyle?.innerGlow ?? preferredStyle("innerGlow")}
+                    onChange={(innerGlow) => onChange({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), innerGlow }) })}
+                  />
+                ),
+              }
+            : { id: key as string, label }
   ),
 ];
 
@@ -270,9 +306,8 @@ const LayerStyleDialog = ({ layerName, initial, advanced, inGroup, initialPage =
     // Opened straight onto a style's page: the style is switched on, as when its row is clicked.
     if (!advanced) return initial;
     if (initialPage === "stroke") return initial.layerStyle?.strokes?.some((st) => st.enabled) ? initial : toggleStrokes(initial, true);
-    if (initialPage !== "bevel" || initial.layerStyle?.bevel?.enabled) return initial;
-    const bevel = { ...(initial.layerStyle?.bevel ?? preferredStyle("bevel")), enabled: true };
-    return { ...initial, layerStyle: tidyStyle({ ...(initial.layerStyle ?? {}), bevel }) };
+    if (!isPagedStyle(initialPage) || initial.layerStyle?.[initialPage]?.enabled) return initial;
+    return toggleSingle(initial, initialPage, true);
   });
   const [preview, setPreview] = useState(true);
   const [strokeSel, setStrokeSel] = useState<number[]>([0]);
@@ -342,9 +377,7 @@ const LayerStyleDialog = ({ layerName, initial, advanced, inGroup, initialPage =
       setDraft(toggleStrokes(draft, enabled));
       return;
     }
-    if (id !== "bevel") return;
-    const bevel = { ...(draft.layerStyle?.bevel ?? preferredStyle("bevel")), enabled };
-    setDraft({ ...draft, layerStyle: tidyStyle({ ...(draft.layerStyle ?? {}), bevel }) });
+    if (isPagedStyle(id)) setDraft(toggleSingle(draft, id, enabled));
   };
 
   return (

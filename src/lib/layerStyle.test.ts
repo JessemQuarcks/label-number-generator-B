@@ -8,6 +8,7 @@ import {
   blendIfRange,
   DEFAULT_BLEND_IF_RANGE,
   defaultStyle,
+  innerShadowAngle,
   knockoutShapeStyle,
   layerStyleFilter,
   moveBlendIfStop,
@@ -16,6 +17,7 @@ import {
   tidyStyle,
   withBlendIfRange,
 } from "./layerStyle";
+import type { StyleOf } from "./layerStyle";
 import { normalizeGlobalLight, normalizeLayerStyle } from "./styleStorage";
 import { PX_PER_MM } from "./units";
 
@@ -260,5 +262,95 @@ describe("Bevel & Emboss", () => {
     expect(normalizeGlobalLight({ angle: 999, altitude: -5 })).toEqual({ angle: 360, altitude: 0 });
     expect(normalizeGlobalLight({ angle: 120, altitude: 30 })).toBeUndefined();
     expect(normalizeGlobalLight("x")).toBeUndefined();
+  });
+});
+
+describe("Inner Shadow and Inner Glow", () => {
+  const el = (style: LayerStyle): Pick<LabelElement, "width" | "height" | "layerStyle"> => ({ width: 20, height: 10, layerStyle: style });
+  const shadow = (p: Partial<StyleOf<"innerShadow">> = {}) => el({ innerShadow: { ...defaultStyle("innerShadow"), ...p } });
+  const glow = (p: Partial<StyleOf<"innerGlow">> = {}) => el({ innerGlow: { ...defaultStyle("innerGlow"), ...p } });
+  const offset = (f: string) => {
+    const m = /<feOffset in="r\d+" dx="([-\d.]+)" dy="([-\d.]+)"/.exec(f)!;
+    return [Number(m[1]), Number(m[2])];
+  };
+
+  it("every inner shadow setting reaches the filter", () => {
+    const plain = layerStyleFilter("f", shadow())!;
+    for (const change of [
+      { color: "#ff0000" },
+      { opacity: 20 },
+      { blendMode: "screen" },
+      { useGlobalLight: false, angle: 10 },
+      { distance: 3 },
+      { spread: 50 },
+      { size: 4 },
+      { contour: "ring" },
+      { contour: "sawtooth", antiAliased: true },
+      { noise: 40 },
+    ] as Partial<StyleOf<"innerShadow">>[]) {
+      const changed = layerStyleFilter("f", shadow(change))!;
+      expect(changed, JSON.stringify(change)).not.toBe(plain);
+      expect(changed).not.toMatch(/NaN|Infinity|undefined/);
+    }
+    // Anti-aliasing smooths a contour's steps; a stepped contour without it stays hard.
+    expect(layerStyleFilter("f", shadow({ contour: "sawtooth", antiAliased: true }))).not.toBe(layerStyleFilter("f", shadow({ contour: "sawtooth" })));
+    expect(layerStyleFilter("f", shadow({ noise: 40 }))).toContain("feTurbulence");
+  });
+
+  it("casts the shadow from the global light, or its own angle", () => {
+    const px = PX_PER_MM;
+    // Light from the right pushes the shadow in from the right edge: the outside moves left.
+    const [dx, dy] = offset(layerStyleFilter("f", shadow({ useGlobalLight: true, distance: 2 / px }), { angle: 0, altitude: 30 })!);
+    expect(dx).toBeCloseTo(-2, 3);
+    expect(dy).toBeCloseTo(0, 3);
+    const [ox, oy] = offset(layerStyleFilter("f", shadow({ useGlobalLight: false, angle: 90, distance: 2 / px }), { angle: 0, altitude: 30 })!);
+    expect(ox).toBeCloseTo(0, 3);
+    expect(oy).toBeCloseTo(2, 3);
+    expect(innerShadowAngle({ ...defaultStyle("innerShadow"), useGlobalLight: true }, { angle: 33, altitude: 30 })).toBe(33);
+  });
+
+  it("grows the filter region so a large shadow is not cut off at the edge", () => {
+    const region = (f: string) => Number(/ x="(-[\d.]+)"/.exec(f)![1]);
+    expect(region(layerStyleFilter("f", shadow({ distance: 10, size: 10 }))!)).toBeLessThan(-PX_PER_MM * 20);
+  });
+
+  it("every inner glow setting reaches the filter; Precise follows the edge by erosion", () => {
+    const plain = layerStyleFilter("f", glow())!;
+    for (const change of [
+      { color: "#00ff00" },
+      { opacity: 30 },
+      { blendMode: "multiply" },
+      { noise: 50 },
+      { technique: "precise" },
+      { source: "center" },
+      { spread: 40 },
+      { size: 3 },
+      { contour: "cone" },
+      { contour: "ringDouble", antiAliased: true },
+    ] as Partial<StyleOf<"innerGlow">>[]) {
+      const changed = layerStyleFilter("f", glow(change))!;
+      expect(changed, JSON.stringify(change)).not.toBe(plain);
+      expect(changed).not.toMatch(/NaN|Infinity|undefined/);
+    }
+    const precise = layerStyleFilter("f", glow({ technique: "precise" }))!;
+    expect(precise.match(/operator="erode"/g)!.length).toBeGreaterThanOrEqual(6);
+    expect(layerStyleFilter("f", glow({ technique: "precise", source: "center" }))).not.toBe(precise);
+    expect(layerStyleFilter("f", glow({ technique: "precise", spread: 60 }))).not.toBe(precise);
+  });
+
+  it("reads old and unsafe saves", () => {
+    // From before these settings: the shadow keeps its own angle; quality starts plain.
+    const old = normalizeLayerStyle({
+      innerShadow: { enabled: true, color: "#000000", opacity: 75, blendMode: "multiply", angle: 45, distance: 1, spread: 0, size: 1 },
+      innerGlow: { enabled: true, color: "#ffffbe", opacity: 75, blendMode: "screen", spread: 0, size: 1.5, source: "center" },
+    })!;
+    expect(old.innerShadow).toMatchObject({ useGlobalLight: false, angle: 45, contour: "linear", antiAliased: false, noise: 0 });
+    expect(old.innerGlow).toMatchObject({ technique: "softer", source: "center", contour: "linear", noise: 0, size: 1.5 });
+    const bad = normalizeLayerStyle({
+      innerShadow: { enabled: true, contour: "</filter>", noise: 900, distance: 1e9 },
+      innerGlow: { enabled: true, technique: "x", noise: -4, size: 1e9 },
+    })!;
+    expect(bad.innerShadow).toMatchObject({ contour: "linear", noise: 100, distance: 67 });
+    expect(bad.innerGlow).toMatchObject({ technique: "softer", noise: 0, size: 67 });
   });
 });

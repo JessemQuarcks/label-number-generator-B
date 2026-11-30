@@ -18,7 +18,9 @@ import type {
   GlobalLight,
   GlowStyle,
   GradientOverlayStyle,
+  InnerEffectQuality,
   InnerGlowStyle,
+  InnerShadowStyle,
   Knockout,
   LabelElement,
   LayerStyle,
@@ -136,7 +138,7 @@ export const styleLabel = (key: StyleKey): string => STYLE_DEFS.find((d) => d.ke
 /** Each style's settings. Stroke is the one a layer can have several of. */
 export interface StyleSettings {
   dropShadow: ShadowStyle;
-  innerShadow: ShadowStyle;
+  innerShadow: InnerShadowStyle;
   outerGlow: GlowStyle;
   innerGlow: InnerGlowStyle;
   bevel: BevelStyle;
@@ -158,9 +160,34 @@ export type SingleStyleKey = Exclude<StyleKey, "stroke">;
 export const defaultStyle = <K extends StyleKey>(key: K): StyleOf<K> => {
   const defaults: { [P in StyleKey]: StyleOf<P> } = {
     dropShadow: { enabled: true, color: "#000000", opacity: 75, blendMode: "multiply", angle: 120, distance: 1, spread: 0, size: 1 },
-    innerShadow: { enabled: true, color: "#000000", opacity: 75, blendMode: "multiply", angle: 120, distance: 1, spread: 0, size: 1 },
+    innerShadow: {
+      enabled: true,
+      color: "#000000",
+      opacity: 75,
+      blendMode: "multiply",
+      angle: 120,
+      useGlobalLight: true,
+      distance: 5 / PX_PER_MM,
+      spread: 0,
+      size: 5 / PX_PER_MM,
+      contour: "linear",
+      antiAliased: false,
+      noise: 0,
+    },
     outerGlow: { enabled: true, color: "#ffffbe", opacity: 75, blendMode: "screen", spread: 0, size: 1.5 },
-    innerGlow: { enabled: true, color: "#ffffbe", opacity: 75, blendMode: "screen", spread: 0, size: 1.5, source: "edge" },
+    innerGlow: {
+      enabled: true,
+      color: "#ffffbe",
+      opacity: 75,
+      blendMode: "screen",
+      noise: 0,
+      technique: "softer",
+      source: "edge",
+      spread: 0,
+      size: 5 / PX_PER_MM,
+      contour: "linear",
+      antiAliased: false,
+    },
     bevel: {
       enabled: true,
       style: "inner",
@@ -394,19 +421,81 @@ const shadowOut = (fg: FilterGraph, shape: string, s: ShadowStyle): string => {
 const glowOut = (fg: FilterGraph, shape: string, g: GlowStyle): string =>
   colored(fg, softAlpha(fg, shape, g.size, g.spread), g.color, g.opacity);
 
-const shadowIn = (fg: FilterGraph, shape: string, s: ShadowStyle): string => {
-  const [dx, dy] = lightOffset(s.angle, s.distance);
+/** A contour's 256 samples, as a transfer table. */
+const contourTable = (kind: ContourKind): string => {
+  const values: string[] = [];
+  for (let i = 0; i < 256; i++) values.push(num(contourValue(kind, i / 255), 3));
+  return values.join(" ");
+};
+
+/**
+ * Grain: each pixel of `alpha` keeps a random share of itself, the more
+ * `noise` (0–100) the less on average — Photoshop's Noise in an effect.
+ */
+const grain = (fg: FilterGraph, alpha: string, noise: number): string => {
+  const amount = clamp(noise / 100);
+  const turbulence = fg.raw("feTurbulence", { type: "fractalNoise", baseFrequency: 0.9, numOctaves: 2, seed: 3 });
+  // Fractal noise sits around 0.5; stretched so 100% leaves roughly a third.
+  const keep = fg.matrix(turbulence, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2.4 * amount, 0, 0, 0, 1 + 0.6 * amount]);
+  return fg.composite(alpha, keep, "in");
+};
+
+/** The contour, anti-aliasing and noise of an inner effect, applied to its alpha. */
+const quality = (fg: FilterGraph, alpha: string, q: InnerEffectQuality): string => {
+  let a = alpha;
+  if (q.contour !== "linear") {
+    a = fg.transfer(a, { a: { type: "table", values: contourTable(q.contour) } });
+    // A stepped contour leaves hard bands; anti-aliasing takes their edge off.
+    if (q.antiAliased) a = fg.blur(a, 0.6);
+  }
+  return q.noise > 0 ? grain(fg, a, q.noise) : a;
+};
+
+/** The angle an inner shadow is cast from. */
+export const innerShadowAngle = (s: InnerShadowStyle, light: GlobalLight = DEFAULT_GLOBAL_LIGHT): number =>
+  s.useGlobalLight ? light.angle : s.angle;
+
+const shadowIn = (fg: FilterGraph, shape: string, s: InnerShadowStyle, light: GlobalLight | undefined): string => {
+  const [dx, dy] = lightOffset(innerShadowAngle(s, light), s.distance);
   const soft = softAlpha(fg, invertAlpha(fg, shape), s.size, s.spread);
   const shifted = dx || dy ? fg.offset(soft, dx, dy) : soft;
-  return fg.composite(colored(fg, shifted, s.color, s.opacity), shape, "in");
+  return fg.composite(colored(fg, quality(fg, shifted, s), s.color, s.opacity), shape, "in");
+};
+
+/** How many erosions build a Precise glow's falloff. */
+const PRECISE_STEPS = 6;
+
+/**
+ * A Precise glow's alpha: measured as true distance from the edge (by
+ * eroding the shape in steps) rather than blurred, so it keeps the shape's
+ * corners. Choke makes the first part of the size solid. From the edge it
+ * is 1 at the edge, falling to 0 at `size` inside; from the centre, the reverse.
+ */
+const preciseGlow = (fg: FilterGraph, shape: string, g: InnerGlowStyle): string => {
+  const size = px(g.size);
+  const solid = clamp(g.spread / 100);
+  let acc = "";
+  for (let k = 1; k <= PRECISE_STEPS; k++) {
+    const r = size * (solid + ((1 - solid) * k) / PRECISE_STEPS);
+    const eroded = fg.morph(shape, "erode", r);
+    // From the edge, each band covers everything but the eroded core — outside
+    // included, so smoothing the steps does not dim the glow at the edge.
+    const band = g.source === "center" ? eroded : invertAlpha(fg, eroded);
+    acc = acc ? fg.arithmetic(acc, band, 0, 1, 1 / PRECISE_STEPS, 0) : fg.arithmetic(band, band, 0, 1 / PRECISE_STEPS, 0, 0);
+  }
+  // Smooths the steps between erosions without rounding the corners.
+  const step = size / PRECISE_STEPS / 2;
+  return step > 0.3 ? fg.blur(acc, Math.min(step, 2)) : acc;
 };
 
 const glowIn = (fg: FilterGraph, shape: string, g: InnerGlowStyle): string => {
   const source =
-    g.source === "center"
-      ? softAlpha(fg, fg.morph(shape, "erode", px(g.size) / 2), g.size, g.spread)
-      : softAlpha(fg, invertAlpha(fg, shape), g.size, g.spread);
-  return fg.composite(colored(fg, source, g.color, g.opacity), shape, "in");
+    g.technique === "precise"
+      ? preciseGlow(fg, shape, g)
+      : g.source === "center"
+        ? softAlpha(fg, fg.morph(shape, "erode", px(g.size) / 2), g.size, g.spread)
+        : softAlpha(fg, invertAlpha(fg, shape), g.size, g.spread);
+  return fg.composite(colored(fg, quality(fg, source, g), g.color, g.opacity), shape, "in");
 };
 
 const satin = (fg: FilterGraph, shape: string, s: SatinStyle): string => {
@@ -645,6 +734,12 @@ const reach = (s: LayerStyle): number => {
   for (const st of enabledStrokes(s)) r = Math.max(r, strokeReach(st));
   const bv = on("bevel");
   if (bv && bv.style !== "inner") r = Math.max(r, px(bv.size * 1.5 + bv.soften));
+  // Inner effects paint inside, but read the outside of the shape: past the
+  // filter's edge that would be empty, and show as a gap in the effect.
+  const is = on("innerShadow");
+  if (is) r = Math.max(r, px(is.distance + is.size * 1.5));
+  const ig = on("innerGlow");
+  if (ig && ig.source === "edge" && ig.technique === "softer") r = Math.max(r, px(ig.size * 1.5));
   return r + 4;
 };
 
@@ -694,7 +789,7 @@ export const layerStyleFilter = (
   const ig = on("innerGlow");
   if (ig) inner = blendOnto(fg, glowIn(fg, shape, ig), inner, ig.blendMode);
   const is = on("innerShadow");
-  if (is) inner = blendOnto(fg, shadowIn(fg, shape, is), inner, is.blendMode);
+  if (is) inner = blendOnto(fg, shadowIn(fg, shape, is, globalLight), inner, is.blendMode);
   // The bottom stroke first, so the top of the list is painted over the rest.
   for (const st of [...enabledStrokes(s)].reverse()) inner = blendOnto(fg, strokePaint(fg, shape, st, w, h), inner, st.blendMode);
   const bv = on("bevel");

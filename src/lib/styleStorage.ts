@@ -79,7 +79,7 @@ export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K>
     const value = v[field];
     // Saves from before global light keep the angle they were made with.
     if (field === "useGlobalLight") out[field] = b(value, false);
-    else if (field === "glossContour") out[field] = pick(value, CONTOUR_KINDS, "linear");
+    else if (field === "glossContour" || field === "contour") out[field] = pick(value, CONTOUR_KINDS, "linear");
     else if (typeof def === "boolean") out[field] = b(value, def);
     else if (field === "blendMode" || field === "highlightMode" || field === "shadowMode") out[field] = blendMode(value, def as BlendMode);
     else if (field === "gradient") out[field] = normalizeGradient(value, def as Gradient);
@@ -88,6 +88,7 @@ export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K>
     else if (field === "style" && key === "bevel") out[field] = pick(value, ["inner", "outer", "emboss", "pillow"] as const, "inner");
     else if (field === "style") out[field] = pick(value, ["linear", "radial", "reflected"] as const, "linear");
     else if (field === "direction") out[field] = pick(value, ["up", "down"] as const, "up");
+    else if (field === "technique") out[field] = pick(value, ["softer", "precise"] as const, "softer");
     else if (field === "source") out[field] = pick(value, ["edge", "center"] as const, "edge");
     else if (field === "position") out[field] = pick(value, ["outside", "inside", "center"] as const, "outside");
     else if (field === "fill") out[field] = pick(value, ["color", "gradient"] as const, "color");
@@ -102,9 +103,12 @@ export const normalizeOne = <K extends StyleKey>(key: K, v: unknown): StyleOf<K>
         depth: [1, 1000],
         scale: [10, 150],
         range: [1, 100],
+        noise: [0, 100],
       };
-      // A bevel can be 250 px (about 66 mm) wide.
-      const [lo, hi] = key === "bevel" && field === "size" ? [0, 67] : range[field] ?? [0, 50];
+      // A bevel, inner shadow or inner glow can be 250 px (about 66 mm) wide.
+      const wide =
+        ((key === "bevel" || key === "innerShadow" || key === "innerGlow") && field === "size") || (key === "innerShadow" && field === "distance");
+      const [lo, hi] = wide ? [0, 67] : range[field] ?? [0, 50];
       out[field] = n(value, def, lo, hi);
     }
   }

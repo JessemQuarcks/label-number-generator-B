@@ -262,8 +262,8 @@ describe("Layer Style dialog", () => {
     const nav = within(dialog.getByRole("navigation", { name: "Styles" }));
     expect(nav.getByRole("button", { name: "Blending Options" })).toHaveAttribute("aria-current", "page");
     expect(nav.getByRole("button", { name: "Bevel & Emboss" })).toBeEnabled();
-    expect(nav.getByRole("button", { name: "Stroke" })).toBeEnabled();
-    for (const name of ["Inner Shadow", "Drop Shadow"]) {
+    for (const name of ["Stroke", "Inner Shadow", "Inner Glow"]) expect(nav.getByRole("button", { name })).toBeEnabled();
+    for (const name of ["Satin", "Drop Shadow"]) {
       expect(nav.getByRole("button", { name })).toBeDisabled();
     }
   });
@@ -416,6 +416,153 @@ describe("Bevel & Emboss page", () => {
     expect(dialog.getByLabelText("Depth value")).toHaveValue(300);
     // Anything unsafe in the stored default is replaced, not trusted.
     expect(dialog.getByLabelText("Highlight colour")).toHaveValue("#ffffff");
+  });
+});
+
+describe("Inner Shadow and Inner Glow pages", () => {
+  const light = DEFAULT_GLOBAL_LIGHT;
+  const open = (initialPage: "innerShadow" | "innerGlow", initial: LayerStyleDraft = { opacity: 100, layerStyle: undefined, globalLight: light }) => {
+    const onPreview = vi.fn();
+    render(
+      <LayerStyleDialog layerName="Box A" initial={initial} advanced inGroup={false} initialPage={initialPage} onPreview={onPreview} onApply={() => {}} onClose={() => {}} />
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "Layer Style" }));
+    const last = () => (onPreview.mock.calls.at(-1)?.[0] ?? null) as LayerStyleDraft | null;
+    return { dialog, last };
+  };
+  const set = (el: HTMLElement, value: string | number) => fireEvent.change(el, { target: { value: String(value) } });
+
+  it("opening Inner Shadow switches it on from Photoshop's defaults", () => {
+    const { dialog, last } = open("innerShadow");
+    expect(dialog.getByRole("checkbox", { name: "Inner Shadow on" })).toBeChecked();
+    expect(last()!.layerStyle!.innerShadow).toEqual(defaultStyle("innerShadow"));
+    expect(dialog.getByLabelText("Blend mode")).toHaveValue("multiply");
+    expect(dialog.getByLabelText("Distance value")).toHaveValue(5);
+    expect(dialog.getByLabelText("Size value")).toHaveValue(5);
+    expect(dialog.getByRole("checkbox", { name: "Use Global Light" })).toBeChecked();
+  });
+
+  it("edits every Inner Shadow setting", async () => {
+    const { dialog, last } = open("innerShadow");
+    await userEvent.selectOptions(dialog.getByLabelText("Blend mode"), "overlay");
+    set(dialog.getByLabelText("Shadow colour"), "#336699");
+    set(dialog.getByLabelText("Opacity"), 40);
+    set(dialog.getByLabelText("Distance"), 12);
+    set(dialog.getByLabelText("Choke value"), 30);
+    set(dialog.getByLabelText("Size"), 20);
+    set(dialog.getByLabelText("Noise"), 25);
+    await userEvent.click(dialog.getByRole("radio", { name: "Cone" }));
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Anti-aliased" }));
+    const sh = last()!.layerStyle!.innerShadow!;
+    expect(sh).toMatchObject({ enabled: true, blendMode: "overlay", color: "#336699", opacity: 40, spread: 30, noise: 25, contour: "cone", antiAliased: true });
+    expect(sh.distance * PX_PER_MM).toBeCloseTo(12, 6);
+    expect(sh.size * PX_PER_MM).toBeCloseTo(20, 6);
+    expect(within(dialog.getByRole("radiogroup", { name: "Contour" })).getAllByRole("radio")).toHaveLength(12);
+  });
+
+  it("the angle follows the global light, or the shadow's own once that is off", async () => {
+    const { dialog, last } = open("innerShadow");
+    set(dialog.getByLabelText("Angle"), 45);
+    expect(last()!.globalLight.angle).toBe(45);
+    expect(last()!.layerStyle!.innerShadow!.angle).toBe(120);
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Use Global Light" }));
+    expect(last()!.layerStyle!.innerShadow).toMatchObject({ useGlobalLight: false, angle: 45 });
+    fireEvent.keyDown(dialog.getByRole("slider", { name: "Light direction" }), { key: "ArrowUp" });
+    expect(last()!.layerStyle!.innerShadow!.angle).toBe(46);
+    expect(last()!.globalLight.angle).toBe(45);
+  });
+
+  it("edits every Inner Glow setting, Softer or Precise", async () => {
+    const { dialog, last } = open("innerGlow");
+    expect(dialog.getByRole("checkbox", { name: "Inner Glow on" })).toBeChecked();
+    expect(dialog.getByLabelText("Technique")).toHaveValue("softer");
+    expect(within(dialog.getByLabelText("Technique")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Softer", "Precise"]);
+    await userEvent.selectOptions(dialog.getByLabelText("Technique"), "Precise");
+    await userEvent.selectOptions(dialog.getByLabelText("Blend mode"), "normal");
+    set(dialog.getByLabelText("Glow colour"), "#00ff88");
+    set(dialog.getByLabelText("Opacity value"), 60);
+    set(dialog.getByLabelText("Noise"), 10);
+    await userEvent.click(dialog.getByRole("radio", { name: "Center" }));
+    set(dialog.getByLabelText("Choke"), 50);
+    set(dialog.getByLabelText("Size value"), 18);
+    await userEvent.click(dialog.getByRole("radio", { name: "Gaussian" }));
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Anti-aliased" }));
+    const g = last()!.layerStyle!.innerGlow!;
+    expect(g).toMatchObject({
+      enabled: true,
+      technique: "precise",
+      blendMode: "normal",
+      color: "#00ff88",
+      opacity: 60,
+      noise: 10,
+      source: "center",
+      spread: 50,
+      contour: "gaussian",
+      antiAliased: true,
+    });
+    expect(g.size * PX_PER_MM).toBeCloseTo(18, 6);
+  });
+
+  it("shows on the sample, and Preview off shows the saved look", async () => {
+    const onPreview = vi.fn();
+    render(
+      <LayerStyleDialog
+        layerName="Box A"
+        initial={{ opacity: 100, layerStyle: undefined, globalLight: light }}
+        advanced
+        inGroup={false}
+        initialPage="innerGlow"
+        onPreview={onPreview}
+        onApply={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "Layer Style" }));
+    const swatch = dialog.getByRole("img", { name: "Style preview" });
+    const before = swatch.querySelector("filter")!.innerHTML;
+    await userEvent.selectOptions(dialog.getByLabelText("Technique"), "precise");
+    expect(swatch.querySelector("filter")!.innerHTML).not.toBe(before);
+    expect(swatch.querySelector("filter")!.innerHTML).toContain("feMorphology");
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Preview" }));
+    expect(onPreview).toHaveBeenLastCalledWith(null);
+  });
+
+  it("Make Default and Reset to Default, for each style on its own", async () => {
+    const { dialog, last } = open("innerShadow");
+    set(dialog.getByLabelText("Noise"), 33);
+    await userEvent.click(dialog.getByRole("button", { name: "Make Default" }));
+    expect(dialog.getByRole("status")).toHaveTextContent("Saved as the default.");
+    expect(JSON.parse(localStorage.getItem(STYLE_DEFAULTS_KEY)!).innerShadow).toMatchObject({ noise: 33 });
+    set(dialog.getByLabelText("Noise"), 0);
+    await userEvent.click(dialog.getByRole("button", { name: "Reset to Default" }));
+    expect(last()!.layerStyle!.innerShadow!.noise).toBe(33);
+
+    // Inner Glow keeps its own default.
+    await userEvent.click(dialog.getByRole("button", { name: "Inner Glow" }));
+    await userEvent.selectOptions(dialog.getByLabelText("Technique"), "precise");
+    await userEvent.click(dialog.getByRole("button", { name: "Make Default" }));
+    await userEvent.selectOptions(dialog.getByLabelText("Technique"), "softer");
+    await userEvent.click(dialog.getByRole("button", { name: "Reset to Default" }));
+    expect(last()!.layerStyle!.innerGlow!.technique).toBe("precise");
+    await userEvent.click(dialog.getByRole("button", { name: "Factory settings" }));
+    expect(last()!.layerStyle!.innerGlow).toEqual(defaultStyle("innerGlow"));
+    expect(JSON.parse(localStorage.getItem(STYLE_DEFAULTS_KEY)!).innerShadow).toMatchObject({ noise: 33 });
+  });
+
+  it("the Properties panel sends both to the dialog", async () => {
+    seed([box("Box A", 0)]);
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Select Box A" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Blending" }));
+    await userEvent.click(screen.getByRole("button", { name: "Inner Shadow" }));
+    expect(screen.getByRole("button", { name: "Inner Shadow settings…" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Inner Glow" }));
+    await userEvent.click(screen.getByRole("button", { name: "Inner Glow settings…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Layer Style" }));
+    expect(dialog.getByRole("button", { name: "Inner Glow" })).toHaveAttribute("aria-current", "page");
+    await userEvent.selectOptions(dialog.getByLabelText("Technique"), "precise");
+    await userEvent.click(dialog.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(savedEls()[0].layerStyle?.innerGlow).toMatchObject({ enabled: true, technique: "precise" }));
   });
 });
 
