@@ -616,6 +616,8 @@ const Label = ({
         overflow: "hidden",
         // Blend modes composite with this label's layers, never the page.
         isolation: "isolate",
+        // Image ▸ Mode ▸ Grayscale: shown (and printed, and rasterised) in grey; the colours themselves are kept.
+        ...(design.colorMode?.model === "grayscale" ? { filter: "grayscale(1)" } : {}),
       }}
     >
       {defs.length > 0 && (

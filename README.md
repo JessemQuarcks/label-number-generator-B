@@ -284,6 +284,70 @@ Where it differs from Photoshop:
   profile browser's favourites. Some views (Visualize Spots, the sharpening edge mask, Point
   Color's range view) are drawn approximately.
 
+### Filter ▸ Filter Gallery
+
+**Filter ▸ Filter Gallery…** opens Photoshop's gallery of artistic and stylised effects as a
+full-window workspace: the live preview on the left, the filters by folder in the middle, the
+chosen filter's settings and the **effect layers** on the right. Stack as many effect layers as
+you like (up to 16): they apply bottom to top, each to the result of those beneath it, and the
+whole stack is **one filter** — a single "Filter Gallery" smart filter on a smart object
+(double-click it to edit every layer), or a one-off change of a pixel layer's pixels. Type and
+shapes are offered conversion first. Each of the six folders is also its own Filter submenu
+(Filter ▸ Artistic ▸ Watercolor…, …), which opens the gallery on that filter.
+
+| Folder | Filters |
+| --- | --- |
+| **Artistic** | Colored Pencil, Cutout, Dry Brush, Film Grain, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor |
+| **Brush Strokes** | Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e |
+| **Distort** | Diffuse Glow, Glass, Ocean Ripple |
+| **Sketch** | Bas Relief, Chalk & Charcoal, Charcoal, Chrome, Conté Crayon, Graphic Pen, Halftone Pattern, Note Paper, Photocopy, Plaster, Reticulation, Stamp, Torn Edges, Water Paper |
+| **Stylize** | Glowing Edges |
+| **Texture** | Craquelure, Grain, Mosaic Tiles, Patchwork, Stained Glass, Texturizer |
+
+All 47 have Photoshop's controls, ranges and factory settings (Texturizer, Rough Pastels,
+Underpainting and Conté Crayon share Brick / Burlap / Canvas / Sandstone with Scaling, Relief,
+Light and Invert; Glass has Blocks / Canvas / Frosted / Tiny Lens). The settings panel changes
+to suit the filter picked, and each filter comes back with the settings you last gave it.
+
+- Click a filter to put it on the selected effect layer; **Shift-click** adds it as a new layer.
+  **New effect layer** duplicates the selected one; the eye hides a layer; drag or use the arrows
+  to reorder; Delete removes one.
+- Beyond Photoshop: the **thumbnails show your own picture**; filters can be **searched** (by
+  name, folder or what they do); each effect layer has its own **Opacity and Blend mode**;
+  **Split view** (\\) compares before and after with a draggable divider; Ctrl/⌘+Z and
+  Shift+Ctrl/⌘+Z undo and redo inside the gallery; **New pattern** lays grain, strokes and cells
+  out afresh.
+- The Sketch filters (and Neon Glow, Diffuse Glow, Stained Glass, Grain's Sprinkles and Stippled)
+  draw with the **foreground and background colours**, taken from the toolbar when the gallery
+  opens and kept with the filter, so a smart filter renders the same tomorrow. Swap, Black & white
+  or Use document colours change them.
+- Zoom (Fit, 25–400 %) is in document pixels. P toggles the preview, Enter applies, Esc cancels.
+- Sizes (brushes, tiles, cracks, textures) are in document pixels, and every pattern is laid out on
+  the layer itself, so the preview matches the result and a smart filter's texture doesn't move
+  when filters beneath it spread the layer.
+- The preview renders in the filter worker: a quick draft as soon as anything changes, then the
+  full preview once it settles.
+
+Where it differs from Photoshop: the filters are original implementations of the same looks, not
+Adobe's code, so results differ in detail; Texturizer has no Load Texture, and Glass no custom
+texture file.
+
+### Image ▸ Mode
+
+**Image ▸ Mode** sets the design's colour mode — RGB Color, Grayscale, CMYK Color or Lab Color —
+and 8 or 16 bits/channel; the tab shows it when it isn't RGB/8 (e.g. "Gray/8").
+
+- **Grayscale** shows, prints and rasterises the design in grey. Nothing is thrown away: switching
+  back to RGB brings the colour back. The Filter Gallery previews in grey and picks grey
+  foreground and background colours.
+- As in Photoshop, the **Filter Gallery needs 8-bit RGB or Grayscale**. In CMYK, Lab or 16-bit its
+  menu items say "(needs RGB/8)" and offer to convert the design to RGB; changing a design to such
+  a mode switches its Filter Gallery smart filters off (after asking), in smart object contents
+  too, and they can't be switched back on until the mode allows them. Edit Contents opens in the
+  document's mode.
+- CMYK, Lab and 16-bit record the mode the design is meant for and restrict filters as Photoshop
+  does. There is no colour-managed conversion or soft-proofing: colours on screen stay as they are.
+
 ### Filter ▸ Noise
 
 All of Photoshop's noise filters, with their settings. Radii are in document pixels
@@ -377,10 +441,14 @@ src/lib/masks.ts     layer masks: geometry (rotation, crop, flips), CSS, storage
 src/lib/smartObjects.ts  smart objects: convert, linked sources, Convert to Layers, contents tabs (pure)
 src/lib/smartRender.ts   filtered smart objects: rasterise contents, run filters, cache by identity
 src/lib/filterOps.ts     filters on layers (smart or destructive), filter masks, Rasterize
+src/lib/colorMode.ts     Image ▸ Mode: colour modes, what the Filter Gallery needs, converting
 src/lib/filters/
   noise.ts             Add Noise, Despeckle, Dust & Scratches, Median, Reduce Noise (pure)
   blur.ts              Average, Blur, Blur More, Box, Gaussian, Lens, Motion, Radial, Shape, Smart, Surface (pure)
   blend.ts             blend modes and mask mixing on pixels
+  galleryCatalog.ts    the Filter Gallery's folders and 47 filters, with their controls (pure)
+  galleryEngine.ts     the 47 filters on pixels: Kuwahara painting, textures, cells, strokes (pure)
+  filterGallery.ts     Filter Gallery settings and its stack of effect layers (pure)
   index.ts             the filter catalogue, defaults, and the filter stack
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
 src/lib/layerOps.ts  selection × layer operations (mask from selection, Ctrl+J, …)

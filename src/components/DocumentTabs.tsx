@@ -3,6 +3,7 @@ import type { LabelDesign } from "../types";
 import type { MenuEntry } from "./Menu";
 import { MenuList } from "./Menu";
 import { Icon } from "./icons";
+import { colorModeTag } from "../lib/colorMode";
 
 /**
  * Open designs as tabs. Closing a tab only hides the design from the strip —
@@ -49,11 +50,17 @@ const DocumentTabs = ({
               type="button"
               role="tab"
               aria-selected={active}
-              title={`${design.name} · ${design.width}×${design.height}mm`}
+              title={`${design.name} · ${design.width}×${design.height}mm${design.colorMode ? ` · ${colorModeTag(design.colorMode)}` : ""}`}
               onClick={() => onSelect(design.id)}
               className="min-w-0 truncate py-1 text-left"
             >
               {design.name}
+              {/* Image ▸ Mode, as Photoshop's tab shows it — when it isn't the usual RGB/8. */}
+              {design.colorMode && (
+                <span aria-hidden="true" className="ml-1 text-[10px] text-[var(--text-faint)]">
+                  ({colorModeTag(design.colorMode)})
+                </span>
+              )}
             </button>
             {closable && (
               <button

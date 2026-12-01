@@ -17,6 +17,10 @@ export interface SmartPanelActions {
   onAddFilter: (kind: FilterKind) => void;
   /** Filter ▸ Blur Gallery ▸ …: open the gallery with a pin of that blur. */
   onBlurGallery?: (tool: BlurGalleryTool) => void;
+  /** Filter ▸ Filter Gallery…: open the gallery for a new smart filter. */
+  onFilterGallery?: () => void;
+  /** Why the Filter Gallery can't run in this design's mode, if it can't. */
+  filterGalleryBlocked?: string;
   onEditFilter: (filterId: string) => void;
   onToggleFilter: (filterId: string | null) => void;
   onRemoveFilter: (filterId: string) => void;
@@ -144,6 +148,17 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             </Button>
           </div>
         </div>
+        {actions.onFilterGallery && (
+          <div role="group" aria-label="Add a Filter Gallery filter" className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">Filter Gallery</span>
+            <div className="flex flex-wrap gap-1">
+              <Button variant="ghost" onClick={actions.onFilterGallery} title={actions.filterGalleryBlocked ?? filterDef("filterGallery").description}>
+                <Icon name="plus" size={10} /> Filter Gallery…
+              </Button>
+            </div>
+            {actions.filterGalleryBlocked && <span className="text-[10px] leading-snug text-[var(--text-faint)]">{actions.filterGalleryBlocked}</span>}
+          </div>
+        )}
         {FILTER_GROUPS.map(({ group, label }) => (
           <div key={group} role="group" aria-label={`Add a ${label} filter`} className="flex flex-col gap-1">
             <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">{label}</span>

@@ -1474,9 +1474,118 @@ export type FilterSettings =
   // Filter ▸ Blur Gallery
   | BlurGallerySettings
   // Filter ▸ Camera Raw Filter
-  | CameraRawSettings;
+  | CameraRawSettings
+  // Filter ▸ Filter Gallery
+  | FilterGallerySettings;
 
 export type FilterKind = FilterSettings["kind"];
+
+/* ---------- Filter ▸ Filter Gallery ---------- */
+
+/** The six folders of Photoshop's Filter Gallery. */
+export type GalleryCategory = "artistic" | "brushStrokes" | "distort" | "sketch" | "stylize" | "texture";
+
+/** Every filter the Filter Gallery offers (Photoshop's 47). */
+export type GalleryFilterId =
+  // Artistic
+  | "coloredPencil"
+  | "cutout"
+  | "dryBrush"
+  | "filmGrain"
+  | "fresco"
+  | "neonGlow"
+  | "paintDaubs"
+  | "paletteKnife"
+  | "plasticWrap"
+  | "posterEdges"
+  | "roughPastels"
+  | "smudgeStick"
+  | "sponge"
+  | "underpainting"
+  | "watercolor"
+  // Brush Strokes
+  | "accentedEdges"
+  | "angledStrokes"
+  | "crosshatch"
+  | "darkStrokes"
+  | "inkOutlines"
+  | "spatter"
+  | "sprayedStrokes"
+  | "sumiE"
+  // Distort
+  | "diffuseGlow"
+  | "glass"
+  | "oceanRipple"
+  // Sketch
+  | "basRelief"
+  | "chalkCharcoal"
+  | "charcoal"
+  | "chrome"
+  | "conteCrayon"
+  | "graphicPen"
+  | "halftonePattern"
+  | "notePaper"
+  | "photocopy"
+  | "plaster"
+  | "reticulation"
+  | "stamp"
+  | "tornEdges"
+  | "waterPaper"
+  // Stylize
+  | "glowingEdges"
+  // Texture
+  | "craquelure"
+  | "grain"
+  | "mosaicTiles"
+  | "patchwork"
+  | "stainedGlass"
+  | "texturizer";
+
+/** A filter's settings: each control's value by key (see GALLERY_FILTERS for the controls). */
+export type GalleryParams = Record<string, number | string | boolean>;
+
+/**
+ * One effect layer in the Filter Gallery: a filter with its settings. The
+ * layers stack like Photoshop's, applied bottom to top — and, beyond
+ * Photoshop, each can blend onto the ones beneath it.
+ */
+export interface GalleryEffect {
+  id: string;
+  filter: GalleryFilterId;
+  params: GalleryParams;
+  /** The eye beside the layer. */
+  visible: boolean;
+  /** 0–100 % */
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+export interface FilterGallerySettings {
+  kind: "filterGallery";
+  /** Bottom to top: the order they apply. */
+  effects: GalleryEffect[];
+  /**
+   * The ink and paper of the Sketch filters (and Neon Glow, Diffuse Glow,
+   * Stained Glass, …): the foreground and background colours when the
+   * gallery opened, as Photoshop uses them — kept with the filter so a
+   * smart filter renders the same tomorrow. #rrggbb.
+   */
+  foreground: string;
+  background: string;
+  /** The grain, fibres and cells, fixed per filter. */
+  seed: number;
+}
+
+/* ---------- Image ▸ Mode ---------- */
+
+/** Image ▸ Mode: the document's colour model. */
+export type ColorModel = "rgb" | "grayscale" | "cmyk" | "lab";
+
+export interface ColorMode {
+  model: ColorModel;
+  /** Bits per channel. */
+  depth: 8 | 16;
+}
 
 /**
  * A filter applied to a smart object. It never touches the contents: the
@@ -1570,6 +1679,12 @@ export interface LabelDesign {
    * Contents): every change here flows back into that source on the parent.
    */
   smartContentOf?: { designId: string; sourceId: string };
+  /**
+   * Image ▸ Mode. Optional: unset means RGB Color, 8 bits/channel. Grayscale
+   * shows (and prints) the design in grey; some filters, such as the Filter
+   * Gallery, need particular modes, as in Photoshop.
+   */
+  colorMode?: ColorMode;
 }
 
 export interface PrintSettings {

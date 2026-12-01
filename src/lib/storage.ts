@@ -47,6 +47,10 @@ import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery
 import type { BlurGallerySettings, GalleryPoint } from "../types";
 import { pruneSources } from "./smartObjects";
 import { normalizeCameraRaw } from "./cameraRawStorage";
+import type { ColorMode, FilterGallerySettings, GalleryEffect } from "../types";
+import { isGalleryFilterId, normalizeParams } from "./filters/galleryCatalog";
+import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
+import { COLOR_MODELS } from "./colorMode";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -346,6 +350,50 @@ const normalizeBlurGallery = (value: Record<string, unknown>): BlurGallerySettin
   };
 };
 
+/* ---------- Filter Gallery ---------- */
+
+const HEX6 = /^#[0-9a-f]{6}$/i;
+const hex6 = (v: unknown, fallback: string) => (typeof v === "string" && HEX6.test(v) ? v.toLowerCase() : fallback);
+
+const normalizeFilterGallery = (value: Record<string, unknown>): FilterGallerySettings => {
+  const seen = new Set<string>();
+  const effects = (Array.isArray(value.effects) ? value.effects : [])
+    .filter(isRecord)
+    .filter((e) => isGalleryFilterId(e.filter))
+    .slice(0, GALLERY_EFFECT_MAX)
+    .map((e): GalleryEffect => {
+      const filter = e.filter as GalleryEffect["filter"];
+      let id = asString(e.id, "", 40);
+      if (!id || seen.has(id)) id = effectId();
+      seen.add(id);
+      return {
+        id,
+        filter,
+        params: normalizeParams(filter, e.params),
+        visible: asBoolean(e.visible, true),
+        opacity: Math.round(within(e.opacity, 100, 0, 100)),
+        blendMode: asEnum(e.blendMode, BLEND_MODES, "normal"),
+      };
+    });
+  return {
+    kind: "filterGallery",
+    effects,
+    foreground: hex6(value.foreground, "#000000"),
+    background: hex6(value.background, "#ffffff"),
+    seed: Math.max(1, asInteger(value.seed, 1, 1) >>> 0),
+  };
+};
+
+const COLOR_MODEL_IDS = COLOR_MODELS.map((m) => m.model);
+
+/** Image ▸ Mode; undefined for the default (RGB, 8-bit), so older saves round-trip unchanged. */
+const normalizeColorMode = (value: unknown): ColorMode | undefined => {
+  if (!isRecord(value)) return undefined;
+  const model = asEnum(value.model, COLOR_MODEL_IDS, "rgb");
+  const depth = value.depth === 16 ? 16 : 8;
+  return model === "rgb" && depth === 8 ? undefined : { model, depth };
+};
+
 const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
   if (!isRecord(value)) return null;
   if (typeof value.kind !== "string" || !(FILTER_KINDS as readonly string[]).includes(value.kind)) return null;
@@ -431,6 +479,8 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
       return normalizeBlurGallery(value);
     case "cameraRaw":
       return normalizeCameraRaw(value);
+    case "filterGallery":
+      return normalizeFilterGallery(value);
   }
 };
 
@@ -681,6 +731,7 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     ...(repaired.groups.length ? { groups: repaired.groups } : {}),
     ...(sources.length ? { smartObjects: sources } : {}),
     ...(normalizeGlobalLight(value.globalLight) ? { globalLight: normalizeGlobalLight(value.globalLight) } : {}),
+    ...(normalizeColorMode(value.colorMode) ? { colorMode: normalizeColorMode(value.colorMode) } : {}),
     ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
       ? { updatedAt: Math.round(value.updatedAt) }
       : {}),

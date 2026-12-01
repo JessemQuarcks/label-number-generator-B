@@ -13,7 +13,10 @@ import type {
   BlurGallerySettings,
   BlurGalleryTool,
   CameraRawSettings,
+  ColorMode,
+  FilterGallerySettings,
   FilterKind,
+  GalleryFilterId,
   FilterSettings,
   LabelDesign,
   LabelElement,
@@ -35,6 +38,9 @@ import { CameraRaw } from "./components/CameraRaw";
 import type { CameraRawAi } from "./lib/filters/cameraRaw";
 import { defaultCameraRaw } from "./lib/filters/cameraRaw";
 import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
+import { FilterGallery } from "./components/FilterGallery";
+import { defaultFilterGallery, newGalleryEffect } from "./lib/filters/filterGallery";
+import { colorModeOf, filterGalleryAvailability, grayHex } from "./lib/colorMode";
 import {
   contentDesign,
   convertLosses,
@@ -86,6 +92,10 @@ export interface SmartFiltersDeps {
   settle: () => void;
   /** Camera Raw's AI masks (Subject, Sky, …), when the AI server can find them. */
   cameraRawAi?: CameraRawAi;
+  /** The foreground and background colours (the toolbar's), which the Filter Gallery's Sketch filters draw with. */
+  colors?: { foreground: string; background: string };
+  /** Image ▸ Mode: change the design's colour mode (to RGB, when the Filter Gallery needs it). */
+  setColorMode?: (mode: ColorMode) => void;
 }
 
 interface FilterSession {
@@ -105,8 +115,9 @@ const GALLERY_SAMPLE_MAX = 1100;
 
 const isGallery = (s: FilterSettings | undefined): s is BlurGallerySettings => s?.kind === "blurGallery";
 const isCameraRaw = (s: FilterSettings | undefined): s is CameraRawSettings => s?.kind === "cameraRaw";
+const isFilterGallery = (s: FilterSettings | undefined): s is FilterGallerySettings => s?.kind === "filterGallery";
 /** Filters with a full-window workspace of their own, which previews there rather than on the canvas. */
-const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s);
+const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s) || isFilterGallery(s);
 
 interface BlendingSession {
   id: string;
@@ -136,11 +147,18 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   const [session, setSession] = useState<FilterSession | null>(null);
   const [blending, setBlending] = useState<BlendingSession | null>(null);
-  const [prompt, setPrompt] = useState<{ id: string; kind: FilterKind; tool?: BlurGalleryTool } | null>(null);
+  const [prompt, setPrompt] = useState<{ id: string; kind: FilterKind; tool?: BlurGalleryTool; galleryFilter?: GalleryFilterId } | null>(null);
   /** After converting or rasterising for a filter: run it once the new layer exists. */
-  const [pending, setPending] = useState<{ id: string; kind: FilterKind; type: "smart" | "raster"; settings?: FilterSettings; tool?: BlurGalleryTool } | null>(
-    null
-  );
+  const [pending, setPending] = useState<{
+    id: string;
+    kind: FilterKind;
+    type: "smart" | "raster";
+    settings?: FilterSettings;
+    tool?: BlurGalleryTool;
+    galleryFilter?: GalleryFilterId;
+  } | null>(null);
+  const colorMode = colorModeOf(design);
+  const grayscale = colorMode.model === "grayscale";
   const [lastFilter, setLastFilter] = useState<FilterSettings | null>(null);
   /** Last settings per filter, as Photoshop reopens a dialog with them. */
   const lastSettings = useRef(new Map<FilterKind, FilterSettings>());
@@ -197,17 +215,58 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   };
 
   /**
-   * Filter ▸ …: open the filter's dialog (or ask to convert first). `tool`
-   * is for Filter ▸ Blur Gallery ▸ …: which blur to start with.
+   * The Filter Gallery runs in 8-bit RGB and Grayscale only, as in
+   * Photoshop. In another mode: offer to switch to RGB. True if it can run.
    */
-  const runFilter = (kind: FilterKind, el: LabelElement | null = single, given?: FilterSettings, tool?: BlurGalleryTool) => {
+  const galleryReady = (): boolean => {
+    const avail = filterGalleryAvailability(colorMode);
+    if (avail.ok) return true;
+    if (deps.setColorMode && window.confirm(`${avail.reason}\n\nConvert this design to RGB Color, 8 bits/channel, and continue?`)) {
+      deps.setColorMode({ model: "rgb", depth: 8 });
+      return true;
+    }
+    notify("info", avail.reason);
+    return false;
+  };
+
+  /** The foreground and background colours a new Filter Gallery draws with: the toolbar's (grey, in Grayscale mode). */
+  const galleryColors = () => {
+    const fg = deps.colors?.foreground ?? "#000000";
+    const bg = deps.colors?.background ?? "#ffffff";
+    const hex = (v: string, fallback: string) => (/^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback);
+    const f = hex(fg, "#000000");
+    const b = hex(bg, "#ffffff");
+    return grayscale ? { foreground: grayHex(f), background: grayHex(b) } : { foreground: f, background: b };
+  };
+
+  /**
+   * Filter ▸ …: open the filter's dialog (or ask to convert first). `tool`
+   * is for Filter ▸ Blur Gallery ▸ …: which blur to start with;
+   * `galleryFilter` for Filter ▸ Artistic ▸ … and the like: the Filter
+   * Gallery, open on that filter.
+   */
+  const runFilter = (kind: FilterKind, el: LabelElement | null = single, given?: FilterSettings, tool?: BlurGalleryTool, galleryFilter?: GalleryFilterId) => {
     const target = filterTarget(el);
     if (!el || target === "none") {
       notify("info", el ? `"${el.name}" has no pixels for a filter to work on.` : "Select one layer to filter.");
       return;
     }
+    if (kind === "filterGallery" && !galleryReady()) return;
     if (target === "needsConversion") {
-      setPrompt({ id: el.id, kind, tool });
+      setPrompt({ id: el.id, kind, tool, galleryFilter });
+      return;
+    }
+    if (kind === "filterGallery" && !given) {
+      // As in Photoshop, the gallery opens with the effect layers used last —
+      // or, from Filter ▸ Artistic ▸ … and the like, on the filter picked —
+      // drawing with the current foreground and background colours.
+      const last = lastSettings.current.get("filterGallery");
+      const prev = isFilterGallery(last) && last.effects.length ? last : defaultFilterGallery();
+      const effects = galleryFilter
+        ? [newGalleryEffect(galleryFilter)]
+        : prev.effects.map((e) => ({ ...newGalleryEffect(e.filter, e.params), visible: e.visible, opacity: e.opacity, blendMode: e.blendMode }));
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: { ...prev, ...galleryColors(), effects, seed: newSeed() }, preview: true });
       return;
     }
     if (kind === "blurGallery" && !given) {
@@ -244,7 +303,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     const el = elementById(pending.id);
     if (!el || el.type !== pending.type) return;
     setPending(null);
-    runFilter(pending.kind, el, pending.settings, pending.tool);
+    runFilter(pending.kind, el, pending.settings, pending.tool, pending.galleryFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, design]);
 
@@ -256,6 +315,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       notify("info", `${filterLabel(f.settings)} has no settings to edit.`);
       return;
     }
+    if (f.settings.kind === "filterGallery" && !galleryReady()) return;
     deps.settle();
     setSession({ id, target: "smart", mode: "edit", filterId, draft: f.settings, preview: true });
   };
@@ -406,8 +466,11 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   const updateFilters = (id: string, fn: (filters: SmartFilter[], el: SmartObjectElement) => Partial<SmartObjectElement>, key: string) =>
     designs.updateElement(id, (e) => (isSmartObject(e) ? (fn(e.filters ?? [], e) as Partial<LabelElement>) : null), `${key}:${Date.now()}`);
 
-  const toggleFilter = (id: string, filterId: string | null) =>
-    updateFilters(
+  const toggleFilter = (id: string, filterId: string | null) => {
+    // A Filter Gallery smart filter can't be switched on where the mode won't run it.
+    const f = filterId ? smartById(id)?.filters?.find((x) => x.id === filterId) : undefined;
+    if (f && !f.enabled && f.settings.kind === "filterGallery" && !galleryReady()) return;
+    return updateFilters(
       id,
       (filters, el) =>
         filterId === null
@@ -415,6 +478,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           : { filters: filters.map((f) => (f.id === filterId ? { ...f, enabled: !f.enabled } : f)) },
       "smart-filter-toggle"
     );
+  };
 
   const removeFilter = (id: string, filterId: string) =>
     updateFilters(id, (filters) => withFilters(filters.filter((f) => f.id !== filterId)), "smart-filter-delete");
@@ -572,6 +636,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     | "rasterize"
     | "filter"
     | "blurGallery"
+    | "filterGallery"
     | "lastFilter"
     | "convertForSmartFilters"
   > = {
@@ -592,6 +657,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     rasterize: () => void rasterize(),
     filter: (kind) => runFilter(kind),
     blurGallery: (tool) => runFilter("blurGallery", single, undefined, tool),
+    filterGallery: (filter) => runFilter("filterGallery", single, undefined, undefined, filter),
     lastFilter: () => lastFilter && runFilter(lastFilter.kind, single, lastFilter),
     convertForSmartFilters: () => {
       if (!single || isSmartObject(single)) return;
@@ -610,6 +676,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
         onRasterize: () => void rasterize(selectedSmart),
         onAddFilter: (kind) => runFilter(kind, selectedSmart),
         onBlurGallery: (tool) => runFilter("blurGallery", selectedSmart, undefined, tool),
+        onFilterGallery: () => runFilter("filterGallery", selectedSmart),
+        filterGalleryBlocked: filterGalleryAvailability(colorMode).ok ? undefined : (filterGalleryAvailability(colorMode) as { reason: string }).reason,
         onEditFilter: (fid) => editFilter(selectedSmart.id, fid),
         onToggleFilter: (fid) => toggleFilter(selectedSmart.id, fid),
         onRemoveFilter: (fid) => removeFilter(selectedSmart.id, fid),
@@ -659,6 +727,28 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           sample={sample?.px ?? null}
           sampleScale={sample?.scale}
           below={below}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && isFilterGallery(session.draft) && (
+        <FilterGallery
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          grayscale={grayscale}
+          docColors={galleryColors()}
           onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
           onOk={finishSession}
           onCancel={() => {
@@ -731,14 +821,14 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
             const p = prompt;
             setPrompt(null);
             const id = designs.convertSelectionToSmartObject([p.id]);
-            if (id) setPending({ id, kind: p.kind, type: "smart", tool: p.tool });
+            if (id) setPending({ id, kind: p.kind, type: "smart", tool: p.tool, galleryFilter: p.galleryFilter });
           }}
           onRasterize={() => {
             const p = prompt;
             setPrompt(null);
             const el = elementById(p.id);
             void rasterize(el).then((raster) => {
-              if (raster) setPending({ id: raster.id, kind: p.kind, type: "raster", tool: p.tool });
+              if (raster) setPending({ id: raster.id, kind: p.kind, type: "raster", tool: p.tool, galleryFilter: p.galleryFilter });
             });
           }}
         />

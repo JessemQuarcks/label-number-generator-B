@@ -414,6 +414,8 @@ export const openContentsDesign = (parent: LabelDesign, source: SmartObjectSourc
   id,
   name: `${source.name} (contents)`,
   smartContentOf: { designId: parent.id, sourceId: source.id },
+  // The contents open in the document's mode (Image ▸ Mode), as their smart filters run in it.
+  ...(parent.colorMode ? { colorMode: parent.colorMode } : {}),
 });
 
 /**

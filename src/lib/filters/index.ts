@@ -22,14 +22,17 @@ import {
 } from "./blur";
 import { blurGallery, defaultBlurGallery, galleryLabel, galleryReach } from "./blurGallery";
 import { cameraRaw, cameraRawLabel, defaultCameraRaw } from "./cameraRaw";
+import { defaultFilterGallery, filterGallery, filterGalleryLabel } from "./filterGallery";
 
 export type { Pixels } from "./noise";
 
 /**
  * "blurGallery" isn't a submenu of its own: Filter ▸ Blur Gallery lists its five tools (BLUR_GALLERY_TOOLS).
  * "cameraRaw" is Filter ▸ Camera Raw Filter…, an item at the top of the Filter menu.
+ * "filterGallery" is Filter ▸ Filter Gallery…, likewise; its 47 filters are
+ * listed by folder (Artistic, Brush Strokes, …) from GALLERY_FILTERS.
  */
-export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "noise";
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "noise";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
@@ -141,6 +144,14 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "cameraRaw",
     description:
       "Photoshop's photo editor as a filter: profiles, white balance, tone, curves, colour mixing and grading, detail, optics, geometry, effects, masks, healing, red eye and lens blur.",
+  },
+  {
+    kind: "filterGallery",
+    label: "Filter Gallery",
+    hasDialog: true,
+    group: "filterGallery",
+    description:
+      "Artistic, Brush Strokes, Distort, Sketch, Stylize and Texture effects — browse them on your picture, and stack as many as you like in one filter.",
   },
   {
     kind: "addNoise",
@@ -270,6 +281,8 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return defaultBlurGallery(newSeed());
     case "cameraRaw":
       return defaultCameraRaw(newSeed());
+    case "filterGallery":
+      return defaultFilterGallery(newSeed());
   }
 };
 
@@ -316,6 +329,8 @@ export const settingsSummary = (s: FilterSettings): string => {
       return galleryLabel(s);
     case "cameraRaw":
       return cameraRawLabel(s);
+    case "filterGallery":
+      return filterGalleryLabel(s);
   }
 };
 
@@ -412,6 +427,9 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
     case "cameraRaw":
       // Masks, spots and geometry sit on the layer itself, not on any margin added around it.
       return cameraRaw(img, s, pxScale, ctx.pad ?? 0);
+    case "filterGallery":
+      // Textures, cells and grain are laid out on the layer itself, not on any margin added around it.
+      return filterGallery(img, s, pxScale, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":

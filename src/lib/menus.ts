@@ -27,6 +27,9 @@ import type { BlurGalleryTool, FilterKind, SmartObjectSource } from "../types";
 import { FILTER_DEFS, FILTER_GROUPS, filterLabel } from "./filters";
 import { BLUR_GALLERY_TOOLS } from "./filters/blurGallery";
 import { filterTarget } from "./filterOps";
+import type { ColorMode, GalleryFilterId } from "../types";
+import { GALLERY_CATEGORIES, GALLERY_FILTERS } from "./filters/galleryCatalog";
+import { BIT_DEPTHS, COLOR_MODELS, colorModeOf, galleryAllowed } from "./colorMode";
 import { isSmartTransformed } from "./smartObjects";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -168,6 +171,10 @@ export interface MenuCommands {
   filter: (kind: FilterKind) => void;
   /** Filter ▸ Blur Gallery ▸ …: open the gallery with a pin of that blur. */
   blurGallery: (tool: BlurGalleryTool) => void;
+  /** Filter ▸ Filter Gallery… — or, from Filter ▸ Artistic ▸ … and the like, the gallery open on that filter. */
+  filterGallery: (filter?: GalleryFilterId) => void;
+  /** Image ▸ Mode ▸ … */
+  setColorMode: (mode: ColorMode) => void;
   /** Filter ▸ Last Filter: the last filter again, with the same settings. */
   lastFilter: () => void;
   /** Filter ▸ Convert for Smart Filters. */
@@ -517,6 +524,7 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
   const el = ctx.selectedCount === 1 ? ctx.selected : null;
   const target = filterTarget(el);
   const none = target === "none";
+  const galleryOk = galleryAllowed(colorModeOf(ctx.activeDesign));
   return [
     {
       label: ctx.lastFilter ? `Last Filter (${filterLabel(ctx.lastFilter)})` : "Last Filter",
@@ -538,28 +546,61 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
       disabled: none,
     },
     sep,
-    ...FILTER_GROUPS.flatMap(({ group, label }): MenuEntry[] => [
-      {
-        kind: "submenu",
-        label,
-        disabled: none,
-        items: FILTER_DEFS.filter((d) => d.group === group).map((d) => ({
-          label: d.hasDialog ? `${d.label}…` : d.label,
-          onSelect: () => cmd.filter(d.kind),
-        })),
-      },
-      // Filter ▸ Blur Gallery: the on-canvas blurs, each opening the gallery workspace with a pin of its own.
-      ...(group === "blur"
-        ? [
-            {
-              kind: "submenu" as const,
-              label: "Blur Gallery",
-              disabled: none,
-              items: BLUR_GALLERY_TOOLS.map((t) => ({ label: `${t.label}…`, onSelect: () => cmd.blurGallery(t.tool) })),
-            },
-          ]
-        : []),
-    ]),
+    {
+      label: galleryOk ? "Filter Gallery…" : "Filter Gallery… (needs RGB/8)",
+      onSelect: () => cmd.filterGallery(),
+      disabled: none,
+    },
+    sep,
+    // Photoshop's folders in its order: the Filter Gallery's six among Blur and Noise.
+    ...[...FILTER_GROUPS.map((g) => ({ ...g, gallery: false })), ...GALLERY_CATEGORIES.map((c) => ({ group: c.category, label: c.label, gallery: true }))]
+      .sort((a, b) => a.label.localeCompare(b.label))
+      .flatMap(({ group, label, gallery }): MenuEntry[] =>
+        gallery
+          ? [
+              {
+                kind: "submenu",
+                label,
+                disabled: none,
+                items: GALLERY_FILTERS.filter((f) => f.category === group).map((f) => ({
+                  label: `${f.label}…${galleryOk ? "" : " (needs RGB/8)"}`,
+                  onSelect: () => cmd.filterGallery(f.id),
+                })),
+              },
+            ]
+          : [
+              {
+                kind: "submenu",
+                label,
+                disabled: none,
+                items: FILTER_DEFS.filter((d) => d.group === group).map((d) => ({
+                  label: d.hasDialog ? `${d.label}…` : d.label,
+                  onSelect: () => cmd.filter(d.kind),
+                })),
+              },
+              // Filter ▸ Blur Gallery: the on-canvas blurs, each opening the gallery workspace with a pin of its own.
+              ...(group === "blur"
+                ? [
+                    {
+                      kind: "submenu" as const,
+                      label: "Blur Gallery",
+                      disabled: none,
+                      items: BLUR_GALLERY_TOOLS.map((t) => ({ label: `${t.label}…`, onSelect: () => cmd.blurGallery(t.tool) })),
+                    },
+                  ]
+                : []),
+            ]
+      ),
+  ];
+};
+
+/** Image ▸ Mode: the design's colour model and bit depth. */
+export const modeItems = (ctx: MenuContext): MenuEntry[] => {
+  const mode = colorModeOf(ctx.activeDesign);
+  return [
+    ...COLOR_MODELS.map((m) => ({ label: m.label, checked: mode.model === m.model, onSelect: () => ctx.cmd.setColorMode({ ...mode, model: m.model }) })),
+    sep,
+    ...BIT_DEPTHS.map((b) => ({ label: b.label, checked: mode.depth === b.depth, onSelect: () => ctx.cmd.setColorMode({ ...mode, depth: b.depth }) })),
   ];
 };
 
@@ -716,7 +757,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
       ],
     },
-    { label: "Image", items: imageItems(ctx) },
+    { label: "Image", items: [{ kind: "submenu", label: "Mode", items: modeItems(ctx) }, sep, ...imageItems(ctx)] },
     {
       label: "Layer",
       items: [

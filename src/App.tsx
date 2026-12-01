@@ -36,6 +36,8 @@ import type { ToolId } from "./lib/tools";
 import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
 import { useAi } from "./lib/ai/useAi";
 import { cameraRawAi } from "./lib/cameraRawAi";
+import type { ColorMode } from "./types";
+import { colorModeLabel, colorModeOf, convertColorMode, enabledGalleryFilters, galleryAllowed } from "./lib/colorMode";
 import { useModelManager } from "./lib/ai/useModelManager";
 import ModelManagerDialog from "./components/ModelManagerDialog";
 import LayerStyleDialog from "./components/LayerStyleDialog";
@@ -1214,14 +1216,31 @@ function App() {
     },
     openMenu: (e, items, label) => openContextMenu(e, items, label),
     cameraRawAi: cameraRawAi(ai),
+    colors: { foreground: brush.color, background: brush.secondaryColor },
+    setColorMode: (mode) => setColorMode(mode),
     settle: () => {
       if (transform) commitTransform();
       if (crop) commitCrop();
     },
   });
 
+  /**
+   * Image ▸ Mode. Nothing is thrown away: Grayscale shows the design in grey
+   * and RGB brings its colour back. A mode the Filter Gallery can't run in
+   * switches its smart filters off (they stay in the Layers panel).
+   */
+  function setColorMode(mode: ColorMode) {
+    const cur = colorModeOf(activeDesign);
+    if (cur.model === mode.model && cur.depth === mode.depth) return;
+    const off = !galleryAllowed(mode) ? enabledGalleryFilters(activeDesign) : 0;
+    if (off && !window.confirm(`${colorModeLabel(mode)} can't run the Filter Gallery. ${off === 1 ? "Its smart filter" : `${off} Filter Gallery smart filters`} will be switched off — switch back to RGB or Grayscale to turn ${off === 1 ? "it" : "them"} on again. Continue?`)) return;
+    patchDesign(convertColorMode(activeDesign, mode));
+    notify("info", `Mode: ${colorModeLabel(mode)}.${mode.model === "grayscale" ? " The design shows and prints in grey; RGB Color brings the colour back." : ""}`);
+  }
+
   const cmd: MenuCommands = {
     ...smart.commands,
+    setColorMode,
     home: goHome,
     newProject: () => setNewProject({}),
     newDesign: (preset: Preset) => {

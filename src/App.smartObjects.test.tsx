@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { STORAGE_KEY } from "./lib/storage";
 import { DEFAULT_TYPOGRAPHY } from "./lib/defaults";
-import type { AppState, BlurGallerySettings, CameraRawSettings, LabelDesign, SmartObjectElement } from "./types";
+import type { AppState, BlurGallerySettings, CameraRawSettings, FilterGallerySettings, LabelDesign, SmartObjectElement } from "./types";
 
 /**
  * Smart objects and smart filters, end to end: convert, filter with Add
@@ -524,5 +524,131 @@ describe("Filter ▸ Camera Raw Filter", () => {
     const ask = await screen.findByRole("dialog", { name: "Smart object or rasterize?" });
     await userEvent.click(within(ask).getByRole("button", { name: "Convert to Smart Object" }));
     await screen.findByRole("dialog", { name: "Camera Raw" });
+  });
+});
+
+describe("Filter ▸ Filter Gallery", () => {
+  const filters = () => smartEl("Box A")!.filters;
+  const gallery = (i = 0) => filters()![i].settings as FilterGallerySettings;
+  const smartBox = async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Convert for Smart Filters");
+    await waitFor(() => expect(el("Box A")?.type).toBe("smart"));
+  };
+
+  it("lists the six folders among Photoshop's filter submenus, with every filter", async () => {
+    await smartBox();
+    await menu("Filter");
+    const subs = screen.getAllByRole("menuitem").map((m) => m.textContent ?? "");
+    const order = ["Artistic", "Blur", "Brush Strokes", "Distort", "Noise", "Sketch", "Stylize", "Texture"].map((n) => subs.findIndex((t) => t.startsWith(n)));
+    expect(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1]))).toBe(true);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Sketch" }));
+    for (const name of ["Bas Relief…", "Chalk & Charcoal…", "Halftone Pattern…", "Torn Edges…", "Water Paper…"]) expect(screen.getByRole("menuitem", { name })).toBeInTheDocument();
+  });
+
+  it("opens from the menu, adds one smart filter of stacked effects, and re-opens it to edit", async () => {
+    await smartBox();
+    await menu("Filter", "Filter Gallery…");
+    const dlg = await screen.findByRole("dialog", { name: "Filter Gallery" });
+    expect(within(dlg).getByText(/A smart filter on "Box A"/)).toBeInTheDocument();
+    const browser = within(dlg).getByRole("navigation", { name: "Filters" });
+    await userEvent.click(within(browser).getByRole("button", { name: "Dry Brush" }));
+    fireEvent.change(within(dlg).getByRole("slider", { name: "Brush Size" }), { target: { value: "6" } });
+    await userEvent.click(within(dlg).getByRole("button", { name: "New effect layer" }));
+    await userEvent.click(within(within(browser).getByRole("region", { name: "Texture" })).getByRole("button", { name: "Texture" }));
+    await userEvent.click(within(browser).getByRole("button", { name: "Craquelure" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+    expect(gallery().kind).toBe("filterGallery");
+    expect(gallery().effects.map((e) => [e.filter, e.params.brushSize ?? e.params.crackSpacing])).toEqual([
+      ["dryBrush", 6],
+      ["craquelure", 15],
+    ]);
+
+    // One row on the layer; double-click edits it, Cancel leaves it alone.
+    await userEvent.dblClick(within(layersList()).getByText("Filter Gallery"));
+    const edit = await screen.findByRole("dialog", { name: "Filter Gallery" });
+    expect(within(edit).getByText(/Editing the smart filter/)).toBeInTheDocument();
+    expect(within(within(edit).getByRole("listbox", { name: "Effect layer stack" })).getAllByRole("option")).toHaveLength(2);
+    await userEvent.click(within(edit).getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
+    expect(gallery().effects).toHaveLength(2);
+
+    // A new gallery opens with the layers used last, like Photoshop's.
+    await menu("Filter", "Filter Gallery…");
+    const again = await screen.findByRole("dialog", { name: "Filter Gallery" });
+    expect(within(within(again).getByRole("listbox", { name: "Effect layer stack" })).getAllByRole("option").map((o) => within(o).getAllByRole("button")[1].textContent)).toEqual([
+      "Craquelure",
+      "Dry Brush",
+    ]);
+    await userEvent.click(within(again).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(2));
+    expect(gallery(1).seed).not.toBe(gallery(0).seed);
+  });
+
+  it("Filter ▸ Artistic ▸ Watercolor… opens the gallery on that filter, from the smart object panel too", async () => {
+    await smartBox();
+    await menu("Filter", "Artistic", "Watercolor…");
+    const dlg = await screen.findByRole("dialog", { name: "Filter Gallery" });
+    expect(within(dlg).getByRole("heading", { name: /Filter Gallery \(Watercolor\)/ })).toBeInTheDocument();
+    await userEvent.click(within(dlg).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+    expect(gallery().effects.map((e) => e.filter)).toEqual(["watercolor"]);
+    expect(gallery().foreground).toMatch(/^#[0-9a-f]{6}$/);
+
+    await userEvent.click(screen.getByRole("button", { name: /Filter Gallery…/ }));
+    await screen.findByRole("dialog", { name: "Filter Gallery" });
+  });
+
+  it("asks to convert a shape first, then opens the gallery on the filter picked", async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Sketch", "Stamp…");
+    const ask = await screen.findByRole("dialog", { name: "Smart object or rasterize?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Convert to Smart Object" }));
+    const dlg = await screen.findByRole("dialog", { name: "Filter Gallery" });
+    expect(within(dlg).getByRole("heading", { name: /\(Stamp\)/ })).toBeInTheDocument();
+  });
+
+  it("needs 8-bit RGB or Grayscale: other modes switch its smart filters off and offer to convert", async () => {
+    await smartBox();
+    await menu("Filter", "Artistic", "Cutout…");
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Filter Gallery" })).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+
+    // Grayscale keeps it, and the design shows in grey.
+    const mode = async (name: string) => {
+      await menu("Image", "Mode");
+      await userEvent.click(screen.getByRole("menuitemcheckbox", { name }));
+    };
+    await mode("Grayscale");
+    await waitFor(() => expect(doc()?.colorMode).toEqual({ model: "grayscale", depth: 8 }));
+    expect(filters()![0].enabled).toBe(true);
+    expect(screen.getByRole("tab", { name: "Seeded" }).textContent).toContain("(Gray/8)");
+
+    // CMYK can't run it: confirm, and it's switched off.
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await mode("CMYK Color");
+    await waitFor(() => expect(doc()?.colorMode).toEqual({ model: "cmyk", depth: 8 }));
+    expect(confirm.mock.calls[0][0]).toMatch(/switched off/);
+    expect(filters()![0].enabled).toBe(false);
+
+    // Switching it back on asks to go to RGB; declining leaves everything as it was.
+    confirm.mockReturnValue(false);
+    const list = screen.getByRole("list", { name: "Smart filters on Box A" });
+    await userEvent.click(within(list).getByRole("button", { name: "Turn on Filter Gallery" }));
+    expect(filters()![0].enabled).toBe(false);
+    expect(doc()?.colorMode?.model).toBe("cmyk");
+
+    // The menu says what it needs; accepting converts to RGB/8 and opens the gallery.
+    confirm.mockReturnValue(true);
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Filter Gallery… (needs RGB/8)" }));
+    await screen.findByRole("dialog", { name: "Filter Gallery" });
+    await waitFor(() => expect(doc()?.colorMode).toBeUndefined());
+    expect(confirm.mock.calls.at(-1)?.[0]).toMatch(/Convert this design to RGB Color, 8 bits\/channel/);
   });
 });
