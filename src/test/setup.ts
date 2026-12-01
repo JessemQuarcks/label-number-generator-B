@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
+import { preloadLazyComponents } from "../lib/lazyComponent";
 
 /**
  * jsdom implements neither of these. Both are layout APIs the editor uses for
@@ -40,6 +41,14 @@ if (!("PointerEvent" in globalThis)) {
   }
   globalThis.PointerEvent = PointerEventStub as unknown as typeof globalThis.PointerEvent;
 }
+
+/**
+ * The big dialogs load on demand. The app fetches them in the background
+ * just after it starts; tests begin from that settled state, so a dialog
+ * opens in the same render as the click that asked for it. (Loading itself
+ * is covered by lazyComponent's own tests.)
+ */
+beforeAll(() => preloadLazyComponents());
 
 /**
  * The editor looks for the local AI server on start-up. Tests must never

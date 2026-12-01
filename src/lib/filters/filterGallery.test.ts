@@ -5,8 +5,10 @@ import { prng } from "./noise";
 import { padPixels } from "./blur";
 import { GALLERY_CATEGORIES, GALLERY_FILTERS, controlValue, defaultParams, galleryFilterDef, normalizeParams } from "./galleryCatalog";
 import { hasGalleryFilter, runGalleryFilter } from "./galleryEngine";
-import { applyGalleryEffect, defaultFilterGallery, filterGallery, filterGalleryLabel, newGalleryEffect } from "./filterGallery";
-import { applyFilter, applyFilterStack, defaultSettings, filterDef, settingsSummary } from "./index";
+import { defaultFilterGallery, filterGalleryLabel, newGalleryEffect } from "./filterGallery";
+import { applyGalleryEffect, filterGallery } from "./filterGalleryRender";
+import { defaultSettings, filterDef, settingsSummary } from "./index";
+import { applyFilter, applyFilterStack } from "./stack";
 
 const make = (W: number, H: number, fn: (x: number, y: number) => [number, number, number, number]): Pixels => {
   const data = new Uint8ClampedArray(W * H * 4);

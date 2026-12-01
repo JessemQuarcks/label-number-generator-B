@@ -3,7 +3,6 @@
  * here (tests, very old engines). Either way the result is the same pixels.
  */
 import type { Pixels, StackEntry } from "./index";
-import { applyFilterStack } from "./index";
 
 export interface FilterJob {
   img: Pixels;
@@ -24,11 +23,10 @@ const inline = (job: FilterJob): Promise<Pixels> =>
   new Promise((resolve, reject) => {
     // Yield first, so the UI paints before a long filter starts.
     setTimeout(() => {
-      try {
-        resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale, job.pad ?? 0));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
+      // The engines are the worker's code; here they load only if it can't run.
+      import("./stack")
+        .then(({ applyFilterStack }) => resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale, job.pad ?? 0)))
+        .catch((error: unknown) => reject(error instanceof Error ? error : new Error(String(error))));
     }, 0);
   });
 

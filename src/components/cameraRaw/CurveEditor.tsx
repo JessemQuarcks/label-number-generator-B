@@ -5,7 +5,7 @@
  */
 import { useRef, useState } from "react";
 import type { CameraRawCurvePoint } from "../../types";
-import type { CameraRawHistogram } from "../../lib/filters/cameraRaw";
+import type { CameraRawHistogram } from "../../lib/filters/cameraRawRender";
 import { HistogramPaths } from "./Histogram";
 import { clamp, curveTable } from "./util";
 

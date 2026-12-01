@@ -6,7 +6,8 @@
  */
 import type { ReactNode } from "react";
 import type { CameraRawMask, CameraRawMaskComponent, GalleryPoint } from "../../types";
-import { maskKindLabel, outputPoint, sourcePoint } from "../../lib/filters/cameraRaw";
+import { maskKindLabel } from "../../lib/filters/cameraRaw";
+import { outputPoint, sourcePoint } from "../../lib/filters/cameraRawRender";
 import type { Edit, S, Tool, View } from "./util";
 import { angleOf, clamp, componentCentre, local, norm180, toBox, toScreen, unlocal } from "./util";
 

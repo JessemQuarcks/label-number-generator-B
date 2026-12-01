@@ -3,7 +3,7 @@
  * never freezes the editor. Messages: { id, img, stack, mask, pxScale, pad } in,
  * { id, img } or { id, error } out; pixel buffers are transferred, not copied.
  */
-import { applyFilterStack } from "./index";
+import { applyFilterStack } from "./stack";
 import type { FilterJob } from "./runner";
 
 const ctx = self as unknown as {

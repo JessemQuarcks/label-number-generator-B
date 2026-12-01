@@ -4,18 +4,18 @@ import type { BlendMode, FilterSettings, ReduceNoiseChannel, ShapeBlurShape } fr
 import { Modal } from "./Dialogs";
 import { Button, NumberInput, SegmentedControl, Select, Slider } from "./controls";
 import type { Pixels } from "../lib/filters";
-import { applyFilterStack, BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES } from "../lib/filters";
+import { applyFilterStack } from "../lib/filters/stack";
+import { BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES } from "../lib/filters";
 import { BLUR_SHAPES, kernelCoverage } from "../lib/filters/blur";
 import { BLEND_MODE_GROUPS } from "../lib/layerStyle";
 import { context2d } from "../lib/selection/pixels";
+import { PREVIEW_SIZE } from "../lib/filterOps";
 
 const Actions = ({ children }: { children: ReactNode }) => <div className="mt-4 flex justify-end gap-2">{children}</div>;
 
 /* -------------------------------------------------------------------------
  * The preview square: the filter on a patch of the layer, at 100 %
  * ---------------------------------------------------------------------- */
-
-export const PREVIEW_SIZE = 168;
 
 const PreviewSquare = ({
   sample,

@@ -22,30 +22,10 @@ import type { ReactNode } from "react";
 import type { CameraRawMaskComponent, CameraRawMaskKind, CameraRawSettings, FilterSettings, GalleryPoint } from "../types";
 import type { Pixels } from "../lib/filters/noise";
 import { fitPixels } from "../lib/filters/blur";
-import {
-  CAMERA_RAW_LIMITS,
-  CAMERA_RAW_MASK_KINDS,
-  applyPreset,
-  cameraRawHistogram,
-  computeUpright,
-  sourcePoint,
-  crId,
-  defaultCameraRaw,
-  depthAt,
-  estimateDepth,
-  findHealSource,
-  geometryOnly,
-  isIdentity,
-  maskCoverage,
-  newEye,
-  newHealSpot,
-  newMask,
-  newMaskComponent,
-  rasterFromMask,
-  resetPanel,
-  whiteBalanceFrom,
-} from "../lib/filters/cameraRaw";
-import type { CameraRawAi, CameraRawHistogram, CameraRawPanel, CameraRawPresetPatch } from "../lib/filters/cameraRaw";
+import { CAMERA_RAW_LIMITS, CAMERA_RAW_MASK_KINDS, applyPreset, crId, defaultCameraRaw, isIdentity, newEye, newHealSpot, newMask, newMaskComponent, rasterFromMask, resetPanel } from "../lib/filters/cameraRaw";
+import { cameraRawHistogram, computeUpright, sourcePoint, depthAt, estimateDepth, findHealSource, geometryOnly, maskCoverage, whiteBalanceFrom } from "../lib/filters/cameraRawRender";
+import type { CameraRawAi, CameraRawPanel, CameraRawPresetPatch } from "../lib/filters/cameraRaw";
+import type { CameraRawHistogram } from "../lib/filters/cameraRawRender";
 import { runFilters } from "../lib/filters/runner";
 import { context2d } from "../lib/selection/pixels";
 import { Button, ToolButton } from "./controls";

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import SmartObjectPanel from "./SmartObjectPanel";
 import type { SmartPanelActions } from "./SmartObjectPanel";
 import type { ReactNode } from "react";
@@ -37,7 +37,7 @@ import { isCropped } from "../lib/imageEdit";
 import { supportsEffects } from "../lib/effects";
 import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_ICONS, SHAPES } from "../lib/shapes";
 import EffectsEditor from "./EffectsEditor";
-import AdjustmentEditor from "./AdjustmentEditor";
+import { AdjustmentEditor } from "./lazy";
 import BlendingEditor from "./BlendingEditor";
 import type { LayerStylePage } from "./LayerStyleDialog";
 import { isAdjustmentLayer } from "../lib/adjustments";
@@ -383,16 +383,19 @@ const Properties = ({
   ];
 
   // The selected element's own first-choice family, if this machine lacks it.
-  const missingFamily = (() => {
-    if (!selected || (selected.type !== "text" && selected.type !== "number")) return null;
-    const [requested] = splitStack(selected.typography.fontFamily);
+  // Measured (it draws text) only when the family or the uploads change, not
+  // on every render — the panel re-renders for each frame of a drag.
+  const selectedStack =
+    selected && (selected.type === "text" || selected.type === "number") ? selected.typography.fontFamily : null;
+  const uploadedKey = custom.map((f) => f.family.trim().toLowerCase()).join("\u0000");
+  const missingFamily = useMemo(() => {
+    if (selectedStack === null) return null;
+    const [requested] = splitStack(selectedStack);
     if (!requested) return null;
-    const isUploaded = custom.some(
-      (f) => f.family.trim().toLowerCase() === requested.toLowerCase()
-    );
+    const isUploaded = uploadedKey.split("\u0000").includes(requested.toLowerCase());
     if (isUploaded || isFamilyAvailable(requested)) return null;
     return requested;
-  })();
+  }, [selectedStack, uploadedKey]);
 
   const patchTypography = (patch: Partial<Typography>) => {
     if (!selected || (selected.type !== "text" && selected.type !== "number")) return;

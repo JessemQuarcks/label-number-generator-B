@@ -30,7 +30,7 @@ import { useTheme } from "./lib/theme";
 import { lastNumber } from "./lib/numbering";
 import { waitForDesignFonts } from "./lib/fontLoader";
 import { useFontsReady } from "./lib/useFontsReady";
-import { findMissingFonts } from "./lib/fontAvailability";
+import { findMissingFonts, fontSignature } from "./lib/fontAvailability";
 import { FONT_OPTIONS } from "./lib/fonts";
 import type { ToolId } from "./lib/tools";
 import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
@@ -39,8 +39,7 @@ import { cameraRawAi } from "./lib/cameraRawAi";
 import type { ColorMode } from "./types";
 import { colorModeLabel, colorModeOf, convertColorMode, enabledGalleryFilters, galleryAllowed } from "./lib/colorMode";
 import { useModelManager } from "./lib/ai/useModelManager";
-import ModelManagerDialog from "./components/ModelManagerDialog";
-import LayerStyleDialog from "./components/LayerStyleDialog";
+import { HomeSettingsDialog, LayerStyleDialog, MemoryDialog, ModelManagerDialog, NewProjectDialog } from "./components/lazy";
 import type { LayerStyleDraft, LayerStylePage } from "./components/LayerStyleDialog";
 import { DEFAULT_GLOBAL_LIGHT } from "./lib/layerStyle";
 import { useGenerative } from "./lib/ai/useGenerative";
@@ -108,8 +107,6 @@ import { useSmartFilters } from "./useSmartFilters";
 import { exportState } from "./lib/storage";
 import { isContentsDesign } from "./lib/smartObjects";
 import { ensureSmartRenders } from "./lib/smartRender";
-import HomeSettingsDialog from "./components/HomeSettingsDialog";
-import MemoryDialog from "./components/MemoryDialog";
 import type { MemoryTab } from "./lib/memory";
 import { editorBytes, formatBytes } from "./lib/memory";
 import type { TipAction } from "./lib/memoryTips";
@@ -117,7 +114,6 @@ import { buildTips } from "./lib/memoryTips";
 import { useMemoryChecks } from "./lib/useMemoryChecks";
 import { ScratchStore } from "./lib/scratch/store";
 import { useScratch } from "./lib/scratch/useScratch";
-import NewProjectDialog from "./components/NewProjectDialog";
 import type { PresetChoice } from "./components/NewProjectDialog";
 import { useHomePrefs, useSavedPresets } from "./lib/home";
 import type { LabelDesign } from "./types";
@@ -210,9 +206,13 @@ function App() {
 
   // Re-measured once fonts are ready, so a just-uploaded family is not
   // reported missing while its file is still decoding.
+  // Keyed on what the check reads (families and layer names), so moving or
+  // restyling a layer does not measure text again.
+  const fontKey = fontSignature(activeDesign);
   const missingFonts = useMemo(
     () => (fontsReady ? findMissingFonts(activeDesign) : []),
-    [activeDesign, fontsReady]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fontKey, fontsReady]
   );
 
   const theme = useTheme();

@@ -3,7 +3,7 @@
  * luminance of the current preview, the two clipping-warning triangles
  * (U and O) and the RGB of the pixel under the pointer.
  */
-import type { CameraRawHistogram } from "../../lib/filters/cameraRaw";
+import type { CameraRawHistogram } from "../../lib/filters/cameraRawRender";
 
 const W = 256;
 const H = 72;

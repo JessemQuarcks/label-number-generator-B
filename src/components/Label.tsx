@@ -1,6 +1,5 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import type { Border, LabelDesign, LabelElement, SmartObjectElement, Typography } from "../types";
 import { PX_PER_MM } from "../lib/units";
 import { contentDesign, findSource } from "../lib/smartObjects";
@@ -158,8 +157,8 @@ interface ElementViewProps {
   warpFilterId?: string;
   /** Set when this is not the layer itself but one of the effects beneath it; `styleFilter` is then that effect's. */
   effect?: UnderEffect;
-  /** The design the layer is in — smart objects find their contents on it. */
-  design: LabelDesign;
+  /** The design the layer is in — smart objects find their contents on it. Only they are given it. */
+  design?: LabelDesign;
   /** Smart object sources being drawn around this layer, outermost first (stops a source drawing itself). */
   chain: string[];
 }
@@ -258,7 +257,26 @@ const SmartObjectView = ({
   );
 };
 
-const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId, effect, design, chain }: ElementViewProps) => {
+const NO_CHAIN: string[] = [];
+
+/**
+ * Whether a layer would draw the same thing again. A label is redrawn for
+ * every change to its design (each frame of a drag) and once per printed
+ * copy, while most layers in it are untouched: those skip their render.
+ */
+const sameView = (a: ElementViewProps, b: ElementViewProps): boolean =>
+  a.element === b.element &&
+  a.number === b.number &&
+  a.hidePlaceholders === b.hidePlaceholders &&
+  a.groups === b.groups &&
+  a.styleFilter === b.styleFilter &&
+  a.warpFilterId === b.warpFilterId &&
+  a.design === b.design &&
+  a.effect?.key === b.effect?.key &&
+  a.effect?.blendMode === b.effect?.blendMode &&
+  (a.chain === b.chain || a.chain.join("\u0000") === b.chain.join("\u0000"));
+
+const ElementView = memo(function ElementView({ element, number, hidePlaceholders, groups, styleFilter, warpFilterId, effect, design, chain }: ElementViewProps) {
   // A hidden group hides everything inside it.
   if (!isEffectivelyVisible(element, groups)) return null;
   const frame = frameStyle(element, styleFilter, warpFilterId, effect);
@@ -363,6 +381,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
       return fill ? <div {...fx} style={{ ...frame, ...fill }} data-fill-layer="" /> : null;
     }
     case "smart":
+      if (!design) return null;
       return (
         <SmartObjectView
           element={element}
@@ -375,7 +394,7 @@ const ElementView = ({ element, number, hidePlaceholders, groups, styleFilter, w
         />
       );
   }
-};
+}, sameView);
 
 /** One of the side-by-side pieces a backdrop-blended layer is built from. */
 const Panel = ({ index, stride, design, hidden, children }: { index: number; stride: number; design: LabelDesign; hidden?: boolean; children: ReactNode }) => (
@@ -418,7 +437,7 @@ const renderStack = (
   hidePlaceholders: boolean,
   uid: string,
   forcePaper = false,
-  chain: string[] = []
+  chain: string[] = NO_CHAIN
 ): { nodes: ReactNode[]; defs: string[] } => {
   const defs: string[] = [];
   const shown = (e: LabelElement) => isEffectivelyVisible(e, design.groups);
@@ -477,16 +496,20 @@ const renderStack = (
     const warp = warpFilter(warpId, element);
     if (warp) defs.push(warp);
     const style = element.layerStyle;
+    // Only these layers read the serial number or the rest of the design;
+    // the others are spared both, so they can skip a redraw (see `sameView`).
+    const smart = element.type === "smart";
+    const usesNumber = smart || element.type === "number";
     const view = (el: LabelElement, key: string, filterId: string | undefined) => (
       <ElementView
         key={key}
         element={el}
-        number={number}
+        number={usesNumber ? number : 0}
         hidePlaceholders={hidePlaceholders}
         groups={design.groups}
         styleFilter={filterId}
         warpFilterId={warp ? warpId : undefined}
-        design={design}
+        design={smart ? design : undefined}
         chain={chain}
       />
     );
@@ -502,13 +525,13 @@ const renderStack = (
         <ElementView
           key={`${element.id}-fx-${key}`}
           element={element}
-          number={number}
+          number={usesNumber ? number : 0}
           hidePlaceholders={hidePlaceholders}
           groups={design.groups}
           styleFilter={fxId}
           warpFilterId={warp ? warpId : undefined}
           effect={{ key, blendMode: underEffectBlendMode(style, key) }}
-          design={design}
+          design={smart ? design : undefined}
           chain={chain}
         />
       );
@@ -593,13 +616,13 @@ export interface LabelProps {
  * in millimetres, so what prints matches what the design specifies; `scale`
  * only shrinks the rendered result visually.
  */
-const Label = ({
+const Label = memo(function Label({
   design,
   number,
   scale = 1,
   hidePlaceholders = false,
   className,
-}: LabelProps) => {
+}: LabelProps) {
   const hasBorder = design.border.style !== "none" && design.border.width > 0;
   const uid = safeId(useId());
   const { nodes, defs } = renderStack(design, number, hidePlaceholders, uid);
@@ -663,7 +686,7 @@ const Label = ({
       </div>
     </div>
   );
-};
+});
 
 /* -------------------------------------------------------------------------
  * Rasterising: the label's own markup, drawn through an SVG <foreignObject>
@@ -724,6 +747,8 @@ const rasterizeWithMarkup = async (
   const srcs = imageSources(design);
   const map = new Map<string, string>();
   await Promise.all(srcs.map(async (s) => map.set(s, await asDataUrl(s))));
+  // Only rasterising needs the static renderer: it stays out of the startup code.
+  const { renderToStaticMarkup } = await import("react-dom/server");
   let markup: string;
   inlineSources = map;
   try {

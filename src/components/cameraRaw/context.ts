@@ -2,7 +2,8 @@
  * What the Camera Raw panels get from the workspace.
  */
 import type { Pixels } from "../../lib/filters/noise";
-import type { CameraRawHistogram, CameraRawPanel } from "../../lib/filters/cameraRaw";
+import type { CameraRawPanel } from "../../lib/filters/cameraRaw";
+import type { CameraRawHistogram } from "../../lib/filters/cameraRawRender";
 import type { Edit, Picker, S } from "./util";
 
 export interface PanelCtx {

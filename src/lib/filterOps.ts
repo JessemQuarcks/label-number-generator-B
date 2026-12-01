@@ -22,7 +22,7 @@ import type {
   SmartFilter,
   SmartObjectElement,
 } from "../types";
-import { applyFilterStack, filterReach } from "./filters";
+import { filterReach } from "./filters";
 import { padPixels, touchesEdge } from "./filters/blur";
 import { runFilters } from "./filters/runner";
 import { fullFrame } from "./imageEdit";
@@ -161,8 +161,9 @@ export const filterLayerPixels = async (
   };
 };
 
-/** Same, synchronously on given pixels — for tests and previews. */
-export const filterPixelsNow = applyFilterStack;
+/** The side, in pixels, of the preview square in the filter dialogs. */
+export const PREVIEW_SIZE = 168;
+
 
 /* -------------------------------------------------------------------------
  * Rasterize

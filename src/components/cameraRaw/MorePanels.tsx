@@ -1,7 +1,8 @@
 /**
  * Camera Raw ▸ Edit: Detail, Optics, Geometry, Effects and Calibration.
  */
-import { CAMERA_RAW_LIMITS, computeUpright } from "../../lib/filters/cameraRaw";
+import { CAMERA_RAW_LIMITS } from "../../lib/filters/cameraRaw";
+import { computeUpright } from "../../lib/filters/cameraRawRender";
 import type { CameraRawUpright } from "../../types";
 import { Button, Select } from "../controls";
 import { EditPanel } from "./EditPanels";

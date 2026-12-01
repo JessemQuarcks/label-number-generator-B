@@ -19,7 +19,8 @@ import {
   tiltAmount,
   withNewPin,
 } from "./blurGallery";
-import { applyFilter, applyFilterStack, defaultSettings, filterReach, settingsSummary, stackBleed } from "./index";
+import { defaultSettings, filterReach, settingsSummary, stackBleed } from "./index";
+import { applyFilter, applyFilterStack } from "./stack";
 import { padPixels } from "./blur";
 
 const make = (W: number, H: number, fn: (x: number, y: number) => [number, number, number, number]): Pixels => {

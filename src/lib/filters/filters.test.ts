@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Pixels } from "./noise";
 import { addNoise, despeckle, dustAndScratches, medianFilter, noiseSpread, prng, reduceNoise } from "./noise";
 import { blendPixels, maskMix } from "./blend";
-import { applyFilter, applyFilterStack, defaultSettings, FILTER_DEFS, settingsSummary } from "./index";
+import { defaultSettings, FILTER_DEFS, settingsSummary } from "./index";
+import { applyFilter, applyFilterStack } from "./stack";
 
 const flat = (w: number, h: number, rgba: [number, number, number, number]): Pixels => {
   const data = new Uint8ClampedArray(w * h * 4);

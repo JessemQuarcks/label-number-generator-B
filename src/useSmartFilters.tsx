@@ -31,14 +31,12 @@ import type { MenuEntry } from "./components/Menu";
 import type { Pixels } from "./lib/filters";
 import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters";
 import type { FilterTarget } from "./lib/filterOps";
-import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
+import { PREVIEW_SIZE, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
 import { fitPixels } from "./lib/filters/blur";
-import { BlurGallery } from "./components/BlurGallery";
-import { CameraRaw } from "./components/CameraRaw";
+import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, SmartFilterBlendingDialog } from "./components/lazy";
 import type { CameraRawAi } from "./lib/filters/cameraRaw";
 import { defaultCameraRaw } from "./lib/filters/cameraRaw";
 import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
-import { FilterGallery } from "./components/FilterGallery";
 import { defaultFilterGallery, newGalleryEffect } from "./lib/filters/filterGallery";
 import { colorModeOf, filterGalleryAvailability, grayHex } from "./lib/colorMode";
 import {
@@ -57,7 +55,6 @@ import { isAdjustmentLayer } from "./lib/adjustments";
 import { measureImage, readImageFile } from "./lib/imageFiles";
 import { newId } from "./lib/units";
 import { buildSmartFilterMenu } from "./lib/menus";
-import { ConvertForFilterDialog, FilterDialog, PREVIEW_SIZE, SmartFilterBlendingDialog } from "./components/FilterDialogs";
 import type { SmartPanelActions } from "./components/SmartObjectPanel";
 
 type Designs = ReturnType<typeof useDesigns>;

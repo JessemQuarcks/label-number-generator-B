@@ -530,6 +530,37 @@ describe("flagging fonts this machine lacks", () => {
       await screen.findByText(/prints in a substitute with different widths/i)
     ).toBeInTheDocument();
   });
+
+  it("does not measure fonts again while a layer only moves", async () => {
+    seedDesign("Brush Script MT, cursive");
+    // Measuring draws text: count it. (Moving a layer changes the design on
+    // every frame of a drag, and used to repeat the whole check each time.)
+    const measure = vi.fn((font: string) => {
+      const m = /^\d+px\s+"([^"]+)",/.exec(font);
+      return { width: m?.[1] && INSTALLED.has(m[1]) ? 125 : 100 };
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => {
+      const ctx = { font: "", measureText: () => measure(ctx.font) };
+      return ctx as unknown as CanvasRenderingContext2D;
+    });
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /Select Headline/ }));
+    expect(await screen.findByText(/prints in a substitute with different widths/i)).toBeInTheDocument();
+    expect(measure).toHaveBeenCalled();
+    const before = measure.mock.calls.length;
+
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowDown}");
+
+    // The layer moved, on screen and on the print sheet…
+    const printed = document.querySelector(".print-sheet")?.firstElementChild?.firstElementChild as HTMLElement;
+    await waitFor(() => expect(printed.style.left).toBe("7mm"));
+    expect(printed.style.top).toBe("6mm");
+    // …the warnings are still up, and nothing was measured to keep them there.
+    expect(screen.getByText(/prints in a substitute with different widths/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 missing/)).toBeInTheDocument();
+    expect(measure.mock.calls.length).toBe(before);
+  });
 });
 
 describe("numbering end to end", () => {

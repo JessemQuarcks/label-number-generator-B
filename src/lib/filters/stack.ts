@@ -1,0 +1,117 @@
+/**
+ * Runs filters over pixels: one filter, or a smart object's whole stack.
+ * Pure — the Web Worker imports it as it is. Kept apart from the catalogue
+ * (index.ts) because this is what pulls in every filter engine: the editor
+ * loads it only where pixels are actually filtered.
+ */
+import type { FilterSettings } from "../../types";
+import { blendPixels, maskMix } from "./blend";
+import type { Pixels } from "./noise";
+import { addNoise, despeckle, dustAndScratches, medianFilter, reduceNoise } from "./noise";
+import {
+  averageBlur,
+  blurLight,
+  blurMore,
+  boxBlur,
+  gaussianBlur,
+  lensBlur,
+  motionBlur,
+  radialBlur,
+  shapeBlur,
+  smartBlur,
+  surfaceBlur,
+} from "./blur";
+import { blurGallery } from "./blurGallery";
+import { cameraRaw } from "./cameraRawRender";
+import { filterGallery } from "./filterGalleryRender";
+import type { StackEntry } from "./index";
+
+export interface FilterContext {
+  /** The selection or filter mask the result will be shown through (Average measures only there). */
+  mask?: Uint8ClampedArray | null;
+  /** Transparent margin (px per side) added around the layer for blurs to spread into. */
+  pad?: number;
+}
+
+/**
+ * Run one filter. `pxScale` is buffer pixels per document pixel, so a radius
+ * set in the dialog covers the same distance on paper whatever resolution
+ * the layer's pixels have.
+ */
+export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: FilterContext = {}): Pixels => {
+  const px = (v: number) => Math.max(1, Math.round(v * pxScale));
+  switch (s.kind) {
+    case "average":
+      return averageBlur(img, ctx.mask);
+    case "blur":
+      return blurLight(img);
+    case "blurMore":
+      return blurMore(img);
+    case "boxBlur":
+      return boxBlur(img, px(s.radius));
+    case "gaussianBlur":
+      return gaussianBlur(img, s.radius * pxScale);
+    case "lensBlur":
+      return lensBlur(img, { ...s, radius: s.radius * pxScale });
+    case "motionBlur":
+      return motionBlur(img, s.angle, s.distance * pxScale);
+    case "radialBlur": {
+      // The centre is placed on the layer itself, not on any margin added around it.
+      const pad = ctx.pad ?? 0;
+      return radialBlur(img, {
+        amount: s.amount,
+        method: s.method,
+        quality: s.quality,
+        cx: pad + s.centerX * (img.width - 2 * pad) - 0.5,
+        cy: pad + s.centerY * (img.height - 2 * pad) - 0.5,
+      });
+    }
+    case "shapeBlur":
+      return shapeBlur(img, s.radius * pxScale, s.shape);
+    case "smartBlur":
+      return smartBlur(img, { ...s, radius: s.radius * pxScale });
+    case "surfaceBlur":
+      return surfaceBlur(img, px(s.radius), s.threshold);
+    case "blurGallery":
+      // Like Radial Blur's centre, the pins sit on the layer itself, not on any margin added around it.
+      return blurGallery(img, s, pxScale, ctx.pad ?? 0);
+    case "cameraRaw":
+      // Masks, spots and geometry sit on the layer itself, not on any margin added around it.
+      return cameraRaw(img, s, pxScale, ctx.pad ?? 0);
+    case "filterGallery":
+      // Textures, cells and grain are laid out on the layer itself, not on any margin added around it.
+      return filterGallery(img, s, pxScale, ctx.pad ?? 0);
+    case "addNoise":
+      return addNoise(img, s);
+    case "despeckle":
+      return despeckle(img);
+    case "dustScratches":
+      return dustAndScratches(img, px(s.radius), s.threshold);
+    case "median":
+      return medianFilter(img, px(s.radius));
+    case "reduceNoise":
+      // Scaled so a high-resolution layer is smoothed over the same distance.
+      return reduceNoise(img, { ...s, scale: pxScale });
+  }
+};
+
+/**
+ * Apply filters bottom to top. Each result is blended onto the image it
+ * was applied to with that filter's blending options; the filter mask then
+ * decides where the filtered result shows at all.
+ */
+export const applyFilterStack = (
+  img: Pixels,
+  stack: StackEntry[],
+  mask: Uint8ClampedArray | null = null,
+  pxScale = 1,
+  pad = 0
+): Pixels => {
+  let cur = img;
+  const ctx: FilterContext = { mask: mask && mask.length === img.width * img.height ? mask : null, pad };
+  stack.forEach((f, i) => {
+    const out = applyFilter(cur, f.settings, pxScale, ctx);
+    cur = f.blendMode === "normal" && f.opacity >= 100 ? out : blendPixels(cur, out, f.blendMode, f.opacity, i + 1);
+  });
+  return mask && mask.length === img.width * img.height ? maskMix(img, cur, mask) : cur;
+};

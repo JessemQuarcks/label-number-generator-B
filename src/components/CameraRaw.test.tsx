@@ -8,8 +8,8 @@ import { defaultCameraRaw } from "../lib/filters/cameraRaw";
 import { CAMERA_RAW_PRESETS_KEY, loadUserPresets, normalizeUserPresets } from "../lib/cameraRawPresets";
 
 // The engine is a stub while it is written: Auto gets a stand-in answer.
-vi.mock("../lib/filters/cameraRaw", async (importOriginal) => {
-  const mod = await importOriginal<typeof import("../lib/filters/cameraRaw")>();
+vi.mock("../lib/filters/cameraRawRender", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../lib/filters/cameraRawRender")>();
   return { ...mod, autoTone: vi.fn(() => ({ exposure: 0.4, contrast: 12, shadows: 20 })), depthAt: vi.fn(() => 40) };
 });
 

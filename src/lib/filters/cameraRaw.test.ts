@@ -2,26 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CameraRawMask, CameraRawMaskComponent, CameraRawSettings } from "../../types";
 import type { Pixels } from "./noise";
 import { prng } from "./noise";
-import {
-  autoTone,
-  autoWhiteBalance,
-  cameraRaw,
-  cameraRawHistogram,
-  computeUpright,
-  defaultCameraRaw,
-  defaultLocal,
-  depthAt,
-  estimateDepth,
-  findHealSource,
-  geometryOnly,
-  maskCoverage,
-  newEye,
-  newHealSpot,
-  newMask,
-  newMaskComponent,
-  rasterFromMask,
-  whiteBalanceFrom,
-} from "./cameraRaw";
+import { defaultCameraRaw, defaultLocal, newEye, newHealSpot, newMask, newMaskComponent, rasterFromMask } from "./cameraRaw";
+import { autoTone, autoWhiteBalance, cameraRaw, cameraRawHistogram, computeUpright, depthAt, estimateDepth, findHealSource, geometryOnly, maskCoverage, whiteBalanceFrom } from "./cameraRawRender";
 
 /* ---------- helpers ---------- */
 
@@ -896,7 +878,7 @@ describe("Camera Raw — histogram", () => {
 
 describe("Guided Upright coordinates", () => {
   it("maps between the corrected and uncorrected picture, both ways", async () => {
-    const { sourcePoint, outputPoint } = await import("./cameraRaw");
+    const { sourcePoint, outputPoint } = await import("./cameraRawRender");
     const d = defaultCameraRaw();
     const s: CameraRawSettings = {
       ...d,

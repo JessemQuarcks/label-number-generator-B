@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   findMissingFonts,
+  fontSignature,
   isFamilyAvailable,
   resetAvailabilityCache,
   splitStack,
@@ -258,5 +259,78 @@ describe("flagging families a design cannot render", () => {
 
   it("returns nothing for a design with no elements", () => {
     expect(findMissingFonts(design())).toEqual([]);
+  });
+});
+
+/**
+ * The editor re-checks fonts only when this signature changes, so it must
+ * change with everything `findMissingFonts` reads — and with nothing else,
+ * or dragging a layer would measure text on every frame.
+ */
+describe("knowing when the font check needs repeating", () => {
+  const base = () => design({ elements: [text("Acme Sans"), text("Nowhere Grotesk", { name: "Headline" })] });
+
+  it("is unchanged by edits that cannot affect which fonts are missing", () => {
+    const d = base();
+    const edited = design({
+      name: "Renamed design",
+      width: 200,
+      background: "#000000",
+      elements: d.elements.map((e) => ({
+        ...e,
+        x: e.x + 12,
+        y: e.y + 3,
+        width: 44,
+        rotation: 30,
+        opacity: 50,
+        text: "Different words",
+        typography: { ...(e as TextElement).typography, fontSize: 30, color: "#ff0000", fontWeight: 700 },
+      })) as TextElement[],
+    });
+    expect(fontSignature(edited)).toBe(fontSignature(d));
+    expect(findMissingFonts(edited)).toEqual(findMissingFonts(d));
+  });
+
+  it("changes when a layer's family changes", () => {
+    const d = base();
+    const swapped = design({ elements: [d.elements[0], text("Georgia", { name: "Headline" })] });
+    expect(fontSignature(swapped)).not.toBe(fontSignature(d));
+    expect(findMissingFonts(swapped)).not.toEqual(findMissingFonts(d));
+  });
+
+  it("changes when a text layer is hidden, shown, added, removed or renamed", () => {
+    const d = base();
+    const sig = fontSignature(d);
+    const [first, second] = d.elements as TextElement[];
+    expect(fontSignature(design({ elements: [first, { ...second, visible: false }] }))).not.toBe(sig);
+    expect(fontSignature(design({ elements: [first] }))).not.toBe(sig);
+    expect(fontSignature(design({ elements: [first, second, text("Impact")] }))).not.toBe(sig);
+    // The warning lists the layers by name.
+    expect(fontSignature(design({ elements: [first, { ...second, name: "Title" }] }))).not.toBe(sig);
+  });
+
+  it("changes when a font is uploaded or removed", () => {
+    const d = base();
+    const withUpload = design({ elements: d.elements, fonts: [font("Nowhere Grotesk")] });
+    expect(fontSignature(withUpload)).not.toBe(fontSignature(d));
+    expect(findMissingFonts(d)).toHaveLength(1);
+    expect(findMissingFonts(withUpload)).toHaveLength(0);
+  });
+
+  it("ignores layers that carry no typography", () => {
+    const d = base();
+    const withShape = design({
+      elements: [
+        ...d.elements,
+        { id: "s", type: "shape", name: "Box", x: 0, y: 0, width: 5, height: 5, rotation: 0, visible: true, fill: "#000", border: { ...NO_BORDER } },
+      ] as LabelDesign["elements"],
+    });
+    expect(fontSignature(withShape)).toBe(fontSignature(d));
+  });
+
+  it("tells apart designs whose names and families would run together", () => {
+    const a = design({ elements: [text("Arial", { name: "A" }), text("Georgia", { name: "B" })] });
+    const b = design({ elements: [text("Arial", { name: "B" }), text("Georgia", { name: "A" })] });
+    expect(fontSignature(a)).not.toBe(fontSignature(b));
   });
 });

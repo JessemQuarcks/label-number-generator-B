@@ -138,6 +138,21 @@ export const findMissingFonts = (design: LabelDesign): FontWarning[] => {
   return [...byStack.values()];
 };
 
+/**
+ * Everything `findMissingFonts` reads from a design, as one string. Measuring
+ * text is slow, and a design changes on every drag frame: callers re-measure
+ * only when this changes, not whenever the design object does.
+ */
+export const fontSignature = (design: LabelDesign): string => {
+  const parts: string[] = [(design.fonts ?? []).map((f) => f.family.trim().toLowerCase()).join("\u0001")];
+  for (const element of design.elements) {
+    if (element.type !== "text" && element.type !== "number") continue;
+    if (!element.visible) continue;
+    parts.push(element.typography.fontFamily, element.name);
+  }
+  return parts.join("\u0000");
+};
+
 /** Re-measure on the next check; call after registering uploaded fonts. */
 export const resetAvailabilityCache = (): void => {
   sharedCtx = undefined;

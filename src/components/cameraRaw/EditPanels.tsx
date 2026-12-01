@@ -4,18 +4,8 @@
  */
 import { useState } from "react";
 import type { CameraRawBands, CameraRawCurvePoint, CameraRawGradeWheel, CameraRawHue, CameraRawPointColor } from "../../types";
-import {
-  autoTone,
-  autoWhiteBalance,
-  CAMERA_RAW_HUES,
-  CAMERA_RAW_LIMITS,
-  CAMERA_RAW_PROFILE_GROUPS,
-  CAMERA_RAW_PROFILES,
-  cameraRawProfile,
-  CURVE_LINEAR,
-  panelChanged,
-  resetPanel,
-} from "../../lib/filters/cameraRaw";
+import { CAMERA_RAW_HUES, CAMERA_RAW_LIMITS, CAMERA_RAW_PROFILE_GROUPS, CAMERA_RAW_PROFILES, cameraRawProfile, CURVE_LINEAR, panelChanged, resetPanel } from "../../lib/filters/cameraRaw";
+import { autoTone, autoWhiteBalance } from "../../lib/filters/cameraRawRender";
 import type { CameraRawPanel } from "../../lib/filters/cameraRaw";
 import { Button, SegmentedControl, Select } from "../controls";
 import type { PanelCtx } from "./context";

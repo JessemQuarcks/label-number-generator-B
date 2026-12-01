@@ -4,7 +4,8 @@
  */
 import type { CameraRawCurvePoint, CameraRawHue, CameraRawMaskComponent, CameraRawSettings, GalleryPoint } from "../../types";
 import type { Pixels } from "../../lib/filters/noise";
-import { CAMERA_RAW_HUES, DEFRINGE_ARCS } from "../../lib/filters/cameraRaw";
+import { CAMERA_RAW_HUES } from "../../lib/filters/cameraRaw";
+import { DEFRINGE_ARCS } from "../../lib/filters/cameraRawRender";
 
 export type S = CameraRawSettings;
 

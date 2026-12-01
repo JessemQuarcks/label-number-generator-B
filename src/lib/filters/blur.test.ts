@@ -25,7 +25,8 @@ import {
   surfaceBlur,
   touchesEdge,
 } from "./blur";
-import { applyFilter, applyFilterStack, defaultSettings, FILTER_DEFS, filterReach, settingsSummary, stackBleed } from "./index";
+import { defaultSettings, FILTER_DEFS, filterReach, settingsSummary, stackBleed } from "./index";
+import { applyFilter, applyFilterStack } from "./stack";
 
 const flat = (w: number, h: number, rgba: [number, number, number, number]): Pixels => {
   const data = new Uint8ClampedArray(w * h * 4);

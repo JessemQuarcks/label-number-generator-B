@@ -449,8 +449,12 @@ src/lib/filters/
   galleryCatalog.ts    the Filter Gallery's folders and 47 filters, with their controls (pure)
   galleryEngine.ts     the 47 filters on pixels: Kuwahara painting, textures, cells, strokes (pure)
   filterGallery.ts     Filter Gallery settings and its stack of effect layers (pure)
-  index.ts             the filter catalogue, defaults, and the filter stack
+  index.ts             the filter catalogue: names, defaults, limits, how far each reaches
+  stack.ts             runs one filter, or a stack of them, over pixels (pure)
+  cameraRawRender.ts, filterGalleryRender.ts
+                       the doors to the two big engines, kept out of the startup code
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
+src/lib/lazyComponent.tsx  components whose code loads on demand (components/lazy.ts lists them)
 src/lib/layerOps.ts  selection × layer operations (mask from selection, Ctrl+J, …)
 src/lib/ai/
   types.ts             capabilities, request/response shapes, the AiProvider interface
@@ -475,6 +479,20 @@ ai-server/           Python (FastAPI) model server with a pluggable registry
   implementing the capabilities it serves — see the server README.
 - **A new kind of backend** (in-browser ONNX, another local runtime): implement
   `AiProvider` from `src/lib/ai/types.ts` and pass it to `useAi`.
+
+### Performance
+
+- **Startup** loads only what opening a design needs. The filter engines run in the
+  worker, and the big dialogs (Camera Raw, Blur Gallery, Filter Gallery, Layer Style,
+  Memory, Models, New project, adjustment editors) are separate files, fetched in the
+  background once the editor is idle or the first time one opens. Add a dialog to
+  `src/components/lazy.ts` to give it the same treatment; `src/test/startupCode.test.ts`
+  fails if startup code imports an engine or one of these dialogs directly.
+- **The print sheet** is always in the page (so any way of printing works) but never
+  holds an edit up: it updates at low priority, waits for a drag to finish, and is
+  brought up to date by the browser's `beforeprint` event.
+- **Labels** redraw only the layers that changed (`sameView` in `Label.tsx`). Keep
+  edits immutable — a changed layer must be a new object, an unchanged one the same.
 
 ## Development
 
