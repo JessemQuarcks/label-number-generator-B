@@ -332,6 +332,121 @@ Where it differs from Photoshop: the filters are original implementations of the
 Adobe's code, so results differ in detail; Texturizer has no Load Texture, and Glass no custom
 texture file.
 
+### Filter ▸ Liquify
+
+**Filter ▸ Liquify…** (Shift+Ctrl+X) opens Photoshop's Liquify as a full-window workspace: the
+tools down the left, the picture in the middle, the Properties on the right. On a smart object it
+is a **smart filter** — the warp is kept as a mesh, so double-clicking "Liquify" in the Layers
+panel re-opens it with everything still editable; on a pixel layer or an image it changes the
+pixels (inside the selection, if there is one).
+
+| Tool | Key | What it does |
+| --- | --- | --- |
+| **Forward Warp** | W | Pushes pixels the way you drag. Shift-click draws a straight push from the last point |
+| **Reconstruct** | R | Paints the distortion away, back towards the original |
+| **Smooth** | E | Evens out a distortion |
+| **Twirl Clockwise** | C | Turns pixels while you hold or drag; **Alt** turns counter-clockwise |
+| **Pucker** / **Bloat** | S / B | Pull pixels towards the brush's centre / push them away; **Alt** swaps them |
+| **Push Left** | O | Moves pixels to the left of the way you drag (up: left, down: right); **Alt** the other way |
+| **Freeze Mask** / **Thaw Mask** | F / D | Paint (or erase) a mask over areas the other tools must leave alone; **Alt** swaps them |
+| **Face** | A | Drag handles on a face to change its features |
+| **Hand**, **Zoom** | H, Z | Move around (or hold Space); click to zoom in, Alt-click out |
+
+The Properties, as in Photoshop:
+
+- **Brush Tool Options** — Size (1–15000 px, in document pixels; `[` and `]` step it, Shift for
+  bigger steps), Density (how far the full effect reaches towards the brush's edge), Pressure,
+  Rate (how fast a tool held still works), Stylus Pressure (a pen's pressure scales Pressure) and
+  Pin Edges (the layer's edges stay put, so warping never pulls in transparency).
+- **Face-Aware Liquify** — Select Face, then **Eyes** (Size, Height, Width, Tilt — each eye on its
+  own or linked — and Distance), **Nose** (Height, Width), **Mouth** (Smile, Upper Lip, Lower Lip,
+  Width, Height) and **Face Shape** (Forehead, Chin Height, Jawline, Face Width), each −100…100,
+  with Reset and All. With the Face tool the same things are handles on the face itself.
+- **Load Mesh Options** — Load Mesh…, Load Last Mesh, Save Mesh…. A mesh is stored in fractions of
+  the layer, so it fits any layer it is loaded on.
+- **Mask Options** — Replace, Add, Subtract, Intersect or Invert the freeze mask with the
+  **Selection**, the layer's **Transparency** or its **Layer Mask**; None, Mask All, Invert All.
+- **View Options** — Show Image, Show Face Overlay, Show Mesh (Small / Medium / Large, any colour),
+  Show Mask (any colour), and Show Backdrop: the design's other layers (All Layers, or one of
+  them) In Front, Behind or Blended, at any opacity.
+- **Brush Reconstruct Options** — Reconstruct… (take back any share of the distortion; frozen areas
+  stay) and Restore All.
+
+Also: Preview (P), zoom 12.5–800 % in document pixels, undo and redo of every stroke, slider and
+mask change (Ctrl/⌘+Z, Shift+Ctrl/⌘+Z), Enter applies, Esc cancels. The preview is drawn with the
+same code that makes the result, a brush dab at a time.
+
+Where it differs from Photoshop:
+
+- **Finding faces.** Photoshop finds faces and their features itself. Here faces are found by the
+  browser's own face detector where it has one (Chromium's, where enabled), or by the local AI
+  server ("Detect faces" asks its text segmenter for faces and places the features where they sit
+  on most faces). Without either, **Add face** puts an outline on the picture and **Place
+  features** lets you drag it and its eye, nose and mouth dots into place — the sliders then work
+  the same. Because the features may be placed rather than measured, check them before a strong
+  adjustment.
+- **The mesh** has up to 257 nodes along the layer's longer side: a brush narrower than about
+  1/85 of that side works like one that wide.
+- The warps are original implementations of the same tools, not Adobe's code, so a stroke differs
+  in detail; mesh files are this editor's own (JSON), not Photoshop's `.msh`. Show Guides isn't
+  there, and the backdrop isn't offered for a layer that is turned, flipped or warped on the canvas.
+
+### Filter ▸ Vanishing Point
+
+**Filter ▸ Vanishing Point…** (Alt+Ctrl+V) opens Photoshop's perspective editor: draw the planes
+of a picture — a wall, a floor, the sides of a box — and clone, paint, move selections and paste
+pictures **on those planes, in perspective**. From a plane's four corners the editor works out the
+camera and the plane's true proportions, so a brush is round on the plane (and an ellipse on
+screen), a clone keeps its size as the plane recedes, and planes torn off at an angle land where
+they really are.
+
+| Tool | Key | What it does |
+| --- | --- | --- |
+| **Edit Plane** | V | Select a plane; drag a corner to reshape it, an edge to stretch it, the inside to move it. **Ctrl-drag an edge** to tear off a plane at right angles; **Alt-drag** a torn-off plane's far edge (or set **Angle**) to swing it |
+| **Create Plane** | C | Click the four corners of something flat and rectangular; Backspace takes the last corner back. Dragging an edge of an existing plane tears a new one off |
+| **Marquee** | M | Drag a selection on a plane (Shift: square; double-click: the whole plane). **Alt-drag** it to copy its contents somewhere else; **Ctrl-drag** (or Move Mode: Source) to fill it from somewhere else. Feather, Opacity, Heal, Move Mode |
+| **Stamp** | S | **Alt-click** a plane to set the source, then paint with it — on that plane or any other. Diameter, Hardness, Opacity, Heal, Aligned |
+| **Brush** | B | Paint a colour. Diameter, Hardness, Opacity, Heal, Brush Color |
+| **Transform** | T | Scale (from the opposite side; Shift keeps proportions), turn (outside a corner; Shift: 15° steps) and move a floating selection. Flip, Flop, W, H, Rotate |
+| **Eyedropper** | I | Take the Brush's colour from the picture |
+| **Measure** | R | Drag a measurement on a plane: its length and angle on the surface. Type a length you know and every measurement is scaled to it |
+| **Hand**, **Zoom** | H, Z | Move around (or hold Space); click to zoom in, Alt-click out |
+
+- **Blue** planes are good; **yellow** ones have corners that no rectangle seen in perspective
+  makes (move a corner); **red** ones cross over and can't be worked on.
+- Planes that hang together share **one surface**, unfolded flat like a cardboard box: a stroke, a
+  selection or a moved copy runs **around the corner** onto the next plane.
+- **Heal**: Off copies as is; Luminance takes on the brightness of where it lands; On takes on its
+  colour and shading too — the texture you clone keeps its detail.
+- **Paste** (Ctrl/⌘+V, or Menu ▸ Paste picture…) puts a picture on the layer as a floating
+  selection; drag it onto a plane and it takes on the plane's perspective. Ctrl/⌘+C copies a
+  marquee, Ctrl/⌘+V pastes it floating, Ctrl/⌘+D deselects, Backspace deletes what floats.
+- **Menu**: Show Edges, Show Measurements, **Render Grids** and **Render Measurements** (draw them
+  into the result), **Export DXF…** and **Export 3DS…** (the planes as they stand in space, with
+  texture coordinates), Clear all edits.
+- A stroke painted inside a marquee stays inside it. `[` and `]` size the brush; every change
+  undoes and redoes (Ctrl/⌘+Z, Shift+Ctrl/⌘+Z); P toggles the preview.
+
+Beyond Photoshop: here Vanishing Point is a **smart filter**. Every edit is kept as what was done
+on the planes' surface — not as pixels — and replayed to draw the result, so a filter can be
+re-opened later with its planes, strokes, copies and pasted pictures all still there: move a
+plane and its edits move with it, undo one from last week, or replace the smart object's contents
+and have the same edits land on the new picture. As in Photoshop, a layer's planes are still
+there the next time you open Vanishing Point on it: they are taken from a Vanishing Point smart
+filter already on the layer, or — until the editor is closed — from the last one applied to it.
+
+Where it differs from Photoshop:
+
+- Brush sizes, feathers and measurements are in the plane's own pixels (about the picture's,
+  where the plane was first drawn), not Photoshop's.
+- A copy or a pasted picture is clipped to the planes of the surface it sits on; the Stamp and
+  Brush work on planes only, not on the bare picture.
+- Not built: Export for After Effects (.vpe), Link Measurements to Grid, exported textures (DXF
+  and 3DS hold the geometry and texture coordinates only), and importing 3D layers.
+- The cloning, healing and perspective are original implementations, not Adobe's code, so results
+  differ in detail. Heal carries the surroundings' light and colour smoothly across the edit; it
+  is not Photoshop's healing algorithm.
+
 ### Image ▸ Mode
 
 **Image ▸ Mode** sets the design's colour mode — RGB Color, Grayscale, CMYK Color or Lab Color —
@@ -451,6 +566,13 @@ src/lib/filters/
   filterGallery.ts     Filter Gallery settings and its stack of effect layers (pure)
   index.ts             the filter catalogue: names, defaults, limits, how far each reaches
   stack.ts             runs one filter, or a stack of them, over pixels (pure)
+  liquify.ts           Liquify's settings, tools and face sliders; packing the warp mesh for saving (pure)
+  liquifyEngine.ts     the warp: brush dabs on the mesh, the freeze mask, face moves, drawing it (pure)
+  vanishingPoint.ts    Vanishing Point's settings, tools and limits (pure)
+  vpGeometry.ts        planes in space from four corners, torn-off planes, the unfolded surface (pure)
+  vanishingPointRender.ts
+                       replays the edits on the planes: clone, paint, copies, pasted pictures, heal (pure)
+  vpExport.ts          the planes as DXF and 3DS
   cameraRawRender.ts, filterGalleryRender.ts
                        the doors to the two big engines, kept out of the startup code
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
@@ -483,9 +605,9 @@ ai-server/           Python (FastAPI) model server with a pluggable registry
 ### Performance
 
 - **Startup** loads only what opening a design needs. The filter engines run in the
-  worker, and the big dialogs (Camera Raw, Blur Gallery, Filter Gallery, Layer Style,
-  Memory, Models, New project, adjustment editors) are separate files, fetched in the
-  background once the editor is idle or the first time one opens. Add a dialog to
+  worker, and the big dialogs (Camera Raw, Blur Gallery, Filter Gallery, Liquify, Vanishing
+  Point, Layer Style, Memory, Models, New project, adjustment editors) are separate files,
+  fetched in the background once the editor is idle or the first time one opens. Add a dialog to
   `src/components/lazy.ts` to give it the same treatment; `src/test/startupCode.test.ts`
   fails if startup code imports an engine or one of these dialogs directly.
 - **The print sheet** is always in the page (so any way of printing works) but never

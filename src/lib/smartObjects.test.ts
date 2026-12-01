@@ -17,7 +17,7 @@ import {
   usesNumber,
 } from "./smartObjects";
 import { duplicateItems } from "./layers";
-import { normalizeDesign, normalizeState } from "./storage";
+import { MAX_SMART_FILTERS, normalizeDesign, normalizeState } from "./storage";
 import { DEFAULT_TYPOGRAPHY } from "./defaults";
 import { filterTarget } from "./filterOps";
 import { renderSize, smartBleed, smartRenderKey } from "./smartRender";
@@ -382,9 +382,13 @@ describe("Saving and loading", () => {
       { kind: "surfaceBlur", radius: 1, threshold: 2 },
     ]);
     // Every filter in the catalogue survives a save with its factory settings.
-    doc.elements[0].filters = FILTER_DEFS.map((d, i) => ({ id: `d${i}`, enabled: true, settings: defaultSettings(d.kind), blendMode: "normal", opacity: 100 })) as never;
-    const again = normalizeDesign(doc)!.elements[0] as SmartObjectElement;
-    expect(again.filters!.map((f) => f.settings)).toEqual(FILTER_DEFS.map((_, i) => (doc.elements[0].filters as unknown as { settings: unknown }[])[i].settings));
+    // (A layer holds up to MAX_SMART_FILTERS of them, so the catalogue goes on a batch at a time.)
+    for (let from = 0; from < FILTER_DEFS.length; from += MAX_SMART_FILTERS) {
+      const batch = FILTER_DEFS.slice(from, from + MAX_SMART_FILTERS).map((d, i) => ({ id: `d${from + i}`, enabled: true, settings: defaultSettings(d.kind), blendMode: "normal", opacity: 100 }));
+      doc.elements[0].filters = batch as never;
+      const again = normalizeDesign(doc)!.elements[0] as SmartObjectElement;
+      expect(again.filters!.map((f) => f.settings)).toEqual(batch.map((f) => f.settings));
+    }
   });
 
   it("keeps a Blur Gallery's pins and settings, clamped and capped", () => {

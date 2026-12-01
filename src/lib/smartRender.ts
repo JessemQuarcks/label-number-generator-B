@@ -90,6 +90,37 @@ const idOf = (o: object | undefined | null) => {
   return v;
 };
 
+/**
+ * A filter's settings as a cache key. Most are a line of JSON; a Liquify
+ * mesh or a picture pasted into Vanishing Point can be megabytes, so those
+ * are keyed by a fingerprint — worked out once per settings object, which
+ * never changes after it is made.
+ */
+const settingsKeys = new WeakMap<object, string>();
+const settingsKey = (settings: object): string => {
+  let key = settingsKeys.get(settings);
+  if (key === undefined) {
+    const json = JSON.stringify(settings);
+    if (json.length <= 2048) key = json;
+    else {
+      // Two independent 32-bit hashes and the length: as good as the text itself.
+      let a = 0x811c9dc5;
+      let b = 0x9747b28c;
+      for (let i = 0; i < json.length; i += 1) {
+        const c = json.charCodeAt(i);
+        a = Math.imul(a ^ c, 0x01000193);
+        b = Math.imul(b + c, 0x5bd1e995) ^ (b >>> 13);
+      }
+      key = `#${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}.${json.length}`;
+    }
+    settingsKeys.set(settings, key);
+  }
+  return key;
+};
+
+const filtersKey = (filters: { settings: object; enabled?: boolean; blendMode: string; opacity: number }[]): string =>
+  filters.map((f) => `${f.enabled === false ? "-" : "+"}${f.blendMode}:${f.opacity}:${settingsKey(f.settings)}`).join("\u0001");
+
 /** Identity of a source and of every source nested in it. */
 const contentKey = (source: SmartObjectSource, sources: SmartObjectSource[] | undefined, seen = new Set<string>()): string => {
   if (seen.has(source.id)) return "∞";
@@ -98,7 +129,7 @@ const contentKey = (source: SmartObjectSource, sources: SmartObjectSource[] | un
   for (const e of source.elements) {
     if (!isSmartObject(e)) continue;
     const inner = findSource(sources, e.sourceId);
-    key += `(${inner ? contentKey(inner, sources, seen) : "-"}:${e.filters ? JSON.stringify(e.filters) : ""}:${idOf(e.filterMask)})`;
+    key += `(${inner ? contentKey(inner, sources, seen) : "-"}:${e.filters ? `${e.filtersEnabled === false ? "off" : ""}${filtersKey(e.filters)}` : ""}:${idOf(e.filterMask)})`;
   }
   return key;
 };
@@ -136,7 +167,7 @@ export const smartRenderKey = (el: SmartObjectElement, design: Pick<LabelDesign,
   const stack = activeFilters(el.filters, el.filtersEnabled !== false);
   const mask = el.filterMask?.enabled ? idOf(el.filterMask) : 0;
   const n = usesNumber(source, design.smartObjects) ? number : "";
-  return `${contentKey(source, design.smartObjects)}|${width}x${height}|${n}|${mask}|${JSON.stringify(stack)}`;
+  return `${contentKey(source, design.smartObjects)}|${width}x${height}|${n}|${mask}|${filtersKey(stack)}`;
 };
 
 /* -------------------------------------------------------------------------

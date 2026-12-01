@@ -47,6 +47,8 @@ import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery
 import type { BlurGallerySettings, GalleryPoint } from "../types";
 import { pruneSources } from "./smartObjects";
 import { normalizeCameraRaw } from "./cameraRawStorage";
+import { normalizeLiquify } from "./liquifyStorage";
+import { normalizeVanishingPoint } from "./vanishingPointStorage";
 import type { ColorMode, FilterGallerySettings, GalleryEffect } from "../types";
 import { isGalleryFilterId, normalizeParams } from "./filters/galleryCatalog";
 import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
@@ -481,6 +483,10 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
       return normalizeCameraRaw(value);
     case "filterGallery":
       return normalizeFilterGallery(value);
+    case "liquify":
+      return normalizeLiquify(value);
+    case "vanishingPoint":
+      return normalizeVanishingPoint(value);
   }
 };
 

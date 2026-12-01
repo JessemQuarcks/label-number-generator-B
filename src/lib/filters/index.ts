@@ -8,6 +8,8 @@ import { BLUR_SHAPES } from "./blur";
 import { defaultBlurGallery, galleryLabel, galleryReach } from "./blurGallery";
 import { cameraRawLabel, defaultCameraRaw } from "./cameraRaw";
 import { defaultFilterGallery, filterGalleryLabel } from "./filterGallery";
+import { defaultLiquify, liquifyLabel } from "./liquify";
+import { defaultVanishingPoint, vanishingPointLabel } from "./vanishingPoint";
 
 export type { Pixels } from "./noise";
 
@@ -16,8 +18,9 @@ export type { Pixels } from "./noise";
  * "cameraRaw" is Filter ▸ Camera Raw Filter…, an item at the top of the Filter menu.
  * "filterGallery" is Filter ▸ Filter Gallery…, likewise; its 47 filters are
  * listed by folder (Artistic, Brush Strokes, …) from GALLERY_FILTERS.
+ * "liquify" and "vanishingPoint" are Filter ▸ Liquify… and Filter ▸ Vanishing Point…, items of their own too.
  */
-export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "noise";
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
@@ -137,6 +140,22 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "filterGallery",
     description:
       "Artistic, Brush Strokes, Distort, Sketch, Stylize and Texture effects — browse them on your picture, and stack as many as you like in one filter.",
+  },
+  {
+    kind: "liquify",
+    label: "Liquify",
+    hasDialog: true,
+    group: "liquify",
+    description:
+      "Push, pull, twirl, pucker and bloat any part of the layer with a brush, freeze what must stay, and reshape faces — eyes, nose, mouth, face shape — with sliders.",
+  },
+  {
+    kind: "vanishingPoint",
+    label: "Vanishing Point",
+    hasDialog: true,
+    group: "vanishingPoint",
+    description:
+      "Draw the perspective planes of a picture — walls, floors, the sides of a box — then clone, paint, move selections and paste pictures on them, in perspective, around corners.",
   },
   {
     kind: "addNoise",
@@ -268,6 +287,10 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return defaultCameraRaw(newSeed());
     case "filterGallery":
       return defaultFilterGallery(newSeed());
+    case "liquify":
+      return defaultLiquify();
+    case "vanishingPoint":
+      return defaultVanishingPoint();
   }
 };
 
@@ -316,6 +339,10 @@ export const settingsSummary = (s: FilterSettings): string => {
       return cameraRawLabel(s);
     case "filterGallery":
       return filterGalleryLabel(s);
+    case "liquify":
+      return liquifyLabel(s);
+    case "vanishingPoint":
+      return vanishingPointLabel(s);
   }
 };
 

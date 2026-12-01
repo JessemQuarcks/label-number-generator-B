@@ -550,6 +550,18 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
       onSelect: () => cmd.filterGallery(),
       disabled: none,
     },
+    {
+      label: "Liquify…",
+      shortcut: `${MOD}${SHIFT}X`,
+      onSelect: () => cmd.filter("liquify"),
+      disabled: none,
+    },
+    {
+      label: "Vanishing Point…",
+      shortcut: `${MOD}${ALT}V`,
+      onSelect: () => cmd.filter("vanishingPoint"),
+      disabled: none,
+    },
     sep,
     // Photoshop's folders in its order: the Filter Gallery's six among Blur and Noise.
     ...[...FILTER_GROUPS.map((g) => ({ ...g, gallery: false })), ...GALLERY_CATEGORIES.map((c) => ({ group: c.category, label: c.label, gallery: true }))]

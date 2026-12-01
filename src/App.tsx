@@ -37,6 +37,7 @@ import type { ToolId } from "./lib/tools";
 import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
 import { useAi } from "./lib/ai/useAi";
 import { cameraRawAi } from "./lib/cameraRawAi";
+import { liquifyFaceFinder } from "./lib/liquifyAi";
 import type { ColorMode } from "./types";
 import { colorModeLabel, colorModeOf, convertColorMode, enabledGalleryFilters, galleryAllowed } from "./lib/colorMode";
 import { useModelManager } from "./lib/ai/useModelManager";
@@ -1245,6 +1246,7 @@ function App() {
     },
     openMenu: (e, items, label) => openContextMenu(e, items, label),
     cameraRawAi: cameraRawAi(ai),
+    detectFaces: liquifyFaceFinder(ai),
     colors: { foreground: brush.color, background: brush.secondaryColor },
     setColorMode: (mode) => setColorMode(mode),
     settle: () => {
@@ -1523,6 +1525,9 @@ function App() {
         if (event.code === "KeyF" && event.altKey) return cmd.lastFilter(), true;
         // Filter ▸ Camera Raw Filter (Shift+Ctrl+A, as in Photoshop).
         if (event.code === "KeyA" && event.shiftKey && !event.altKey) return cmd.filter("cameraRaw"), true;
+        // Filter ▸ Liquify (Shift+Ctrl+X) and Filter ▸ Vanishing Point (Alt+Ctrl+V), as in Photoshop.
+        if (event.code === "KeyX" && event.shiftKey && !event.altKey) return cmd.filter("liquify"), true;
+        if (event.code === "KeyV" && event.altKey && !event.shiftKey) return cmd.filter("vanishingPoint"), true;
         if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
         if (lower === "z" && event.shiftKey) return redo(), true;
         if (lower === "z") return undo(), true;

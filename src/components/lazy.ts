@@ -7,6 +7,8 @@ import { lazyComponent } from "../lib/lazyComponent";
 export const BlurGallery = lazyComponent(() => import("./BlurGallery").then((m) => m.BlurGallery));
 export const CameraRaw = lazyComponent(() => import("./CameraRaw").then((m) => m.CameraRaw));
 export const FilterGallery = lazyComponent(() => import("./FilterGallery").then((m) => m.FilterGallery));
+export const Liquify = lazyComponent(() => import("./Liquify").then((m) => m.Liquify));
+export const VanishingPoint = lazyComponent(() => import("./VanishingPoint").then((m) => m.VanishingPoint));
 export const FilterDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.FilterDialog));
 export const SmartFilterBlendingDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.SmartFilterBlendingDialog));
 export const ConvertForFilterDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.ConvertForFilterDialog));

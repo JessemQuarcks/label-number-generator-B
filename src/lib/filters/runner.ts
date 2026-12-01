@@ -25,7 +25,10 @@ const inline = (job: FilterJob): Promise<Pixels> =>
     setTimeout(() => {
       // The engines are the worker's code; here they load only if it can't run.
       import("./stack")
-        .then(({ applyFilterStack }) => resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale, job.pad ?? 0)))
+        .then(async ({ applyFilterStack, prepareFilterStack }) => {
+          await prepareFilterStack(job.stack);
+          resolve(applyFilterStack(job.img, job.stack, job.mask, job.pxScale, job.pad ?? 0));
+        })
         .catch((error: unknown) => reject(error instanceof Error ? error : new Error(String(error))));
     }, 0);
   });

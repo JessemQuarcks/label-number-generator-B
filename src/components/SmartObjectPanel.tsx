@@ -148,6 +148,17 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             </Button>
           </div>
         </div>
+        <div role="group" aria-label="Add a Liquify or Vanishing Point filter" className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">Reshape</span>
+          <div className="flex flex-wrap gap-1">
+            <Button variant="ghost" onClick={() => actions.onAddFilter("liquify")} title={filterDef("liquify").description}>
+              <Icon name="plus" size={10} /> Liquify…
+            </Button>
+            <Button variant="ghost" onClick={() => actions.onAddFilter("vanishingPoint")} title={filterDef("vanishingPoint").description}>
+              <Icon name="plus" size={10} /> Vanishing Point…
+            </Button>
+          </div>
+        </div>
         {actions.onFilterGallery && (
           <div role="group" aria-label="Add a Filter Gallery filter" className="flex flex-col gap-1">
             <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">Filter Gallery</span>

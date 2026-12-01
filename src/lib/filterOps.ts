@@ -22,6 +22,7 @@ import type {
   SmartFilter,
   SmartObjectElement,
 } from "../types";
+import type { Pixels } from "./filters";
 import { filterReach } from "./filters";
 import { padPixels, touchesEdge } from "./filters/blur";
 import { runFilters } from "./filters/runner";
@@ -76,7 +77,7 @@ const fitBox = (fit: string, frameW: number, frameH: number, natW: number, natH:
 };
 
 /** The selection over a layer's own pixel grid (width × height of its bitmap). */
-const selectionOnPixels = (el: RasterElement | ImageElement, sel: Selection, width: number, height: number): Uint8ClampedArray => {
+export const selectionOnPixels = (el: RasterElement | ImageElement, sel: Selection, width: number, height: number): Uint8ClampedArray => {
   if (el.type === "raster") return selectionToMaskPixels(sel, el, { pxWidth: width, pxHeight: height }).data;
   // An image's bitmap sits in its frame by its fit: sample the frame mask through that.
   const frame = maskSize(el);
@@ -159,6 +160,47 @@ export const filterLayerPixels = async (
     pxWidth: out.width,
     pxHeight: out.height,
   };
+};
+
+/* -------------------------------------------------------------------------
+ * Liquify's backdrop
+ * ---------------------------------------------------------------------- */
+
+/**
+ * The box a layer's pixels fill squarely — or null where they don't: a layer
+ * turned, flipped, distorted or warped on the canvas, or an image fitted
+ * inside its frame rather than stretched to it.
+ */
+const pixelBox = (el: LabelElement): { x: number; y: number; width: number; height: number } | null => {
+  if (el.rotation || el.flipX || el.flipY || el.distort || el.warp) return null;
+  if (el.type === "smart" || el.type === "raster") return { x: el.x, y: el.y, width: el.width, height: el.height };
+  // An image's pixels cover its whole frame, of which a crop shows a part.
+  if (el.type === "image" && el.fit === "fill") return fullFrame(el);
+  return null;
+};
+
+/** Can the design's other layers be drawn over this layer's own pixels (Liquify ▸ Show Backdrop)? */
+export const backdropAvailable = (el: LabelElement): boolean => !!pixelBox(el);
+
+/**
+ * The design's other layers ("all"), or one of them, as they lie over
+ * `el`'s pixels — what Liquify's Show Backdrop draws behind or over the layer.
+ */
+export const backdropPixels = async (el: LabelElement, design: LabelDesign, number: number, use: string, width: number, height: number): Promise<Pixels | null> => {
+  const box = pixelBox(el);
+  if (!box) return null;
+  const others = design.elements.filter((e) => e.id !== el.id && (use === "all" || e.id === use));
+  const around: LabelDesign = {
+    ...design,
+    id: `backdrop-${el.id}`,
+    width: box.width,
+    height: box.height,
+    background: use === "all" ? design.background : "transparent",
+    border: { ...NO_BORDER },
+    elements: others.map((e) => ({ ...e, x: e.x - box.x, y: e.y - box.y }) as LabelElement),
+  };
+  await ensureSmartRenders(around, number);
+  return rasterizeDesign(around, { width, height, number });
 };
 
 /** The side, in pixels, of the preview square in the filter dialogs. */

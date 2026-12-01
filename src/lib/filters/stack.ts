@@ -24,6 +24,8 @@ import {
 import { blurGallery } from "./blurGallery";
 import { cameraRaw } from "./cameraRawRender";
 import { filterGallery } from "./filterGalleryRender";
+import { liquify } from "./liquifyEngine";
+import { prepareVanishingPoint, vanishingPoint } from "./vanishingPointRender";
 import type { StackEntry } from "./index";
 
 export interface FilterContext {
@@ -81,6 +83,11 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
     case "filterGallery":
       // Textures, cells and grain are laid out on the layer itself, not on any margin added around it.
       return filterGallery(img, s, pxScale, ctx.pad ?? 0);
+    case "liquify":
+      // The mesh lies on the layer itself, not on any margin added around it.
+      return liquify(img, s, ctx.pad ?? 0);
+    case "vanishingPoint":
+      return vanishingPoint(img, s, pxScale, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":
@@ -114,4 +121,13 @@ export const applyFilterStack = (
     cur = f.blendMode === "normal" && f.opacity >= 100 ? out : blendPixels(cur, out, f.blendMode, f.opacity, i + 1);
   });
   return mask && mask.length === img.width * img.height ? maskMix(img, cur, mask) : cur;
+};
+
+/**
+ * What a stack needs before it can run that can't be had on the spot: the
+ * pictures pasted into Vanishing Point are saved as files (data: URLs) and
+ * decoding one takes a moment. Call this, wait, then run the stack.
+ */
+export const prepareFilterStack = async (stack: StackEntry[]): Promise<void> => {
+  for (const f of stack) if (f.settings.kind === "vanishingPoint") await prepareVanishingPoint(f.settings);
 };

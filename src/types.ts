@@ -1487,9 +1487,250 @@ export type FilterSettings =
   // Filter ▸ Camera Raw Filter
   | CameraRawSettings
   // Filter ▸ Filter Gallery
-  | FilterGallerySettings;
+  | FilterGallerySettings
+  // Filter ▸ Liquify
+  | LiquifySettings
+  // Filter ▸ Vanishing Point
+  | VanishingPointSettings;
 
 export type FilterKind = FilterSettings["kind"];
+
+/* ---------- Filter ▸ Liquify ---------- */
+
+/** The tools down the left of the Liquify workspace, in Photoshop's order. */
+export type LiquifyTool =
+  | "forwardWarp"
+  | "reconstruct"
+  | "smooth"
+  | "twirl"
+  | "pucker"
+  | "bloat"
+  | "pushLeft"
+  | "freeze"
+  | "thaw"
+  | "face"
+  | "hand"
+  | "zoom";
+
+/**
+ * A grid of numbers over the layer, packed (see liquify.ts): the warp mesh
+ * holds two per node — how far, in fractions of the layer's width and
+ * height, the picture at that node is fetched from — and the freeze mask one.
+ */
+export interface LiquifyGrid {
+  cols: number;
+  rows: number;
+  data: string;
+}
+
+/** Brush Tool Options. */
+export interface LiquifyBrush {
+  /** Diameter in document pixels, 1–15000. */
+  size: number;
+  /** 0–100: how far the full effect reaches towards the brush's edge. */
+  density: number;
+  /** 1–100: how strongly a drag distorts. */
+  pressure: number;
+  /** 0–100: how fast a tool held still (Twirl, Pucker, Bloat, Reconstruct…) works. */
+  rate: number;
+  /** A pen's pressure scales Pressure. */
+  stylusPressure: boolean;
+  /** The layer's edges stay where they are. */
+  pinEdges: boolean;
+}
+
+/** Face-Aware Liquify's sliders, each −100…100. L and R are the eyes on the picture's left and right. */
+export interface LiquifyFaceAdjust {
+  eyeSizeL: number;
+  eyeSizeR: number;
+  eyeHeightL: number;
+  eyeHeightR: number;
+  eyeWidthL: number;
+  eyeWidthR: number;
+  eyeTiltL: number;
+  eyeTiltR: number;
+  eyeDistance: number;
+  noseHeight: number;
+  noseWidth: number;
+  smile: number;
+  upperLip: number;
+  lowerLip: number;
+  mouthWidth: number;
+  mouthHeight: number;
+  forehead: number;
+  chinHeight: number;
+  jawline: number;
+  faceWidth: number;
+}
+
+/** A face Liquify knows about: where it is, and what was changed on it. Positions are fractions of the layer. */
+export interface LiquifyFace {
+  id: string;
+  center: GalleryPoint;
+  /** The face's oval, as fractions of the layer's width and height. */
+  width: number;
+  height: number;
+  /** Degrees the face leans clockwise. */
+  angle: number;
+  leftEye: GalleryPoint;
+  rightEye: GalleryPoint;
+  nose: GalleryPoint;
+  mouth: GalleryPoint;
+  adjust: LiquifyFaceAdjust;
+}
+
+export interface LiquifySettings {
+  kind: "liquify";
+  /** What the brushes did; null when nothing is warped. */
+  mesh: LiquifyGrid | null;
+  /** Frozen areas (0–255 per node), kept so a re-opened smart filter still has them. */
+  freeze: LiquifyGrid | null;
+  faces: LiquifyFace[];
+  brush: LiquifyBrush;
+}
+
+/* ---------- Filter ▸ Vanishing Point ---------- */
+
+export type VpTool = "editPlane" | "createPlane" | "marquee" | "stamp" | "brush" | "transform" | "eyedropper" | "measure" | "hand" | "zoom";
+
+/** Heal: Off copies as is, Luminance takes on the brightness around, On the colour and shading too. */
+export type VpHeal = "off" | "luminance" | "on";
+
+/** x0, y0, x1, y1 on a surface. */
+export type VpRect = [number, number, number, number];
+
+export type VpQuad = [GalleryPoint, GalleryPoint, GalleryPoint, GalleryPoint];
+
+/** Top, right, bottom, left. */
+export type VpEdge = 0 | 1 | 2 | 3;
+
+/** A plane drawn with the Create Plane tool: four corners on the picture (fractions of the layer), clockwise from the top left. */
+export interface VpRootPlane {
+  id: string;
+  quad: VpQuad;
+  /** How much of the plane's surface it covers, once an edge has been stretched; unset: just the four corners. */
+  extent?: VpRect;
+}
+
+/** A plane torn off another's edge: hinged on that edge, `angle` degrees to it (180 lies flat). */
+export interface VpChildPlane {
+  id: string;
+  parent: string;
+  edge: VpEdge;
+  angle: number;
+  /** How far it reaches from the hinge, in surface pixels. */
+  length: number;
+  /** How much of the hinge it spans, if not the parent's whole edge. */
+  span?: [number, number];
+}
+
+export type VpPlane = VpRootPlane | VpChildPlane;
+
+/**
+ * Every edit is kept as what was done, on the surface of the planes it was
+ * done on — connected planes share one surface, unfolded flat — and replayed
+ * to draw the result. `group` is the id of the root plane of that surface.
+ */
+interface VpStroke {
+  id: string;
+  group: string;
+  /** x, y pairs along the stroke. */
+  points: number[];
+  diameter: number;
+  /** 0–100 */
+  hardness: number;
+  /** 0–100 */
+  opacity: number;
+  heal: VpHeal;
+  /** The marquee the stroke was confined to. */
+  clip?: VpRect;
+}
+
+export interface VpStampOp extends VpStroke {
+  type: "stamp";
+  srcGroup: string;
+  /** Source = stroke point + offset, on the source surface. */
+  offset: [number, number];
+}
+
+export interface VpBrushOp extends VpStroke {
+  type: "brush";
+  /** #rrggbb */
+  color: string;
+}
+
+/** Where a floating selection sits, and how it was transformed. */
+interface VpPlacement {
+  id: string;
+  group: string;
+  center: [number, number];
+  scaleX: number;
+  scaleY: number;
+  /** Degrees, on the surface. */
+  rotation: number;
+  /** Mirrored left–right. */
+  flip: boolean;
+  /** Mirrored top–bottom. */
+  flop: boolean;
+  feather: number;
+  opacity: number;
+  heal: VpHeal;
+}
+
+/** A marquee's contents copied somewhere else — or a marquee filled from somewhere else. */
+export interface VpFloatOp extends VpPlacement {
+  type: "float";
+  srcGroup: string;
+  srcRect: VpRect;
+}
+
+/** A pasted picture laid on a plane ("" = not on a plane yet: flat on the layer). */
+export interface VpPasteOp extends VpPlacement {
+  type: "paste";
+  image: string;
+  /** Its size on the surface before scaling. */
+  width: number;
+  height: number;
+}
+
+export type VpOp = VpStampOp | VpBrushOp | VpFloatOp | VpPasteOp;
+
+export interface VpImage {
+  id: string;
+  /** A data: URL. */
+  src: string;
+  width: number;
+  height: number;
+}
+
+export interface VpMeasure {
+  id: string;
+  group: string;
+  a: [number, number];
+  b: [number, number];
+}
+
+export interface VanishingPointSettings {
+  kind: "vanishingPoint";
+  /**
+   * The layer's size in document pixels when the planes were drawn. All
+   * geometry is worked out at this size and scaled to the layer, so the
+   * edits stay put when the layer is resized. 0: not set yet.
+   */
+  refWidth: number;
+  refHeight: number;
+  planes: VpPlane[];
+  ops: VpOp[];
+  images: VpImage[];
+  measures: VpMeasure[];
+  /** Grid spacing on the planes, in surface pixels. */
+  gridSize: number;
+  /** What one surface pixel measures, once a measurement's length has been typed in. */
+  measureScale: number;
+  /** Draw the grids / the measurements into the result. */
+  renderGrids: boolean;
+  renderMeasurements: boolean;
+}
 
 /* ---------- Filter ▸ Filter Gallery ---------- */
 

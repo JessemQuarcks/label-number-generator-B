@@ -21,8 +21,10 @@ import type {
   LabelDesign,
   LabelElement,
   LayerMask,
+  LiquifySettings,
   SmartFilter,
   SmartObjectElement,
+  VanishingPointSettings,
 } from "./types";
 import type { useDesigns } from "./lib/useDesigns";
 import type { Selection, SelectionMode } from "./lib/selection/mask";
@@ -31,13 +33,17 @@ import type { MenuEntry } from "./components/Menu";
 import type { Pixels } from "./lib/filters";
 import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters";
 import type { FilterTarget } from "./lib/filterOps";
-import { PREVIEW_SIZE, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
+import { PREVIEW_SIZE, backdropAvailable, backdropPixels, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer, selectionOnPixels } from "./lib/filterOps";
 import { fitPixels } from "./lib/filters/blur";
-import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, SmartFilterBlendingDialog } from "./components/lazy";
+import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, Liquify, SmartFilterBlendingDialog, VanishingPoint } from "./components/lazy";
 import type { CameraRawAi } from "./lib/filters/cameraRaw";
 import { defaultCameraRaw } from "./lib/filters/cameraRaw";
 import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
 import { defaultFilterGallery, newGalleryEffect } from "./lib/filters/filterGallery";
+import { defaultLiquify } from "./lib/filters/liquify";
+import { defaultVanishingPoint } from "./lib/filters/vanishingPoint";
+import type { FaceBox } from "./lib/liquifyAi";
+import { isEmptySelection } from "./lib/selection/mask";
 import { colorModeOf, filterGalleryAvailability, grayHex } from "./lib/colorMode";
 import {
   contentDesign,
@@ -89,6 +95,8 @@ export interface SmartFiltersDeps {
   settle: () => void;
   /** Camera Raw's AI masks (Subject, Sky, …), when the AI server can find them. */
   cameraRawAi?: CameraRawAi;
+  /** Liquify's face finder, when the AI server can look for faces. */
+  detectFaces?: (img: Pixels) => Promise<FaceBox[]>;
   /** The foreground and background colours (the toolbar's), which the Filter Gallery's Sketch filters draw with. */
   colors?: { foreground: string; background: string };
   /** Image ▸ Mode: change the design's colour mode (to RGB, when the Filter Gallery needs it). */
@@ -114,7 +122,20 @@ const isGallery = (s: FilterSettings | undefined): s is BlurGallerySettings => s
 const isCameraRaw = (s: FilterSettings | undefined): s is CameraRawSettings => s?.kind === "cameraRaw";
 const isFilterGallery = (s: FilterSettings | undefined): s is FilterGallerySettings => s?.kind === "filterGallery";
 /** Filters with a full-window workspace of their own, which previews there rather than on the canvas. */
-const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s) || isFilterGallery(s);
+const isLiquify = (s: FilterSettings | undefined): s is LiquifySettings => s?.kind === "liquify";
+const isVanishingPoint = (s: FilterSettings | undefined): s is VanishingPointSettings => s?.kind === "vanishingPoint";
+const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s) || isFilterGallery(s) || isLiquify(s) || isVanishingPoint(s);
+
+/** A mask (0–255, `w` × `h`) at another size, nearest pixel. */
+const resizeMask = (mask: Uint8ClampedArray, w: number, h: number, toW: number, toH: number): Uint8ClampedArray => {
+  if (w === toW && h === toH) return mask;
+  const out = new Uint8ClampedArray(toW * toH);
+  for (let y = 0; y < toH; y += 1) {
+    const sy = Math.min(h - 1, Math.floor(((y + 0.5) / toH) * h));
+    for (let x = 0; x < toW; x += 1) out[y * toW + x] = mask[sy * w + Math.min(w - 1, Math.floor(((x + 0.5) / toW) * w))];
+  }
+  return out;
+};
 
 interface BlendingSession {
   id: string;
@@ -161,6 +182,10 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   const lastSettings = useRef(new Map<FilterKind, FilterSettings>());
   /** The dialog's preview picture, and how many of its pixels make one document pixel. */
   const [sample, setSample] = useState<{ px: Pixels; scale: number; fit: boolean } | null>(null);
+  /** Liquify's Mask Options: the selection and the layer mask, the size of the sample. */
+  const [maskSources, setMaskSources] = useState<{ selection?: Uint8ClampedArray | null; layerMask?: Uint8ClampedArray | null }>({});
+  /** Which layer each workspace filter was last used on (Vanishing Point keeps a layer's planes). */
+  const lastLayer = useRef(new Map<FilterKind, string>());
   const [pixelPreview, setPixelPreview] = useState<{ id: string; patch: Partial<LabelElement> } | null>(null);
   const [busy, setBusy] = useState(false);
   /** The canvas preview of a pixel layer that is being filtered right now. */
@@ -283,6 +308,26 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       setSession({ id: el.id, target, mode: "add", draft: defaultCameraRaw(newSeed()), preview: true });
       return;
     }
+    if (kind === "liquify" && !given) {
+      // As in Photoshop, Liquify opens with nothing warped, and the brush as it was left.
+      const last = lastSettings.current.get("liquify");
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: { ...defaultLiquify(), ...(isLiquify(last) ? { brush: last.brush } : {}) }, preview: true });
+      return;
+    }
+    if (kind === "vanishingPoint" && !given) {
+      // As in Photoshop, a layer's planes are still there the next time — the edits are not. They come
+      // from a Vanishing Point smart filter already on the layer, or from the last one used on it.
+      const last = lastSettings.current.get("vanishingPoint");
+      const onLayer = isSmartObject(el) ? [...(el.filters ?? [])].reverse().find((f) => isVanishingPoint(f.settings) && f.settings.planes.length > 0)?.settings : undefined;
+      const from = isVanishingPoint(onLayer) ? onLayer : isVanishingPoint(last) && lastLayer.current.get("vanishingPoint") === el.id ? last : null;
+      const draft: VanishingPointSettings = from
+        ? { ...defaultVanishingPoint(), refWidth: from.refWidth, refHeight: from.refHeight, planes: from.planes, gridSize: from.gridSize, measureScale: from.measureScale }
+        : { ...defaultVanishingPoint(), ...(isVanishingPoint(last) ? { gridSize: last.gridSize } : {}) };
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft, preview: true });
+      return;
+    }
     const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
     // Each new filter with noise in it gets its own grain.
     const s = "seed" in base ? { ...base, seed: newSeed() } : base;
@@ -324,6 +369,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     if (!cur) return;
     const el = elementById(cur.id);
     if (!el) return;
+    lastLayer.current.set(s.kind, cur.id);
     if (cur.mode === "edit") {
       remember(s);
       designs.updateElement(
@@ -357,6 +403,20 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       if (!px) return setSample(null);
       if (isWorkspace(session.draft)) {
         const fit = fitPixels(px, GALLERY_SAMPLE_MAX);
+        if (isLiquify(session.draft)) {
+          // Mask Options can freeze from the selection or the layer mask: both, the size of the picture Liquify shows.
+          const { width: w, height: h } = fit.img;
+          let sel: Uint8ClampedArray | null = null;
+          if (selection && !isEmptySelection(selection)) {
+            if (isSmartObject(el)) {
+              const m = filterMaskFromSelection(el, selection);
+              sel = m ? await decodeToGray(m.src, w, h) : null;
+            } else if (el.type === "raster" || el.type === "image") sel = resizeMask(selectionOnPixels(el, selection, px.width, px.height), px.width, px.height, w, h);
+          }
+          const layerMask = el.mask?.src ? await decodeToGray(el.mask.src, w, h) : null;
+          if (!live) return;
+          setMaskSources({ selection: sel, layerMask });
+        }
         return setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       }
       // A blur depends on the whole layer (its centre, its average, what lies a
@@ -374,6 +434,18 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey]);
+
+  /** Liquify ▸ View Options ▸ Show Backdrop: the design's other layers over this layer's box. */
+  const backdrop = useMemo(() => {
+    const el = session && isLiquify(session.draft) ? elementById(session.id) : null;
+    if (!el || !sample || !backdropAvailable(el)) return undefined;
+    const { width, height } = sample.px;
+    return {
+      layers: design.elements.filter((e) => e.id !== el.id && e.visible).map((e) => ({ id: e.id, name: e.name })),
+      render: (use: string) => backdropPixels(el, design, number, use, width, height),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey, sample]);
 
   /** Smart filters beneath the one being edited (or all, when adding): the preview square applies them first. */
   const below = useMemo(() => {
@@ -746,6 +818,54 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           below={below}
           grayscale={grayscale}
           docColors={galleryColors()}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && isLiquify(session.draft) && (
+        <Liquify
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          maskSources={maskSources}
+          backdrop={backdrop}
+          detectFaces={deps.detectFaces}
+          lastMesh={(() => {
+            const last = lastSettings.current.get("liquify");
+            return isLiquify(last) && (last.mesh || last.faces.length) ? last : null;
+          })()}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && isVanishingPoint(session.draft) && (
+        <VanishingPoint
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched, and every edit can be changed later`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          color={deps.colors?.foreground}
           onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
           onOk={finishSession}
           onCancel={() => {
