@@ -165,11 +165,6 @@ export const AppearanceDialog = ({
           ]}
           onChange={(canvasBackdrop) => onWorkspace({ canvasBackdrop })}
         />
-        <Toggle
-          label="Show layer edges"
-          checked={workspace.showLayerEdges}
-          onChange={(showLayerEdges) => onWorkspace({ showLayerEdges })}
-        />
       </Row>
 
       <Row label="Panels & bars">

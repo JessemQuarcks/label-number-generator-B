@@ -90,3 +90,21 @@ export const normalizeRect = (a: { x: number; y: number }, b: { x: number; y: nu
   height: Math.abs(a.y - b.y),
 });
 
+
+/**
+ * A width or height edit on a layer whose two are linked: the other follows
+ * so the proportions hold. Unlinked, the patch passes through.
+ */
+export const linkedSize = (
+  el: { width: number; height: number; lockAspect?: boolean },
+  patch: { width: number } | { height: number },
+  max = Infinity
+): { width?: number; height?: number } => {
+  if (!el.lockAspect || el.width <= 0 || el.height <= 0) return patch;
+  let scale = "width" in patch ? patch.width / el.width : patch.height / el.height;
+  if (!(scale > 0)) return patch;
+  // Neither side may outgrow the limit; shrink both together if one would.
+  scale = Math.min(scale, max / el.width, max / el.height);
+  const fit = (v: number) => Math.max(MIN_ELEMENT_MM / 10, Math.round(v * scale * 10000) / 10000);
+  return { width: fit(el.width), height: fit(el.height) };
+};

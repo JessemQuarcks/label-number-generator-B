@@ -1,6 +1,6 @@
 import { memo, useId } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import type { Border, LabelDesign, LabelElement, SmartObjectElement, Typography } from "../types";
+import type { Border, LabelDesign, LabelElement, SmartObjectElement } from "../types";
 import { PX_PER_MM } from "../lib/units";
 import { contentDesign, findSource } from "../lib/smartObjects";
 import { registerDomRasterizer, useSmartRender } from "../lib/smartRender";
@@ -10,6 +10,7 @@ import { imageContentStyle } from "../lib/imageEdit";
 import { effectsToCss } from "../lib/effects";
 import { maskStyle } from "../lib/masks";
 import { ancestorChain, isEffectivelyVisible } from "../lib/layers";
+import { isPointText, typographyToCss } from "../lib/textLayout";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
 import type { LayerGroup, ShapeElement } from "../types";
 import { adjustmentFilter, fillLayerStyle, isAdjustmentLayer } from "../lib/adjustments";
@@ -39,25 +40,6 @@ const borderToCss = (border: Border): CSSProperties =>
         borderColor: border.color,
         borderRadius: mm(border.radius),
       };
-
-const typographyToCss = (t: Typography): CSSProperties => ({
-  fontFamily: t.fontFamily,
-  fontSize: `${t.fontSize}pt`,
-  fontWeight: t.fontWeight,
-  fontStyle: t.italic ? "italic" : "normal",
-  textDecoration: t.underline ? "underline" : "none",
-  color: t.color,
-  textAlign: t.align,
-  letterSpacing: `${t.letterSpacing}pt`,
-  lineHeight: t.lineHeight,
-  textTransform: t.textTransform,
-  justifyContent:
-    t.verticalAlign === "top"
-      ? "flex-start"
-      : t.verticalAlign === "bottom"
-        ? "flex-end"
-        : "center",
-});
 
 /**
  * A copy of a layer drawn beneath it as one of its effects (drop shadow or
@@ -298,8 +280,10 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
             ...typographyToCss(element.typography),
             display: "flex",
             flexDirection: "column",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
+            // Point text never wraps; paragraph text wraps inside its box.
+            ...(isPointText(element)
+              ? { whiteSpace: "pre" as const }
+              : { whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }),
           }}
         >
           <span>{text}</span>

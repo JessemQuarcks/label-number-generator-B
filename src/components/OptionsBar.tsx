@@ -31,6 +31,8 @@ import {
 import AlignControls from "./AlignControls";
 import type { AlignControlsProps } from "./AlignControls";
 import { Icon } from "./icons";
+import { linkedSize } from "../lib/geometry";
+import { MAX_SIZE_MM } from "../lib/storage";
 import type { CropSession } from "./Canvas";
 import { SHAPE_ICONS, SHAPES, shapeDef } from "../lib/shapes";
 import type { BrushSettings } from "../lib/brush";
@@ -527,6 +529,37 @@ const OptionsBar = ({
             />
             {el && (
               <>
+                <BarDivider />
+                <InlineNumber
+                  label="W"
+                  suffix="mm"
+                  value={Math.round(el.width * 100) / 100}
+                  min={0.1}
+                  max={MAX_SIZE_MM}
+                  step={0.5}
+                  onChange={(width) => onElementChange(el.id, linkedSize(el, { width }, MAX_SIZE_MM))}
+                />
+                <ToolButton
+                  size="sm"
+                  title={
+                    el.lockAspect
+                      ? "Width and height are linked: they scale together. Click to unlink"
+                      : "Link width and height so they scale together"
+                  }
+                  pressed={!!el.lockAspect}
+                  onClick={() => onElementChange(el.id, { lockAspect: el.lockAspect ? undefined : true })}
+                >
+                  <Icon name="link" size={13} />
+                </ToolButton>
+                <InlineNumber
+                  label="H"
+                  suffix="mm"
+                  value={Math.round(el.height * 100) / 100}
+                  min={0.1}
+                  max={MAX_SIZE_MM}
+                  step={0.5}
+                  onChange={(height) => onElementChange(el.id, linkedSize(el, { height }, MAX_SIZE_MM))}
+                />
                 <BarDivider />
                 <MoreButton onClick={() => onOpenProperties("fill")} />
               </>

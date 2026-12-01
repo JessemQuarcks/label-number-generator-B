@@ -22,6 +22,7 @@ export type IconName =
   | "adjust"
   | "smart"
   | "filter"
+  | "link"
   | "move"
   | "hand"
   | "zoom"
@@ -301,6 +302,7 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   filter: <path d="M2 3h12l-4.5 5.5V13l-3 1.5V8.5z" />,
+  link: <path d="M6.3 9.7l3.4-3.4 M7.2 4.6l1-1a2.6 2.6 0 013.7 3.7l-1 1 M8.8 11.4l-1 1a2.6 2.6 0 01-3.7-3.7l1-1" />,
   server: (
     <>
       <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />

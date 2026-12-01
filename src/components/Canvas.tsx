@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageCrop, ImageElement, LabelDesign, LabelElement, RasterElement } from "../types";
 import Label from "./Label";
 import { PX_PER_MM, round } from "../lib/units";
+import { isPointText } from "../lib/textLayout";
 import type { ToolId } from "../lib/tools";
 import type { SelectMode } from "../lib/useDesigns";
 import type { CanvasBackdrop } from "../lib/workspace";
@@ -81,7 +82,6 @@ interface CanvasProps {
   fontsReady: boolean;
   /** The effective tool — Hand while Space is held. */
   tool: ToolId;
-  showLayerEdges: boolean;
   backdrop: CanvasBackdrop;
   viewportRef: React.RefObject<HTMLDivElement>;
   crop: CropSession | null;
@@ -92,6 +92,8 @@ interface CanvasProps {
   onPatch: (patches: Record<string, Partial<LabelElement>>, key: string) => void;
   /** A draw tool finished: `rect` is the drawn box, or null for a plain click. */
   onCreate: (type: CreatableType, rect: Rect | null, at: { x: number; y: number }) => void;
+  /** The layer a draw tool would make in `rect`, shown live while it is dragged out. */
+  makeDraft?: (type: CreatableType, rect: Rect) => LabelElement | null;
   /** Double-click, or a text-tool click on existing text. */
   onEditElement: (id: string) => void;
   onStartCrop: (id: string) => void;
@@ -205,7 +207,6 @@ const Canvas = ({
   snap,
   fontsReady,
   tool,
-  showLayerEdges,
   backdrop,
   viewportRef,
   crop,
@@ -214,6 +215,7 @@ const Canvas = ({
   onSetSelection,
   onPatch,
   onCreate,
+  makeDraft,
   onEditElement,
   onStartCrop,
   onZoomStep,
@@ -233,9 +235,8 @@ const Canvas = ({
   onRemoveStroke,
 }: CanvasProps) => {
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<Rect | null>(null);
-  const [drawing, setDrawing] = useState<Rect | null>(null);
+  const [drawing, setDrawing] = useState<{ type: CreatableType; rect: Rect } | null>(null);
   const [panning, setPanning] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [paint, setPaint] = useState<PaintSession | null>(null);
@@ -366,7 +367,6 @@ const Canvas = ({
         ) {
           return;
         }
-        if (!moved) setDragging(primaryId);
         moved = true;
         const point = pointToMm(e.clientX, e.clientY);
         let dx = point.x - start.x;
@@ -385,10 +385,7 @@ const Canvas = ({
         });
         onPatch(patches, key);
       },
-      () => {
-        setDragging(null);
-        onEnd?.(moved);
-      }
+      () => onEnd?.(moved)
     );
   };
 
@@ -458,7 +455,10 @@ const Canvas = ({
         const point = pointToMm(e.clientX, e.clientY);
         // Images keep their proportions from a corner by default; Shift
         // flips that, for every layer type.
-        const keepAspect = (element.type === "image" && corner) !== e.shiftKey;
+        // Linked width and height do the same from any handle. Point
+        // text always scales as a whole: its box follows the type.
+        const keepAspect =
+          isPointText(element) || (element.lockAspect || (element.type === "image" && corner)) !== e.shiftKey;
         const box = resizeBox(origin, handle.hx, handle.hy, point.x - start.x, point.y - start.y, {
           keepAspect,
           fromCenter: e.altKey,
@@ -850,7 +850,7 @@ const Canvas = ({
         const rect = normalizeRect(start, pointToMm(e.clientX, e.clientY));
         setMarquee(rect);
         const hits = latest.current.design.elements
-          .filter((el) => el.visible && intersects(rect, el))
+          .filter((el) => isEffectivelyVisible(el, latest.current.design.groups) && intersects(rect, el))
           .map((el) => el.id);
         onSetSelection([...new Set([...base, ...hits])]);
       },
@@ -868,21 +868,23 @@ const Canvas = ({
         if (Math.hypot(e.clientX - startClient.x, e.clientY - startClient.y) < DRAG_THRESHOLD_PX) return;
         let end = pointToMm(e.clientX, e.clientY);
         if (e.shiftKey) {
-          // Shift draws a square from the starting corner.
+          // Shift keeps width and height equal: a square, a circle.
           const size = Math.max(Math.abs(end.x - start.x), Math.abs(end.y - start.y));
           end = {
             x: start.x + Math.sign(end.x - start.x || 1) * size,
             y: start.y + Math.sign(end.y - start.y || 1) * size,
           };
         }
-        const r = normalizeRect(start, end);
+        // Alt draws outwards from the starting point instead of from a corner.
+        const origin = e.altKey ? { x: 2 * start.x - end.x, y: 2 * start.y - end.y } : start;
+        const r = normalizeRect(origin, end);
         rect = {
           x: snapTo(r.x, s),
           y: snapTo(r.y, s),
           width: Math.max(MIN_ELEMENT_MM, snapTo(r.width, s)),
           height: Math.max(MIN_ELEMENT_MM, snapTo(r.height, s)),
         };
-        setDrawing(rect);
+        setDrawing({ type, rect });
       },
       () => {
         setDrawing(null);
@@ -1064,16 +1066,19 @@ const Canvas = ({
   // instead, so the committed version must not draw underneath it.
   // Likewise a pixel layer being painted shows through the live canvas.
   const hiddenId = crop?.id ?? (paint && !paint.mask ? paint.id : null);
-  const renderDesign = useMemo(
-    () =>
-      hiddenId
-        ? {
-            ...design,
-            elements: design.elements.map((e) => (e.id === hiddenId ? { ...e, visible: false } : e)),
-          }
-        : design,
-    [design, hiddenId]
+  // A shape being dragged out is drawn for real, as the layer it will become.
+  const draft = useMemo(
+    () => (drawing?.type === "shape" ? makeDraft?.("shape", drawing.rect) ?? null : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- makeDraft is a fresh closure every render
+    [drawing]
   );
+  const renderDesign = useMemo(() => {
+    if (!hiddenId && !draft) return design;
+    const elements = hiddenId
+      ? design.elements.map((e) => (e.id === hiddenId ? { ...e, visible: false } : e))
+      : design.elements;
+    return { ...design, elements: draft ? [...elements, draft] : elements };
+  }, [design, hiddenId, draft]);
 
   const px = (mm: number) => mm * PX_PER_MM * scale;
   const gridPx = PX_PER_MM * 5 * scale; // a 5mm grid
@@ -1082,7 +1087,7 @@ const Canvas = ({
   const single = expandedIds.length === 1 && selectedIds.length === 1 ? expandedIds[0] : null;
   const selectionBox =
     !single && expandedIds.length > 0
-      ? boundsOf(design.elements.filter((e) => expandedIds.includes(e.id)))
+      ? boundsOf(design.elements.filter((e) => expandedIds.includes(e.id) && isEffectivelyVisible(e, design.groups)))
       : null;
   const paintElement = paint ? design.elements.find((e) => e.id === paint.id) : undefined;
   const cropElement =
@@ -1091,11 +1096,9 @@ const Canvas = ({
   const viewportCursor = panning
     ? "grabbing"
     : transform && tool === "move"
-      ? frameHover === "inside" && transform.mode !== "warp"
-        ? "move"
-        : frameHover === "outside" && rotatesOutside(transform)
-          ? ROTATE_CURSOR
-          : "default"
+      ? frameHover === "outside" && rotatesOutside(transform)
+        ? ROTATE_CURSOR
+        : "default"
       : selection.busy && isSelectionTool(tool)
         ? "progress"
         : TOOL_CURSOR[tool] ?? "default";
@@ -1103,7 +1106,9 @@ const Canvas = ({
   // Selection chrome: hidden while painting, cropping or transforming, or when switched off.
   const showChrome = moveOptions.showTransformControls && !transform && !PIXEL_TOOLS.includes(tool);
   const selectedElements = showChrome
-    ? design.elements.filter((e) => expandedIds.includes(e.id) && e.id !== crop?.id)
+    ? design.elements.filter(
+        (e) => expandedIds.includes(e.id) && e.id !== crop?.id && isEffectivelyVisible(e, design.groups)
+      )
     : [];
   // With auto-select off, hovering a layer means nothing, so it gets no highlight.
   const hoverHighlight = !(tool === "move" && !moveOptions.autoSelect) && !transform;
@@ -1191,8 +1196,17 @@ const Canvas = ({
           {/* Interaction layer, in screen pixels so handles stay a usable size. */}
           <div className="absolute inset-0">
             {design.elements.map((element) => {
+              // A layer that is switched off (or sits in a hidden group) has no
+              // presence on the canvas: nothing to click, hover or drag.
+              if (!isEffectivelyVisible(element, design.groups)) return null;
               const isSelected = expandedIds.includes(element.id);
               const isCropping = crop?.id === element.id;
+              // The Move tool resizes any layer; the Text tool can come back to a
+              // paragraph's box and adjust it.
+              const boxHandles =
+                tool === "move"
+                  ? showChrome
+                  : tool === "text" && element.type === "text" && !isPointText(element) && !transform;
               // Pixel layers are hit-tested by their painted pixels instead,
               // so a full-label layer never blocks the layers beneath it.
               const passThrough =
@@ -1236,15 +1250,14 @@ const Canvas = ({
                       }
                     }}
                     className={`layer-hit absolute inset-0 transition-[outline-color,background-color] ${
-                      showLayerEdges ? "layer-hit-edges" : ""
-                    } ${hoverHighlight ? "layer-hit-hover" : ""}`}
+                      hoverHighlight ? "layer-hit-hover" : ""
+                    }`}
                     style={{
                       pointerEvents: passThrough ? "none" : "auto",
+                      // The Move tool keeps the ordinary arrow, over a layer or not.
                       cursor:
                         tool === "move"
-                          ? dragging === element.id
-                            ? "grabbing"
-                            : "move"
+                          ? "default"
                           : tool === "crop"
                             ? element.type === "image"
                               ? "crosshair"
@@ -1254,14 +1267,12 @@ const Canvas = ({
                       // follows skew, perspective and warp and never tints the art.
                       outline: isCropping || PIXEL_TOOLS.includes(tool) ? "none" : undefined,
                       background: "transparent",
-                      opacity: element.visible ? 1 : 0.4,
                     }}
                   />
 
                   {single === element.id &&
-                    tool === "move" &&
+                    boxHandles &&
                     !crop &&
-                    showChrome &&
                     // Box handles cannot follow a distorted or warped shape; Free Transform can.
                     !hasDistort(element) &&
                     !hasWarp(element) &&
@@ -1308,7 +1319,7 @@ const Canvas = ({
               <div
                 role="group"
                 aria-label="Selection bounds"
-                className="pointer-events-none absolute outline-dashed outline-1 outline-[var(--accent)]"
+                className="pointer-events-none absolute outline outline-1 outline-[var(--accent)]"
                 style={{
                   left: px(selectionBox.x),
                   top: px(selectionBox.y),
@@ -1405,16 +1416,18 @@ const Canvas = ({
             {drawing && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute border border-dashed border-[var(--accent)]"
+                data-drawing={drawing.type}
+                // A shape shows itself as it is drawn; a text area has only its frame to show.
+                className={`pointer-events-none absolute ${draft ? "" : "border border-[var(--accent)]"}`}
                 style={{
-                  left: px(drawing.x),
-                  top: px(drawing.y),
-                  width: px(drawing.width),
-                  height: px(drawing.height),
+                  left: px(drawing.rect.x),
+                  top: px(drawing.rect.y),
+                  width: px(drawing.rect.width),
+                  height: px(drawing.rect.height),
                 }}
               >
                 <span className="absolute -bottom-5 left-0 whitespace-nowrap rounded bg-[var(--accent)] px-1 text-[10px] text-[var(--accent-text)]">
-                  {round(drawing.width, 1)} × {round(drawing.height, 1)} mm
+                  {round(drawing.rect.width, 1)} × {round(drawing.rect.height, 1)} mm
                 </span>
               </div>
             )}

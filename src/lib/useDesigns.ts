@@ -21,14 +21,18 @@ import {
   saveState,
 } from "./storage";
 import { newId } from "./units";
+import { fitPointText } from "./textLayout";
 import type { DropPosition, LayerState } from "./layers";
 import {
+  ancestorChain,
+  ancestorsOfItem,
   arrangeItems,
   deleteItems,
   duplicateItems,
   expandSelection,
   groupItems,
   isGroupId,
+  membersOf,
   moveItems,
   stepItem,
   ungroup,
@@ -286,7 +290,9 @@ export const useDesigns = (scratch?: ScratchStore) => {
       const at = Date.now();
       setState((prev) => {
         // Stamped on every change, for "last edited" on the Home screen.
-        const designs = prev.designs.map((d) => (d.id === prev.activeId ? { ...updater(d), updatedAt: at } : d));
+        const designs = prev.designs.map((d) =>
+          d.id === prev.activeId ? { ...fitPointText(d, updater(d)), updatedAt: at } : d
+        );
         const active = designs.find((d) => d.id === prev.activeId);
         // Editing a smart object's contents: the change reaches the document
         // (and every instance) at once, in the same undo step.
@@ -740,6 +746,78 @@ export const useDesigns = (scratch?: ScratchStore) => {
     [updateActive]
   );
 
+  /** Show or hide several layers or groups at once; calls sharing `key` are one undo step. */
+  const setVisibility = useCallback(
+    (ids: string[], visible: boolean, key = `visible:${Date.now()}`) =>
+      updateActive(
+        (design) => ({
+          ...design,
+          elements: design.elements.map((e) => (ids.includes(e.id) && e.visible !== visible ? { ...e, visible } : e)),
+          ...(design.groups
+            ? { groups: design.groups.map((g) => (ids.includes(g.id) && g.visible !== visible ? { ...g, visible } : g)) }
+            : {}),
+        }),
+        key
+      ),
+    [updateActive]
+  );
+
+  /** What was showing before the last solo, so soloing again puts it back. */
+  const soloMemo = useRef<{ designId: string; id: string; shown: Record<string, boolean> } | null>(null);
+
+  /**
+   * Alt-click an eye: show only that layer (or group), hiding everything
+   * else. Doing it again restores what was showing before.
+   */
+  const soloVisible = useCallback(
+    (id: string) => {
+      const d = activeDesign;
+      if (!d) return;
+      const groups = d.groups ?? [];
+      const layers: LayerState = { elements: d.elements, groups };
+      const group = isGroupId(id, groups);
+      if (!group && !d.elements.some((e) => e.id === id)) return;
+      // A soloed group keeps its contents as they were; a soloed layer shows.
+      const inside = new Set(group ? membersOf(id, layers) : []);
+      const insideGroups = new Set(groups.filter((g) => ancestorChain(g.parentId, groups).includes(id)).map((g) => g.id));
+      const open = new Set([id, ...ancestorsOfItem(id, layers)]);
+      const target: Record<string, boolean> = {};
+      for (const e of d.elements) target[e.id] = e.id === id ? true : inside.has(e.id) ? e.visible : false;
+      for (const g of groups) target[g.id] = open.has(g.id) ? true : insideGroups.has(g.id) ? g.visible : false;
+      const current: Record<string, boolean> = {};
+      for (const item of [...d.elements, ...groups]) current[item.id] = item.visible;
+
+      const soloed = Object.keys(target).every((k) => target[k] === current[k]);
+      const memo = soloMemo.current;
+      let shown = target;
+      if (soloed) {
+        // Already alone: bring back what the solo hid (or, with nothing remembered, everything).
+        const saved = memo && memo.designId === d.id && memo.id === id ? memo.shown : {};
+        shown = Object.fromEntries(Object.keys(current).map((k) => [k, saved[k] ?? true]));
+        soloMemo.current = null;
+      } else {
+        soloMemo.current = { designId: d.id, id, shown: current };
+      }
+      updateActive(
+        (design) => ({
+          ...design,
+          elements: design.elements.map((e) =>
+            shown[e.id] !== undefined && shown[e.id] !== e.visible ? { ...e, visible: shown[e.id] } : e
+          ),
+          ...(design.groups
+            ? {
+                groups: design.groups.map((g) =>
+                  shown[g.id] !== undefined && shown[g.id] !== g.visible ? { ...g, visible: shown[g.id] } : g
+                ),
+              }
+            : {}),
+        }),
+        `solo:${id}:${Date.now()}`
+      );
+    },
+    [activeDesign, updateActive]
+  );
+
   const selectDesign = useCallback((id: string) => {
     setState((prev) => ({ ...prev, activeId: id }));
     setSelectedIds([]);
@@ -892,6 +970,8 @@ export const useDesigns = (scratch?: ScratchStore) => {
     reorderElement,
     arrangeElements,
     toggleVisible,
+    setVisibility,
+    soloVisible,
     selectDesign,
     addDesign,
     duplicateDesign,

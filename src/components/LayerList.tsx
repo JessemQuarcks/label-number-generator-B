@@ -43,6 +43,10 @@ export interface LayerListProps {
   selectedIds: string[];
   onSelectIds: (ids: string[]) => void;
   onToggleVisible: (id: string) => void;
+  /** Show or hide rows; calls sharing `key` (one drag down the eyes) are one undo step. */
+  onSetVisible?: (ids: string[], visible: boolean, key: string) => void;
+  /** Alt-click an eye: show only that layer or group; again to restore. */
+  onSoloVisible?: (id: string) => void;
   onToggleCollapse: (groupId: string) => void;
   onRename: (id: string, name: string) => void;
   onMove: (ids: string[], targetId: string, position: DropPosition) => void;
@@ -131,6 +135,8 @@ const LayerList = ({
   selectedIds,
   onSelectIds,
   onToggleVisible,
+  onSetVisible,
+  onSoloVisible,
   onToggleCollapse,
   onRename,
   onMove,
@@ -164,6 +170,8 @@ const LayerList = ({
   const dragging = useRef<string[] | null>(null);
   const draggingFilter = useRef<{ elementId: string; filterId: string } | null>(null);
   const anchor = useRef<string | null>(null);
+  /** A press on an eye that may be dragged down the column: the state it paints, and the undo key. */
+  const eyePaint = useRef<{ visible: boolean; key: string } | null>(null);
 
   const filtering = filters.length > 0;
   const rows: PanelRow[] = useMemo(() => {
@@ -200,6 +208,11 @@ const LayerList = ({
       : {
           draggable: renaming !== id,
           onDragStart: (e: React.DragEvent) => {
+            // A drag that began on an eye paints visibility; it never moves the row.
+            if (eyePaint.current) {
+              e.preventDefault();
+              return;
+            }
             // Dragging a selected row carries the whole selection along.
             dragging.current = selectedIds.includes(id) ? selectedIds : [id];
             if (!selectedIds.includes(id)) onSelectIds([id]);
@@ -267,11 +280,52 @@ const LayerList = ({
   const eye = (id: string, name: string, visible: boolean, dim: boolean) => (
     <button
       type="button"
-      title={visible ? `Hide ${name}` : `Show ${name}`}
+      title={`${visible ? `Hide ${name}` : `Show ${name}`} · drag across eyes to switch several · Alt-click to show only this`}
       aria-label={visible ? `Hide ${name}` : `Show ${name}`}
+      draggable={false}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        if (e.altKey && onSoloVisible) {
+          onSoloVisible(id);
+          return;
+        }
+        if (!onSetVisible) {
+          onToggleVisible(id);
+          return;
+        }
+        // Like Photoshop: the press flips this eye, and dragging on over
+        // other eyes gives them the same state.
+        const paint = { visible: !visible, key: `visible:paint:${Date.now()}` };
+        eyePaint.current = paint;
+        onSetVisible([id], paint.visible, paint.key);
+        const end = () => {
+          window.removeEventListener("pointerup", end);
+          window.removeEventListener("pointercancel", end);
+          // After this tick, so a dragstart the same release might raise is still refused.
+          window.setTimeout(() => {
+            if (eyePaint.current === paint) eyePaint.current = null;
+          }, 0);
+        };
+        window.addEventListener("pointerup", end);
+        window.addEventListener("pointercancel", end);
+      }}
+      onPointerEnter={(e) => {
+        const paint = eyePaint.current;
+        if (!paint) return;
+        // The button was let go somewhere that never told us.
+        if (!(e.buttons & 1)) {
+          eyePaint.current = null;
+          return;
+        }
+        if (visible !== paint.visible) onSetVisible?.([id], paint.visible, paint.key);
+      }}
       onClick={(e) => {
         e.stopPropagation();
-        onToggleVisible(id);
+        // The pointer press already acted; only keyboard and assistive clicks land here.
+        if (e.detail !== 0) return;
+        if (e.altKey && onSoloVisible) onSoloVisible(id);
+        else onToggleVisible(id);
       }}
       className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--text-faint)] transition-colors hover:text-[var(--text)] ${
         dim ? "opacity-40" : ""

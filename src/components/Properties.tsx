@@ -33,6 +33,7 @@ import { FONT_OPTIONS, FONT_WEIGHTS } from "../lib/fonts";
 import { fromMm, round, stepFor, toMm } from "../lib/units";
 import { isFamilyAvailable, splitStack } from "../lib/fontAvailability";
 import { MAX_SIZE_MM } from "../lib/storage";
+import { linkedSize } from "../lib/geometry";
 import { isCropped } from "../lib/imageEdit";
 import { supportsEffects } from "../lib/effects";
 import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_ICONS, SHAPES } from "../lib/shapes";
@@ -547,14 +548,29 @@ const Properties = ({
               label="Width"
               mmValue={selected.width}
               unit={unit}
-              onChange={(width) => onElementChange(selected.id, { width })}
+              onChange={(width) => onElementChange(selected.id, linkedSize(selected, { width }, MAX_SIZE_MM))}
             />
             <SizeInput
               label="Height"
               mmValue={selected.height}
               unit={unit}
-              onChange={(height) => onElementChange(selected.id, { height })}
+              onChange={(height) => onElementChange(selected.id, linkedSize(selected, { height }, MAX_SIZE_MM))}
             />
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-[var(--text-dim)]">Link width &amp; height</span>
+            <ToolButton
+              size="sm"
+              title={
+                selected.lockAspect
+                  ? "Width and height are linked: they scale together. Click to unlink"
+                  : "Link width and height so they scale together"
+              }
+              pressed={!!selected.lockAspect}
+              onClick={() => onElementChange(selected.id, { lockAspect: selected.lockAspect ? undefined : true })}
+            >
+              <Icon name="link" />
+            </ToolButton>
           </div>
           <NumberInput
             label="Rotation"
@@ -641,6 +657,17 @@ const Properties = ({
             value={selected.text}
             hint="Line breaks are preserved."
             onChange={(text) => onElementChange(selected.id, { text })}
+          />
+          <SegmentedControl
+            label="Text box"
+            value={selected.textMode === "point" ? ("point" as const) : ("paragraph" as const)}
+            options={[
+              { label: "Point", value: "point" as const, title: "No box: the text runs as long as it likes and only breaks where you press Enter" },
+              { label: "Paragraph", value: "paragraph" as const, title: "The text wraps inside a box you can resize" },
+            ]}
+            onChange={(mode) =>
+              onElementChange(selected.id, { textMode: mode === "point" ? "point" : undefined } as Partial<LabelElement>)
+            }
           />
         </div>
       );

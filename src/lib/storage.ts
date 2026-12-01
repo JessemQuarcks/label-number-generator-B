@@ -552,6 +552,7 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
     // Transform fields are only written when set, so plain layers round-trip unchanged.
     ...(value.flipX === true ? { flipX: true } : {}),
     ...(value.flipY === true ? { flipY: true } : {}),
+    ...(value.lockAspect === true ? { lockAspect: true } : {}),
     ...(() => {
       const distort = normalizeDistort(value.distort);
       return distort ? { distort } : {};
@@ -569,6 +570,7 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
         type: "text",
         text: asString(value.text, "", 5000),
         typography: normalizeTypography(value.typography),
+        ...(value.textMode === "point" ? { textMode: "point" as const } : {}),
       };
     case "number":
       return {

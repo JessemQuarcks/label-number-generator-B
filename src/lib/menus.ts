@@ -99,7 +99,6 @@ export interface MenuCommands {
   actualSize: () => void;
   toggleGrid: () => void;
   toggleSnap: () => void;
-  toggleEdges: () => void;
   toggleFocus: () => void;
   togglePanel: (id: PanelId) => void;
   toggleBar: (key: BarKey) => void;
@@ -813,7 +812,6 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         sep,
         { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
         { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
-        { label: "Layer edges", checked: ws.showLayerEdges, onSelect: cmd.toggleEdges },
         sep,
         { label: "Hide all panels", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
       ],

@@ -128,7 +128,6 @@ export interface WorkspacePrefs {
   showTabs: boolean;
   showStatusBar: boolean;
   /** Dashed outlines around every layer on the canvas. */
-  showLayerEdges: boolean;
   /** Hide every panel at once, for a distraction-free canvas. */
   focusMode: boolean;
   canvasBackdrop: CanvasBackdrop;
@@ -201,7 +200,6 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   showOptionsBar: true,
   showTabs: true,
   showStatusBar: true,
-  showLayerEdges: true,
   focusMode: false,
   canvasBackdrop: "default",
   corners: "default",
@@ -283,7 +281,6 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     showOptionsBar: asBoolean(value.showOptionsBar, base.showOptionsBar),
     showTabs: asBoolean(value.showTabs, base.showTabs),
     showStatusBar: asBoolean(value.showStatusBar, base.showStatusBar),
-    showLayerEdges: asBoolean(value.showLayerEdges, base.showLayerEdges),
     focusMode: asBoolean(value.focusMode, base.focusMode),
     canvasBackdrop: asEnum(
       value.canvasBackdrop,

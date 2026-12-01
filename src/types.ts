@@ -82,6 +82,11 @@ export interface ElementBase {
   flipX?: boolean;
   flipY?: boolean;
   /**
+   * Width and height are linked: changing one scales the other to match, in
+   * the panels and from the canvas handles. Optional: unset means free.
+   */
+  lockAspect?: boolean;
+  /**
    * Skew, distort and perspective (Free Transform). Where the box's four
    * corners land — top-left, top-right, bottom-right, bottom-left — as
    * [x0, y0, x1, y1, x2, y2, x3, y3] in FRACTIONS of the box, before
@@ -688,6 +693,12 @@ export interface TextElement extends ElementBase {
   type: "text";
   text: string;
   typography: Typography;
+  /**
+   * "point": placed with a click, as in Photoshop — the text never wraps and
+   * the box simply follows it. Unset is paragraph text: it wraps inside the
+   * box, which can be resized at any time.
+   */
+  textMode?: "point";
 }
 
 /** The serial number that increments once per printed label. */

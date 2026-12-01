@@ -204,10 +204,6 @@ input[type="number"] {
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
-/* Layer edges: faint until hovered, so a busy label stays readable. */
-.layer-hit-edges {
-  outline: 1px dashed rgba(148, 163, 184, 0.45);
-}
 /* Hovering a layer previews what a click would pick (only when clicks pick layers). */
 .layer-hit-hover:hover {
   outline: 1px solid var(--accent);

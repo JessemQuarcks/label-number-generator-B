@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ImageElement, LabelElement, NumberElement } from "./types";
+import type { ImageElement, LabelElement, NumberElement, TextElement } from "./types";
+import { measurePointText } from "./lib/textLayout";
 import { Button, NumberInput, PrintSheet } from "./components";
 import Canvas from "./components/Canvas";
 import type { CreatableType, CropSession, PaintTarget } from "./components/Canvas";
@@ -184,6 +185,8 @@ function App() {
     reorderElement,
     arrangeElements,
     toggleVisible,
+    setVisibility,
+    soloVisible,
     selectDesign,
     addDesign,
     duplicateDesign,
@@ -650,7 +653,8 @@ function App() {
    * ------------------------------------------------------------------ */
 
   /** A new layer styled from the tool defaults, at `rect` or centred on `at`. */
-  const createLayer = (type: CreatableType, rect: Rect | null, at?: { x: number; y: number }) => {
+  /** A fresh layer of `type` and the tool defaults that style it. */
+  const styledLayer = (type: CreatableType) => {
     const d = ws.toolDefaults;
     const base = createElement(type, activeDesign);
     let overrides: Partial<LabelElement> = {};
@@ -674,12 +678,37 @@ function App() {
         ...(d.shape.kind === "star" || d.shape.kind === "burst" ? { innerRadius: d.shape.innerRadius } : {}),
       } as Partial<LabelElement>;
     }
-    const box = rect ?? {
+    return { base, overrides };
+  };
+
+  /** What a draw tool is dragging out, for the canvas to show while it is drawn. */
+  const makeDraft = (type: CreatableType, rect: Rect): LabelElement => {
+    const { base, overrides } = styledLayer(type);
+    return { ...base, ...overrides, ...rect, id: "draft" } as LabelElement;
+  };
+
+  /** A new layer styled from the tool defaults, at `rect` or centred on `at`. */
+  const createLayer = (type: CreatableType, rect: Rect | null, at?: { x: number; y: number }) => {
+    const styled = styledLayer(type);
+    const { base } = styled;
+    let { overrides } = styled;
+    let box = rect ?? {
       width: base.width,
       height: base.height,
       x: at ? at.x - base.width / 2 : base.x,
       y: at ? at.y - base.height / 2 : base.y,
     };
+    if (type === "text" && !rect && at) {
+      // A click with the Text tool starts point text, as in Photoshop: no
+      // box to fill, it just runs on from where you clicked.
+      const typography = { ...(overrides as Partial<TextElement>).typography!, verticalAlign: "top" as const };
+      overrides = { typography, textMode: "point" } as Partial<LabelElement>;
+      const size = measurePointText((base as TextElement).text, typography);
+      if (size) {
+        const x = typography.align === "center" ? at.x - size.width / 2 : typography.align === "right" ? at.x - size.width : at.x;
+        box = { x, y: at.y - size.height / 2, ...size };
+      }
+    }
     const id = addElement(type, { ...overrides, ...box });
     if (!id) {
       notify("error", "This design has reached its layer limit.");
@@ -1318,7 +1347,6 @@ function App() {
     actualSize: () => zoomTo(1),
     toggleGrid: () => setShowGrid((g) => !g),
     toggleSnap: () => setSnap((s) => !s),
-    toggleEdges: () => updateWs((p) => ({ showLayerEdges: !p.showLayerEdges })),
     toggleFocus: () => updateWs((p) => ({ focusMode: !p.focusMode })),
     togglePanel,
     toggleBar: (key) => updateWs((p) => ({ [key]: !p[key] })),
@@ -1724,6 +1752,8 @@ function App() {
                 setSelection(ids);
               }}
               onToggleVisible={toggleVisible}
+              onSetVisible={setVisibility}
+              onSoloVisible={soloVisible}
               onToggleCollapse={(gid) => {
                 const g = (activeDesign.groups ?? []).find((x) => x.id === gid);
                 if (g) patchGroup(gid, { collapsed: !g.collapsed });
@@ -2205,7 +2235,6 @@ function App() {
                 snap={snap}
                 fontsReady={fontsReady}
                 tool={effectiveTool}
-                showLayerEdges={ws.showLayerEdges}
                 backdrop={ws.canvasBackdrop}
                 viewportRef={viewportRef}
                 crop={crop}
@@ -2214,6 +2243,7 @@ function App() {
                 onSetSelection={setSelection}
                 onPatch={patchElements}
                 onCreate={(type, rect, at) => createLayer(type, rect, at)}
+                makeDraft={makeDraft}
                 onEditElement={editElement}
                 onStartCrop={startCrop}
                 onZoomStep={(direction, x, y) => stepZoom(zoomOutMode ? (-direction as 1 | -1) : direction, x, y)}
