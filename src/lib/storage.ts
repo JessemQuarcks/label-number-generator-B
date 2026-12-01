@@ -46,6 +46,7 @@ import { BLUR_SHAPES } from "./filters/blur";
 import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery";
 import type { BlurGallerySettings, GalleryPoint } from "../types";
 import { pruneSources } from "./smartObjects";
+import { normalizeCameraRaw } from "./cameraRawStorage";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -428,6 +429,8 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
       return { kind, radius: Math.round(within(value.radius, 5, 1, 100)), threshold: Math.round(within(value.threshold, 15, 2, 255)) };
     case "blurGallery":
       return normalizeBlurGallery(value);
+    case "cameraRaw":
+      return normalizeCameraRaw(value);
   }
 };
 

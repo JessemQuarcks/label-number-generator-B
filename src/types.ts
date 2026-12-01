@@ -989,6 +989,361 @@ export interface BlurGallerySettings {
   seed: number;
 }
 
+/* ---------- Filter ▸ Camera Raw Filter ---------- */
+
+/**
+ * Geometry in Camera Raw, as in the Blur Gallery, is tied to the layer:
+ * positions are 0–1 across and down the layer's box (after Geometry has
+ * been applied — everything placed on the picture is placed on the
+ * corrected picture), sizes are fractions of the box's longer side.
+ */
+
+/** The eight colour bands of Color Mixer and B&W Mix. */
+export type CameraRawHue = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
+
+export type CameraRawBands = Record<CameraRawHue, number>;
+
+/** A point on a tone curve: input → output, both 0–255. */
+export interface CameraRawCurvePoint {
+  x: number;
+  y: number;
+}
+
+export interface CameraRawToneCurve {
+  /** Parametric: −100…100 each. */
+  parametric: {
+    highlights: number;
+    lights: number;
+    darks: number;
+    shadows: number;
+    /** The three region dividers, 0–100, ascending (default 25, 50, 75). */
+    splits: [number, number, number];
+  };
+  /** Point curves (identity = [{0,0},{255,255}]). */
+  rgb: CameraRawCurvePoint[];
+  red: CameraRawCurvePoint[];
+  green: CameraRawCurvePoint[];
+  blue: CameraRawCurvePoint[];
+  /** 0–100 (default 100): how much saturation the curve's contrast is allowed to add. */
+  refineSaturation: number;
+}
+
+/** Hue / saturation / luminance of one Color Grading wheel. */
+export interface CameraRawGradeWheel {
+  /** 0–359° */
+  hue: number;
+  /** 0–100 */
+  saturation: number;
+  /** −100…100 */
+  luminance: number;
+}
+
+/** A colour sampled for Point Color, and what to do to colours like it. */
+export interface CameraRawPointColor {
+  id: string;
+  /** The sampled colour, 0–255. */
+  r: number;
+  g: number;
+  b: number;
+  /** Shifts: hue −100…100, saturation −100…100, luminance −100…100. */
+  hueShift: number;
+  satShift: number;
+  lumShift: number;
+  /** −100…100: how much the hue shift varies with how far a colour is from the sample. */
+  variance: number;
+  /** How far round the sample it reaches: 0–100 each (Range ▸ Hue / Saturation / Luminance). */
+  hueRange: number;
+  satRange: number;
+  lumRange: number;
+}
+
+/** The sliders a mask (or its Amount) applies — Camera Raw's local adjustments. All 0 = no change. */
+export interface CameraRawLocal {
+  /** −100…100 */
+  temperature: number;
+  tint: number;
+  /** −4…4 stops */
+  exposure: number;
+  /** −100…100 each */
+  contrast: number;
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
+  texture: number;
+  clarity: number;
+  dehaze: number;
+  /** −180…180° (Hue), −100…100 (the rest). */
+  hue: number;
+  saturation: number;
+  sharpness: number;
+  noise: number;
+  moire: number;
+  defringe: number;
+  /** The Color swatch: tints the masked area. Saturation 0 = none. */
+  color: { hue: number; saturation: number };
+}
+
+export type CameraRawMaskMode = "add" | "subtract" | "intersect";
+
+/** A brush stroke in a Brush mask. */
+export interface CameraRawBrushStroke {
+  points: GalleryPoint[];
+  /** Radius, as a fraction of the longer side. */
+  size: number;
+  /** 0–100 */
+  feather: number;
+  flow: number;
+  density: number;
+  /** The eraser (Alt): takes away from the mask. */
+  erase: boolean;
+}
+
+/** An AI or sampled raster: 8-bit coverage over the layer box, stored as base64 bytes (row-major, one byte per pixel). */
+export interface CameraRawRaster {
+  width: number;
+  height: number;
+  data: string;
+}
+
+export type CameraRawMaskComponent =
+  | { id: string; kind: "brush"; mode: CameraRawMaskMode; invert: boolean; strokes: CameraRawBrushStroke[] }
+  | {
+      id: string;
+      kind: "linear";
+      mode: CameraRawMaskMode;
+      invert: boolean;
+      /** Full effect at the start line, none at the end line. */
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+    }
+  | {
+      id: string;
+      kind: "radial";
+      mode: CameraRawMaskMode;
+      /** Off: the effect is outside the ellipse (Camera Raw's default for a radial is inside — invert false = inside). */
+      invert: boolean;
+      x: number;
+      y: number;
+      rx: number;
+      ry: number;
+      /** Degrees, anticlockwise. */
+      rotation: number;
+      /** 0–100 */
+      feather: number;
+    }
+  | {
+      id: string;
+      kind: "color";
+      mode: CameraRawMaskMode;
+      invert: boolean;
+      /** Up to five sampled colours, 0–255. */
+      samples: { r: number; g: number; b: number }[];
+      /** Refine, 0–100: how wide a range of colours counts. */
+      refine: number;
+    }
+  | {
+      id: string;
+      kind: "luminance";
+      mode: CameraRawMaskMode;
+      invert: boolean;
+      /** Selected range, 0–100 each, low ≤ high. */
+      low: number;
+      high: number;
+      /** Falloff below and above the range, 0–100. */
+      lowFeather: number;
+      highFeather: number;
+    }
+  | {
+      id: string;
+      /** AI masks: found by the AI server, kept as a raster. */
+      kind: "subject" | "sky" | "background" | "people" | "objects";
+      mode: CameraRawMaskMode;
+      invert: boolean;
+      raster: CameraRawRaster;
+    };
+
+export type CameraRawMaskKind = CameraRawMaskComponent["kind"];
+
+export interface CameraRawMask {
+  id: string;
+  name: string;
+  /** The eye in the Masks panel. */
+  visible: boolean;
+  /** 0–200 %: scales every slider of the mask (Amount). */
+  amount: number;
+  /** Invert the whole mask. */
+  invert: boolean;
+  components: CameraRawMaskComponent[];
+  adjust: CameraRawLocal;
+}
+
+/** Healing / Remove: one spot, or a brushed stroke, and where it takes its pixels from. */
+export interface CameraRawHealSpot {
+  id: string;
+  /** Remove picks its source itself and blends it in; Heal matches the texture to the surroundings; Clone copies as is. */
+  mode: "remove" | "heal" | "clone";
+  /** One point = a round spot; more = a brushed stroke. */
+  points: GalleryPoint[];
+  /** Radius, as a fraction of the longer side. */
+  size: number;
+  /** 0–100 */
+  feather: number;
+  opacity: number;
+  /** Where the source sits relative to the spot, in layer-box fractions. */
+  dx: number;
+  dy: number;
+}
+
+/** Red Eye: one eye. */
+export interface CameraRawEye {
+  id: string;
+  type: "red" | "pet";
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+  /** 0–100 */
+  pupilSize: number;
+  darken: number;
+  /** Pet Eye: add a catchlight. */
+  catchlight: boolean;
+}
+
+export type CameraRawUpright = "off" | "auto" | "level" | "vertical" | "full" | "guided";
+
+export type CameraRawBokeh = "circle" | "bubble" | "blade" | "ring" | "catEye";
+
+export interface CameraRawSettings {
+  kind: "cameraRaw";
+  /** The profile (see CAMERA_RAW_PROFILES) and its Amount, 0–200 % (100 = as designed). */
+  profile: { id: string; amount: number };
+  /** Color or Black & White. */
+  treatment: "color" | "bw";
+  /** Basic ▸ White Balance, Light, Color and Presence. */
+  basic: {
+    whiteBalance: "asShot" | "auto" | "custom";
+    /** −100…100 each (non-raw images). */
+    temperature: number;
+    tint: number;
+    /** −5…5 stops */
+    exposure: number;
+    /** −100…100 each */
+    contrast: number;
+    highlights: number;
+    shadows: number;
+    whites: number;
+    blacks: number;
+    texture: number;
+    clarity: number;
+    dehaze: number;
+    vibrance: number;
+    saturation: number;
+  };
+  curve: CameraRawToneCurve;
+  /** Color Mixer: HSL by band (−100…100), or Color (one band at a time — same numbers, another view). */
+  mixer: {
+    mode: "hsl" | "color";
+    hue: CameraRawBands;
+    saturation: CameraRawBands;
+    luminance: CameraRawBands;
+    /** B&W Mix (Black & White treatment): −100…100 per band — how light each colour turns. */
+    bw: CameraRawBands;
+  };
+  pointColor: CameraRawPointColor[];
+  grading: {
+    shadows: CameraRawGradeWheel;
+    midtones: CameraRawGradeWheel;
+    highlights: CameraRawGradeWheel;
+    global: CameraRawGradeWheel;
+    /** 0–100 (50) */
+    blending: number;
+    /** −100…100 (0) */
+    balance: number;
+  };
+  detail: {
+    /** Amount 0–150, Radius 0.5–3 px, Detail 0–100, Masking 0–100. */
+    sharpening: { amount: number; radius: number; detail: number; masking: number };
+    /** Luminance 0–100, Detail 0–100 (50), Contrast 0–100 (0). */
+    noise: { luminance: number; detail: number; contrast: number };
+    /** Color 0–100, Detail 0–100 (50), Smoothness 0–100 (50). */
+    color: { amount: number; detail: number; smoothness: number };
+  };
+  optics: {
+    removeChromaticAberration: boolean;
+    /** −100…100 (+ fixes barrel, − fixes pincushion). */
+    distortion: number;
+    /** Lens vignetting: Amount −100…100, Midpoint 0–100 (50). */
+    vignette: { amount: number; midpoint: number };
+    /** Defringe: Amount 0–20, Hue ranges 0–100 [lo, hi]. */
+    defringe: { purpleAmount: number; purpleHue: [number, number]; greenAmount: number; greenHue: [number, number] };
+  };
+  geometry: {
+    upright: CameraRawUpright;
+    /** Guided Upright: up to four lines that should be straight up or level. */
+    guides: { x0: number; y0: number; x1: number; y1: number }[];
+    /**
+     * The perspective Upright worked out (3×3, row-major, mapping output
+     * 0–1 box coordinates to source ones), or null when off. Worked out
+     * once when picked, so the full-size render matches the preview.
+     */
+    uprightMatrix: number[] | null;
+    /** Manual transform: −100…100 except Rotate (−10…10°) and Scale (50–150 %). */
+    vertical: number;
+    horizontal: number;
+    rotate: number;
+    aspect: number;
+    scale: number;
+    offsetX: number;
+    offsetY: number;
+    /** Scale up so no empty edges show. */
+    constrainCrop: boolean;
+  };
+  effects: {
+    /** Grain: Amount 0–100, Size 0–100 (25), Roughness 0–100 (50). */
+    grain: { amount: number; size: number; roughness: number };
+    /** Post-crop vignetting. Amount −100…100; Midpoint 0–100 (50); Roundness −100…100 (0); Feather 0–100 (50); Highlights 0–100 (0). */
+    vignette: {
+      style: "highlightPriority" | "colorPriority" | "paintOverlay";
+      amount: number;
+      midpoint: number;
+      roundness: number;
+      feather: number;
+      highlights: number;
+    };
+  };
+  calibration: {
+    /** −100…100 */
+    shadowsTint: number;
+    /** Primaries: hue and saturation, −100…100 each. */
+    red: { hue: number; saturation: number };
+    green: { hue: number; saturation: number };
+    blue: { hue: number; saturation: number };
+  };
+  masks: CameraRawMask[];
+  healing: CameraRawHealSpot[];
+  redEye: CameraRawEye[];
+  /** Lens Blur, on an estimated depth map. */
+  lensBlur: {
+    enabled: boolean;
+    /** Blur Amount 0–100 */
+    amount: number;
+    bokeh: CameraRawBokeh;
+    /** Boost 0–100: how much bright highlights bloom. */
+    boost: number;
+    /** Focal range, 0–100 of depth (0 = nearest), lo ≤ hi. */
+    focalRange: [number, number];
+    /** Where the focus was picked (sets focalRange from the depth there), or null. */
+    focus: GalleryPoint | null;
+    /** Depth: estimated from the picture, or from an AI subject mask (subject near). */
+    depth: CameraRawRaster | null;
+  };
+  /** The grain pattern, fixed per filter. */
+  seed: number;
+}
+
 /** Reduce Noise ▸ Advanced ▸ Per Channel: one colour channel's own settings. */
 export interface ReduceNoiseChannel {
   /** 0–10 */
@@ -1117,7 +1472,9 @@ export type FilterSettings =
       threshold: number;
     }
   // Filter ▸ Blur Gallery
-  | BlurGallerySettings;
+  | BlurGallerySettings
+  // Filter ▸ Camera Raw Filter
+  | CameraRawSettings;
 
 export type FilterKind = FilterSettings["kind"];
 

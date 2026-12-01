@@ -12,6 +12,7 @@ import type {
   BlendMode,
   BlurGallerySettings,
   BlurGalleryTool,
+  CameraRawSettings,
   FilterKind,
   FilterSettings,
   LabelDesign,
@@ -30,6 +31,9 @@ import type { FilterTarget } from "./lib/filterOps";
 import { filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer } from "./lib/filterOps";
 import { fitPixels } from "./lib/filters/blur";
 import { BlurGallery } from "./components/BlurGallery";
+import { CameraRaw } from "./components/CameraRaw";
+import type { CameraRawAi } from "./lib/filters/cameraRaw";
+import { defaultCameraRaw } from "./lib/filters/cameraRaw";
 import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
 import {
   contentDesign,
@@ -80,6 +84,8 @@ export interface SmartFiltersDeps {
   openMenu: (event: React.MouseEvent, items: MenuEntry[], label: string) => void;
   /** Finish anything running on the canvas (a transform, a crop) before a dialog opens. */
   settle: () => void;
+  /** Camera Raw's AI masks (Subject, Sky, …), when the AI server can find them. */
+  cameraRawAi?: CameraRawAi;
 }
 
 interface FilterSession {
@@ -94,10 +100,13 @@ interface FilterSession {
   tool?: BlurGalleryTool;
 }
 
-/** The Blur Gallery's picture: the whole layer, shrunk to at most this — sharp on a large screen, quick to blur. */
+/** The Blur Gallery's and Camera Raw's picture: the whole layer, shrunk to at most this — sharp on a large screen, quick to blur. */
 const GALLERY_SAMPLE_MAX = 1100;
 
 const isGallery = (s: FilterSettings | undefined): s is BlurGallerySettings => s?.kind === "blurGallery";
+const isCameraRaw = (s: FilterSettings | undefined): s is CameraRawSettings => s?.kind === "cameraRaw";
+/** Filters with a full-window workspace of their own, which previews there rather than on the canvas. */
+const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s);
 
 interface BlendingSession {
   id: string;
@@ -212,6 +221,12 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       setSession({ id: el.id, target, mode: "add", draft: withNewPin(fresh, t), preview: true, tool: t });
       return;
     }
+    if (kind === "cameraRaw" && !given) {
+      // As in Photoshop, Camera Raw opens on a clean slate each time (presets bring back a look).
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: defaultCameraRaw(newSeed()), preview: true });
+      return;
+    }
     const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
     // Each new filter with noise in it gets its own grain.
     const s = "seed" in base ? { ...base, seed: newSeed() } : base;
@@ -283,7 +298,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       if (px && (el.type === "raster" || el.type === "image")) pxScale = pxScaleOf(el, px.width);
       if (!live) return;
       if (!px) return setSample(null);
-      if (isGallery(session.draft)) {
+      if (isWorkspace(session.draft)) {
         const fit = fitPixels(px, GALLERY_SAMPLE_MAX);
         return setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       }
@@ -317,7 +332,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   // Pixel layers preview on the canvas by filtering a copy (debounced).
   useEffect(() => {
     // The Blur Gallery covers the canvas and previews in its own workspace.
-    if (!session || session.target !== "pixels" || !session.preview || isGallery(session.draft)) {
+    if (!session || session.target !== "pixels" || !session.preview || isWorkspace(session.draft)) {
       setPixelPreview(null);
       return;
     }
@@ -360,7 +375,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   /** The design as the canvas shows it while a dialog previews. */
   const applyPreview = (d: LabelDesign): LabelDesign => {
     // The Blur Gallery covers the canvas: no need to re-render the layer under it on every drag.
-    const sessionPreview = !!session?.preview && !isGallery(session.draft);
+    const sessionPreview = !!session?.preview && !isWorkspace(session.draft);
     if (!sessionPreview && !blending?.preview) return d;
     return {
       ...d,
@@ -652,7 +667,28 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           }}
         />
       )}
-      {session && sessionEl && !isGallery(session.draft) && (
+      {session && sessionEl && isCameraRaw(session.draft) && (
+        <CameraRaw
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          ai={deps.cameraRawAi}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && !isWorkspace(session.draft) && (
         <FilterDialog
           key={sessionKey ?? ""}
           settings={session.draft}

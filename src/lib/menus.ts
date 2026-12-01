@@ -531,6 +531,13 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
       disabled: !el || target === "smart" || none,
     },
     sep,
+    {
+      label: "Camera Raw Filter…",
+      shortcut: `${MOD}${SHIFT}A`,
+      onSelect: () => cmd.filter("cameraRaw"),
+      disabled: none,
+    },
+    sep,
     ...FILTER_GROUPS.flatMap(({ group, label }): MenuEntry[] => [
       {
         kind: "submenu",

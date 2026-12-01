@@ -1,7 +1,7 @@
 import type { BlurGalleryTool, FilterKind, LabelDesign, SmartObjectElement } from "../types";
 import { Button } from "./controls";
 import { Icon } from "./icons";
-import { FILTER_DEFS, FILTER_GROUPS, filterLabel, settingsSummary } from "../lib/filters";
+import { FILTER_DEFS, FILTER_GROUPS, filterDef, filterLabel, settingsSummary } from "../lib/filters";
 import { BLUR_GALLERY_TOOLS } from "../lib/filters/blurGallery";
 import { findSource, instanceCount, isSmartTransformed } from "../lib/smartObjects";
 import { blendModeLabel } from "../lib/layerStyle";
@@ -136,6 +136,14 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             ))}
           </ul>
         )}
+        <div role="group" aria-label="Add a Camera Raw filter" className="flex flex-col gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">Camera Raw</span>
+          <div className="flex flex-wrap gap-1">
+            <Button variant="ghost" onClick={() => actions.onAddFilter("cameraRaw")} title={filterDef("cameraRaw").description}>
+              <Icon name="plus" size={10} /> Camera Raw Filter
+            </Button>
+          </div>
+        </div>
         {FILTER_GROUPS.map(({ group, label }) => (
           <div key={group} role="group" aria-label={`Add a ${label} filter`} className="flex flex-col gap-1">
             <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-faint)]">{label}</span>

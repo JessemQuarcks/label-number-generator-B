@@ -35,6 +35,7 @@ import { FONT_OPTIONS } from "./lib/fonts";
 import type { ToolId } from "./lib/tools";
 import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
 import { useAi } from "./lib/ai/useAi";
+import { cameraRawAi } from "./lib/cameraRawAi";
 import { useModelManager } from "./lib/ai/useModelManager";
 import ModelManagerDialog from "./components/ModelManagerDialog";
 import LayerStyleDialog from "./components/LayerStyleDialog";
@@ -1212,6 +1213,7 @@ function App() {
       notify("info", `Exported the contents of "${d.name}" — import the file to open them as a design.`);
     },
     openMenu: (e, items, label) => openContextMenu(e, items, label),
+    cameraRawAi: cameraRawAi(ai),
     settle: () => {
       if (transform) commitTransform();
       if (crop) commitCrop();
@@ -1472,6 +1474,8 @@ function App() {
         if (event.code === "KeyT" && !event.shiftKey) return startTransform("free"), true;
         // Filter ▸ Last Filter (Ctrl+Alt+F; plain Ctrl+F stays the browser's Find).
         if (event.code === "KeyF" && event.altKey) return cmd.lastFilter(), true;
+        // Filter ▸ Camera Raw Filter (Shift+Ctrl+A, as in Photoshop).
+        if (event.code === "KeyA" && event.shiftKey && !event.altKey) return cmd.filter("cameraRaw"), true;
         if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
         if (lower === "z" && event.shiftKey) return redo(), true;
         if (lower === "z") return undo(), true;

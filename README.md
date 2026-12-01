@@ -241,6 +241,49 @@ pixel layer's pixels. Type and shapes are offered conversion first, as with ever
   trace each pixel's motion in two passes (a coarse weighted one, then a short even one), about
   √length samples per pixel. Not yet: Photoshop's Save Mask to Channels and Selection Bleed.
 
+### Filter ▸ Camera Raw Filter
+
+**Filter ▸ Camera Raw Filter…** (Shift+Ctrl+A) opens Photoshop's photo editor as a full-window
+workspace. Like every filter, it is a re-editable smart filter on a smart object, or a one-off
+change to a pixel layer's pixels (type and shapes are offered conversion first). It opens on a
+clean slate each time; presets bring a look back.
+
+| Tool | What it does |
+| --- | --- |
+| **Edit** | Profile (7 basic and 15 creative profiles with Amount; Color / Black & White) · Basic (White Balance As Shot / Auto / Custom and its eyedropper, Temperature, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, **Auto**, Texture, Clarity, Dehaze, Vibrance, Saturation) · Curve (parametric with movable splits; point curves for RGB, Red, Green, Blue; Refine Saturation; Targeted Adjustment) · Color Mixer (HSL or Color view; B&W Mix in Black & White) · Point Color · Color Grading (Shadows, Midtones, Highlights and Global wheels, Blending, Balance) · Detail (Sharpening with Masking; Luminance and Color noise reduction) · Optics (Remove Chromatic Aberration, Distortion, Vignette, Defringe with its fringe selector) · Geometry (Upright Auto / Level / Vertical / Full / Guided, manual Vertical, Horizontal, Rotate, Aspect, Scale, Offset, Constrain Crop) · Effects (Grain; post-crop Vignetting in three styles) · Calibration |
+| **Masking** | Subject, Sky, Background, People and Objects (from the local AI server), Brush, Linear and Radial Gradient, Color Range, Luminance Range; combine them with Add / Subtract / Intersect, invert, rename, duplicate, show the overlay; each mask has Amount, all of Camera Raw's local sliders and a Color tint |
+| **Remove / Heal** | Remove (finds its own source), Heal and Clone, as spots or brushed strokes, with Size, Feather and Opacity; drag a spot's source to change it |
+| **Red Eye** | Red Eye and Pet Eye (with Catchlight), Pupil Size, Darken |
+| **Lens Blur** | Blur Amount, five bokeh shapes, Boost, Focal Range, click-to-focus, Subject focus, and a view of the depth |
+| **Presets** | Built-in presets, previewed on hover, with an Amount; save, rename and delete your own (kept in this browser) |
+
+- A histogram with clipping warnings (U shadows, O highlights) and the RGB under the pointer;
+  Color Sampler (up to 9 readouts); zoom (Ctrl/⌘ + / − / 0, Z, Ctrl+wheel) and pan (H, Space);
+  Before/After views (Y cycles, Q swaps, P preview); each panel's eye hides it while held, and its
+  reset puts it back; Ctrl/⌘+Z / Shift+Ctrl/⌘+Z; Enter applies, Esc cancels.
+- Masks, spots, eyes and guides are tied to the layer, so they follow any transform. They are
+  placed on the corrected picture, after Geometry.
+- The preview renders in the filter worker: a small draft while dragging, full size when the
+  pointer is let go. About 0.4 s for a 1000 × 700 picture with a dozen panels on.
+
+Where it differs from Photoshop:
+
+- There is no raw decoding and no lens-profile database, so Use Profile Corrections is missing;
+  Distortion, Vignette and Chromatic Aberration are corrected by hand (CA radially only).
+- Profiles are original looks built on the editing controls, not camera calibration tables.
+  Temperature and Tint are relative shifts (−100…100), as Photoshop shows for non-raw images,
+  not Kelvin.
+- Shadows, Highlights, Texture and Clarity use edge-aware smoothing rather than Adobe's
+  methods, so extreme settings can show slight halos.
+- Lens Blur works on an **estimated** depth map (position, sharpness and, if available, the AI
+  subject), not Photoshop's AI depth, and blur can bleed across depth edges.
+- AI masks need the AI server (see `ai-server/`); without it, they are greyed out.
+- Range masks measure the picture before its colour and tone are changed. Brush Flow applies
+  per stroke rather than building up dab by dab.
+- Not built: Denoise / Enhance (AI), Generative Remove, Depth Range masks, Auto B&W Mix, and the
+  profile browser's favourites. Some views (Visualize Spots, the sharpening edge mask, Point
+  Color's range view) are drawn approximately.
+
 ### Filter ▸ Noise
 
 All of Photoshop's noise filters, with their settings. Radii are in document pixels

@@ -21,11 +21,15 @@ import {
   surfaceBlur,
 } from "./blur";
 import { blurGallery, defaultBlurGallery, galleryLabel, galleryReach } from "./blurGallery";
+import { cameraRaw, cameraRawLabel, defaultCameraRaw } from "./cameraRaw";
 
 export type { Pixels } from "./noise";
 
-/** "blurGallery" isn't a submenu of its own: Filter ▸ Blur Gallery lists its five tools (BLUR_GALLERY_TOOLS). */
-export type FilterGroup = "blur" | "blurGallery" | "noise";
+/**
+ * "blurGallery" isn't a submenu of its own: Filter ▸ Blur Gallery lists its five tools (BLUR_GALLERY_TOOLS).
+ * "cameraRaw" is Filter ▸ Camera Raw Filter…, an item at the top of the Filter menu.
+ */
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "noise";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
@@ -129,6 +133,14 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "blurGallery",
     description:
       "Field, Iris, Tilt-Shift, Path and Spin blurs placed with pins on the layer, with bokeh, strobe and grain — any mix of them in one filter.",
+  },
+  {
+    kind: "cameraRaw",
+    label: "Camera Raw Filter",
+    hasDialog: true,
+    group: "cameraRaw",
+    description:
+      "Photoshop's photo editor as a filter: profiles, white balance, tone, curves, colour mixing and grading, detail, optics, geometry, effects, masks, healing, red eye and lens blur.",
   },
   {
     kind: "addNoise",
@@ -256,6 +268,8 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return { kind, radius: 5, threshold: 15 };
     case "blurGallery":
       return defaultBlurGallery(newSeed());
+    case "cameraRaw":
+      return defaultCameraRaw(newSeed());
   }
 };
 
@@ -300,6 +314,8 @@ export const settingsSummary = (s: FilterSettings): string => {
       return `Radius ${s.radius} px · Threshold ${s.threshold}`;
     case "blurGallery":
       return galleryLabel(s);
+    case "cameraRaw":
+      return cameraRawLabel(s);
   }
 };
 
@@ -393,6 +409,9 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
     case "blurGallery":
       // Like Radial Blur's centre, the pins sit on the layer itself, not on any margin added around it.
       return blurGallery(img, s, pxScale, ctx.pad ?? 0);
+    case "cameraRaw":
+      // Masks, spots and geometry sit on the layer itself, not on any margin added around it.
+      return cameraRaw(img, s, pxScale, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":

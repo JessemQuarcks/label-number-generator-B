@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { STORAGE_KEY } from "./lib/storage";
 import { DEFAULT_TYPOGRAPHY } from "./lib/defaults";
-import type { AppState, BlurGallerySettings, LabelDesign, SmartObjectElement } from "./types";
+import type { AppState, BlurGallerySettings, CameraRawSettings, LabelDesign, SmartObjectElement } from "./types";
 
 /**
  * Smart objects and smart filters, end to end: convert, filter with Add
@@ -466,5 +466,63 @@ describe("Filter ▸ Blur", () => {
     const dialog = await screen.findByRole("dialog", { name: "Gaussian Blur" });
     await ok(dialog);
     await waitFor(() => expect(filters()).toEqual([{ kind: "gaussianBlur", radius: 2 }]));
+  });
+});
+
+describe("Filter ▸ Camera Raw Filter", () => {
+  const filters = () => smartEl("Box A")!.filters?.map((f) => f.settings);
+  const smartBox = async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter", "Convert for Smart Filters");
+    await waitFor(() => expect(el("Box A")?.type).toBe("smart"));
+  };
+
+  it("opens from the menu, adds one smart filter, and re-opens it to edit", async () => {
+    await smartBox();
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Camera Raw Filter…/ }));
+    const cr = await screen.findByRole("dialog", { name: "Camera Raw" });
+    fireEvent.change(within(cr).getByRole("slider", { name: "Exposure" }), { target: { value: "1.5" } });
+    fireEvent.change(within(cr).getByRole("slider", { name: "Contrast" }), { target: { value: "25" } });
+    await userEvent.click(within(cr).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+    const s = filters()![0] as CameraRawSettings;
+    expect(s.kind).toBe("cameraRaw");
+    expect(s.basic).toMatchObject({ exposure: 1.5, contrast: 25 });
+
+    // One row on the layer; double-click to edit with the settings kept.
+    await userEvent.dblClick(within(layersList()).getByText("Camera Raw Filter"));
+    const edit = await screen.findByRole("dialog", { name: "Camera Raw" });
+    expect(within(edit).getByRole<HTMLInputElement>("slider", { name: "Exposure" }).value).toBe("1.5");
+    fireEvent.change(within(edit).getByRole("slider", { name: "Contrast" }), { target: { value: "-40" } });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Camera Raw" })).not.toBeInTheDocument());
+    expect((filters()![0] as CameraRawSettings).basic.contrast).toBe(25);
+  });
+
+  it("opens with Shift+Ctrl+A, on a clean slate each time", async () => {
+    await smartBox();
+    await userEvent.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    const first = await screen.findByRole("dialog", { name: "Camera Raw" });
+    fireEvent.change(within(first).getByRole("slider", { name: "Exposure" }), { target: { value: "2" } });
+    await userEvent.click(within(first).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(filters()).toHaveLength(1));
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Camera Raw Filter…/ }));
+    const second = await screen.findByRole("dialog", { name: "Camera Raw" });
+    expect(within(second).getByRole<HTMLInputElement>("slider", { name: "Exposure" }).value).toBe("0");
+  });
+
+  it("asks to convert a shape first", async () => {
+    seed();
+    render(<App />);
+    await userEvent.click(row("Box A"));
+    await menu("Filter");
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Camera Raw Filter…/ }));
+    const ask = await screen.findByRole("dialog", { name: "Smart object or rasterize?" });
+    await userEvent.click(within(ask).getByRole("button", { name: "Convert to Smart Object" }));
+    await screen.findByRole("dialog", { name: "Camera Raw" });
   });
 });
