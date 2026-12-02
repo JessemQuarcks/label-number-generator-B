@@ -23,6 +23,15 @@ const TOOL_ICONS: Record<ToolId, IconName> = {
   "quick-select": "quickSelect",
   "magic-wand": "magicWand",
   remove: "remove",
+  pen: "pen",
+  "freeform-pen": "freeformPen",
+  "content-aware-trace": "traceEdges",
+  "curvature-pen": "curvaturePen",
+  "add-anchor": "anchorAdd",
+  "delete-anchor": "anchorDelete",
+  "convert-point": "anchorConvert",
+  "path-select": "pathSelect",
+  "direct-select": "directSelect",
 };
 
 /**
@@ -33,7 +42,7 @@ const TOOL_ICONS: Record<ToolId, IconName> = {
 const GROUPS: ToolId[][] = [
   ["move", "hand", "zoom"],
   ["marquee-rect", "lasso", "object-select"],
-  ["text", "number", "shape"],
+  ["pen", "text", "number", "path-select", "shape"],
   ["brush", "eraser", "remove"],
   ["crop"],
 ];

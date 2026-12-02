@@ -1,4 +1,4 @@
-import { memo, useId } from "react";
+import { memo, useId, useMemo } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { Border, LabelDesign, LabelElement, SmartObjectElement } from "../types";
 import { PX_PER_MM } from "../lib/units";
@@ -12,6 +12,8 @@ import { maskStyle } from "../lib/masks";
 import { ancestorChain, isEffectivelyVisible } from "../lib/layers";
 import { isPointText, typographyToCss } from "../lib/textLayout";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
+import { pathD } from "../lib/paths/bezier";
+import { isSimpleRegion, regionMarkup } from "../lib/paths/region";
 import type { LayerGroup, ShapeElement } from "../types";
 import { adjustmentFilter, fillLayerStyle, isAdjustmentLayer } from "../lib/adjustments";
 import {
@@ -58,7 +60,7 @@ const frameStyle = (el: LabelElement, styleFilter?: string, warp?: string, effec
   // Images and pixel layers are masked on the picture inside the frame, so
   // effects such as a drop shadow follow the masked shape (Photoshop applies
   // layer styles after the mask). Other layers are masked as a whole box.
-  ...(el.type !== "image" && el.type !== "raster" ? maskStyle(el.mask) : {}),
+  ...(el.type !== "image" && el.type !== "raster" ? maskStyle(el.mask, el.vectorMask) : {}),
   // Effects apply to the whole layer, after any crop; the layer style
   // (shadows, glows, overlays, stroke…) applies after them, as in Photoshop.
   ...(() => {
@@ -123,6 +125,65 @@ const ShapeSvg = ({ el }: { el: ShapeElement }) => {
         strokeLinecap={el.border.style === "dotted" || open ? "round" : "butt"}
         strokeLinejoin="round"
       />
+    </svg>
+  );
+};
+
+/**
+ * A shape drawn with the Pen tools. The outline is stored in box fractions
+ * and drawn in a mm viewBox, so it scales with the layer and the stroke is
+ * in mm. Components combine through their path operations: one plain
+ * component is a single path; anything more is an SVG mask.
+ */
+const PathShapeSvg = ({ el }: { el: ShapeElement }) => {
+  const uid = safeId(useId());
+  const path = el.path ?? { subpaths: [] };
+  const w = el.width;
+  const h = el.height;
+  const toMm = (p: { x: number; y: number }) => ({ x: p.x * w, y: p.y * h });
+  const stroked = el.border.style !== "none" && el.border.width > 0;
+  const filled = el.fill !== "none";
+  const outline = pathD(path, toMm);
+  const allOpen = path.subpaths.every((sp) => !sp.closed);
+  const region = useMemo(() => {
+    if (!filled || isSimpleRegion(path)) return null;
+    const extent = { x: -w * 2, y: -h * 2, width: w * 5, height: h * 5 };
+    return { extent, ...regionMarkup(path, uid, extent, toMm) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toMm only depends on w and h
+  }, [path, w, h, uid, filled]);
+  // One component: fill it directly (open components fill as though closed).
+  const simpleFill = filled && !region ? pathD({ subpaths: path.subpaths.map((sp) => ({ ...sp, closed: true })) }, toMm) : "";
+  return (
+    <svg
+      width="100%"
+      height="100%"
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      style={{ display: "block", overflow: "visible" }}
+      aria-hidden="true"
+    >
+      {region && (
+        <>
+          <defs
+            dangerouslySetInnerHTML={{
+              __html: `${region.defs}<mask id="${uid}-root" maskUnits="userSpaceOnUse" x="${region.extent.x}" y="${region.extent.y}" width="${region.extent.width}" height="${region.extent.height}">${region.body}</mask>`,
+            }}
+          />
+          <rect {...region.extent} fill={el.fill} mask={`url(#${uid}-root)`} />
+        </>
+      )}
+      {simpleFill && <path d={simpleFill} fill={el.fill} fillRule="evenodd" />}
+      {(stroked || (allOpen && !filled)) && outline && (
+        <path
+          d={outline}
+          fill="none"
+          stroke={stroked ? el.border.color : "#000000"}
+          strokeWidth={stroked ? el.border.width : 0.3}
+          strokeDasharray={stroked ? dashFor(el.border.style, el.border.width) : undefined}
+          strokeLinecap={el.border.style === "dotted" ? "round" : "butt"}
+          strokeLinejoin="round"
+        />
+      )}
     </svg>
   );
 };
@@ -321,7 +382,7 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
           <img
             src={imageSrc(element.src)}
             alt={effect ? "" : element.name}
-            style={{ ...imageContentStyle(element), ...maskStyle(element.mask) }}
+            style={{ ...imageContentStyle(element), ...maskStyle(element.mask, element.vectorMask) }}
           />
         </div>
       );
@@ -329,7 +390,7 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
       if (isPathShape(element)) {
         return (
           <div {...fx} style={{ ...frame, overflow: "visible" }}>
-            <ShapeSvg el={element} />
+            {element.shape === "path" ? <PathShapeSvg el={element} /> : <ShapeSvg el={element} />}
           </div>
         );
       }
@@ -354,7 +415,7 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
             src={element.src}
             alt={effect ? "" : element.name}
             draggable={false}
-            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", ...maskStyle(element.mask) }}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", ...maskStyle(element.mask, element.vectorMask) }}
           />
         </div>
       );

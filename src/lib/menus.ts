@@ -201,6 +201,22 @@ export interface MenuCommands {
   lastFilter: () => void;
   /** Filter ▸ Convert for Smart Filters. */
   convertForSmartFilters: () => void;
+
+  // Paths (Pen tools, Paths panel, vector masks).
+  /** Make Selection… from the active path. */
+  pathMakeSelection: () => void;
+  /** Fill Path… / Stroke Path… on the active path. */
+  pathFill: () => void;
+  pathStroke: () => void;
+  /** Make Work Path… from the pixel selection. */
+  makeWorkPath: () => void;
+  newPath: () => void;
+  /** Layer ▸ Vector Mask ▸ Reveal All / Hide All / Current Path. */
+  vectorMask: (kind: "reveal" | "hide" | "path") => void;
+  toggleVectorMask: () => void;
+  deleteVectorMask: () => void;
+  /** Bake the vector mask into the pixel mask. */
+  rasterizeVectorMask: () => void;
 }
 
 export interface MenuContext {
@@ -234,6 +250,8 @@ export interface MenuContext {
   smartSource?: SmartObjectSource | null;
   /** The last filter run, for Filter ▸ Last Filter. */
   lastFilter?: FilterKind | null;
+  /** A path is active (shown in the Paths panel and on the canvas). */
+  hasActivePath?: boolean;
 }
 
 const sep: MenuEntry = { kind: "separator" };
@@ -429,6 +447,22 @@ const maskItems = (ctx: MenuContext): MenuEntry[] => {
     { label: "Load as selection", onSelect: cmd.loadLayerMask, disabled: !mask },
     { label: "Apply", onSelect: cmd.applyMask, disabled: !mask || layer?.type !== "raster" },
     { label: "Delete", onSelect: cmd.deleteMask, disabled: !mask, danger: true },
+  ];
+};
+
+/** Layer ▸ Vector mask. */
+export const vectorMaskItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd } = ctx;
+  const layer = ctx.selectedCount === 1 ? ctx.selected : null;
+  const vm = layer?.vectorMask;
+  return [
+    { label: "Reveal all", onSelect: () => cmd.vectorMask("reveal"), disabled: !layer },
+    { label: "Hide all", onSelect: () => cmd.vectorMask("hide"), disabled: !layer },
+    { label: "Current path", onSelect: () => cmd.vectorMask("path"), disabled: !layer || !ctx.hasActivePath },
+    sep,
+    { label: vm?.enabled === false ? "Enable" : "Disable", onSelect: cmd.toggleVectorMask, disabled: !vm },
+    { label: "Rasterize (into the layer mask)", onSelect: cmd.rasterizeVectorMask, disabled: !vm },
+    { label: "Delete", onSelect: cmd.deleteVectorMask, disabled: !vm, danger: true },
   ];
 };
 
@@ -781,9 +815,11 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
     sep,
     { label: "Load from layer pixels", onSelect: cmd.loadLayerPixels, disabled: !layer },
     { label: "Load from layer mask", onSelect: cmd.loadLayerMask, disabled: !layer?.mask },
+    { label: "Load from path…", shortcut: `${MOD}Enter`, onSelect: cmd.pathMakeSelection, disabled: !ctx.hasActivePath },
+    { label: "Make work path from selection…", onSelect: cmd.makeWorkPath, disabled: !hasPixelSelection },
     sep,
     { kind: "heading", label: "Tools" },
-    ...TOOL_FAMILIES.flatMap((f) => f.tools).map((id) => {
+    ...TOOL_FAMILIES.filter((f) => ["marquee", "lasso", "select"].includes(f.id)).flatMap((f) => f.tools).map((id) => {
       const t = TOOLS.find((x) => x.id === id);
       return { label: t?.label ?? id, shortcut: t?.shortcut, checked: ctx.tool === id, onSelect: () => cmd.setTool(id) };
     }),
@@ -886,6 +922,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { kind: "submenu", label: "New fill layer", items: fillLayerItems(cmd) },
         { kind: "submenu", label: "New adjustment layer", items: adjustmentLayerItems(cmd) },
         { kind: "submenu", label: "Layer mask", items: maskItems(ctx), disabled: selectedCount !== 1 },
+        { kind: "submenu", label: "Vector mask", items: vectorMaskItems(ctx), disabled: selectedCount !== 1 },
         { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group, disabled: nothing },
         { label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
         sep,
@@ -1045,6 +1082,7 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
     typeItems.push(
       { label: "Blending options…", onSelect: () => cmd.blendingOptions() },
       { kind: "submenu", label: "Layer mask", items: maskItems(ctx) },
+      { kind: "submenu", label: "Vector mask", items: vectorMaskItems(ctx) },
       sep
     );
   }

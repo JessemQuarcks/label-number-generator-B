@@ -47,6 +47,7 @@ const traceLoops = (inside: (x: number, y: number) => boolean, width: number, he
   }
 
   const parts: string[] = [];
+  const loops: { x: number; y: number }[][] = [];
   let points = 0;
   const take = (from: number): number => {
     if (outA[from] >= 0) {
@@ -74,6 +75,7 @@ const traceLoops = (inside: (x: number, y: number) => boolean, width: number, he
       }
       if (corners.length < 2) continue;
       points += corners.length;
+      loops.push(corners.map((c) => ({ x: (c % vw) * unit, y: Math.floor(c / vw) * unit })));
       let d = "";
       for (let i = 0; i < corners.length; i += 1) {
         const c = corners[i];
@@ -84,7 +86,7 @@ const traceLoops = (inside: (x: number, y: number) => boolean, width: number, he
       parts.push(`${d}Z`);
     }
   }
-  return { path: parts.join(""), points };
+  return { path: parts.join(""), points, loops };
 };
 
 /** An SVG path of the selection edge, in selection pixel units. "" when nothing is selected. */
@@ -108,4 +110,15 @@ export const outlinePath = (sel: Selection, threshold = 127): string => {
     return data[sy * width + sx] > threshold;
   };
   return traceLoops(half, hw, hh, 2).path;
+};
+
+/**
+ * The selection edge as closed loops of corner points, in selection pixels:
+ * the same outline as the ants, for turning a selection into a path.
+ * Selected pixels are always on the loop's right-hand side, so outer edges
+ * and holes wind in opposite directions.
+ */
+export const outlineLoops = (sel: Selection, threshold = 127): { x: number; y: number }[][] => {
+  const { width, height, data } = sel;
+  return traceLoops((x, y) => x >= 0 && y >= 0 && x < width && y < height && data[y * width + x] > threshold, width, height, 1).loops;
 };

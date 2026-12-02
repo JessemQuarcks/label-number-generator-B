@@ -15,7 +15,16 @@ export type ToolId =
   | "brush"
   | "eraser"
   | "remove"
-  | "crop";
+  | "crop"
+  | "pen"
+  | "freeform-pen"
+  | "content-aware-trace"
+  | "curvature-pen"
+  | "add-anchor"
+  | "delete-anchor"
+  | "convert-point"
+  | "path-select"
+  | "direct-select";
 
 export interface ToolDef {
   id: ToolId;
@@ -106,6 +115,60 @@ export const TOOLS: ToolDef[] = [
     hint: "Drag to draw · Shift for equal sides · right-click the tool or press Shift+U for more shapes",
   },
   {
+    id: "pen",
+    label: "Pen",
+    shortcut: "P",
+    hint: "Click for a corner, drag for a curve · click the first anchor to close · Shift: 45° · Alt-drag a handle to break it · Ctrl: direct select · Enter or Esc finishes · Backspace removes the last anchor",
+  },
+  {
+    id: "freeform-pen",
+    label: "Freeform pen",
+    shortcut: "P",
+    hint: "Drag to draw a path freehand; it is fitted with smooth curves · finish on the start to close · Magnetic (options bar) snaps to edges: click, then move along an edge; double-click or Enter finishes",
+  },
+  {
+    id: "content-aware-trace",
+    label: "Content-aware tracing",
+    shortcut: "P",
+    hint: "Hover an edge in the picture to see it highlighted, click to trace it as a path · Shift-click adds more edges · Detail in the options bar",
+  },
+  {
+    id: "curvature-pen",
+    label: "Curvature pen",
+    shortcut: "P",
+    hint: "Click to place points; the curve flows through them · double-click a point for a corner · drag a point to move it · click a segment to add a point · Delete removes the selected point · Esc finishes",
+  },
+  {
+    id: "add-anchor",
+    label: "Add anchor point",
+    shortcut: "P",
+    hint: "Click a segment of the path to add an anchor (the shape is kept) · drag right away to move it",
+  },
+  {
+    id: "delete-anchor",
+    label: "Delete anchor point",
+    shortcut: "P",
+    hint: "Click an anchor to remove it; its neighbours are joined by a curve as close to the old shape as possible",
+  },
+  {
+    id: "convert-point",
+    label: "Convert point",
+    shortcut: "P",
+    hint: "Click a smooth anchor to make it a corner · drag from an anchor to pull out smooth handles · drag a handle to move it on its own",
+  },
+  {
+    id: "path-select",
+    label: "Path selection",
+    shortcut: "A",
+    hint: "Click a path or shape to select whole components · Shift adds · drag to move · Alt-drag copies · drag on empty space to marquee · Delete removes",
+  },
+  {
+    id: "direct-select",
+    label: "Direct selection",
+    shortcut: "A",
+    hint: "Click or marquee anchors to select them · drag anchors, handles or segments to reshape · Alt-drag a handle breaks it · arrows nudge · Delete removes anchors",
+  },
+  {
     id: "brush",
     label: "Brush",
     shortcut: "B",
@@ -145,12 +208,21 @@ export interface ToolFamily {
   id: string;
   label: string;
   tools: ToolId[];
+  /** The tools Shift+key cycles through, when not all of them (as Shift+P skips the anchor tools). */
+  cycle?: ToolId[];
 }
 
 export const TOOL_FAMILIES: ToolFamily[] = [
   { id: "marquee", label: "Marquee tools", tools: ["marquee-rect", "marquee-ellipse"] },
   { id: "lasso", label: "Lasso tools", tools: ["lasso", "lasso-poly"] },
   { id: "select", label: "Selection tools", tools: ["object-select", "quick-select", "magic-wand"] },
+  {
+    id: "pen",
+    label: "Pen tools",
+    tools: ["pen", "freeform-pen", "content-aware-trace", "curvature-pen", "add-anchor", "delete-anchor", "convert-point"],
+    cycle: ["pen", "freeform-pen", "content-aware-trace", "curvature-pen"],
+  },
+  { id: "pathSelect", label: "Path selection tools", tools: ["path-select", "direct-select"] },
 ];
 
 export const familyOf = (tool: ToolId): ToolFamily | undefined => TOOL_FAMILIES.find((f) => f.tools.includes(tool));
@@ -164,8 +236,9 @@ export const familyForKey = (key: string): ToolFamily | undefined => {
 export const nextInFamily = (tool: ToolId): ToolId => {
   const family = familyOf(tool);
   if (!family) return tool;
-  const at = family.tools.indexOf(tool);
-  return family.tools[(at + 1) % family.tools.length];
+  const ring = family.cycle ?? family.tools;
+  const at = ring.indexOf(tool);
+  return ring[(at + 1) % ring.length];
 };
 
 /** Tools that make or change the pixel selection. */
@@ -180,3 +253,21 @@ export const SELECTION_TOOLS: ToolId[] = [
 ];
 
 export const isSelectionTool = (tool: ToolId) => SELECTION_TOOLS.includes(tool);
+
+/** The Pen tools and the path selection tools: they draw and edit vector paths. */
+export const PATH_TOOLS: ToolId[] = [
+  "pen",
+  "freeform-pen",
+  "content-aware-trace",
+  "curvature-pen",
+  "add-anchor",
+  "delete-anchor",
+  "convert-point",
+  "path-select",
+  "direct-select",
+];
+
+export const isPathTool = (tool: ToolId) => PATH_TOOLS.includes(tool);
+
+/** Tools that create path components (and so care about Shape / Path mode). */
+export const PATH_DRAWING_TOOLS: ToolId[] = ["pen", "freeform-pen", "content-aware-trace", "curvature-pen"];

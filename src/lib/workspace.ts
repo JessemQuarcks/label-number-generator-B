@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Border, BorderStyle, ShapeKind, Typography } from "../types";
+import type { Border, BorderStyle, PathOp, ShapeKind, Typography } from "../types";
 import type { BrushSettings } from "./brush";
 import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_TIPS, DEFAULT_BRUSH } from "./brush";
 import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_KINDS } from "./shapes";
@@ -19,7 +19,7 @@ import { DEFAULT_GUIDE_PREFS, normalizeGuidePrefs } from "./guides";
  */
 export const WORKSPACE_KEY = "label-number-generator:workspace:v1";
 
-export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai";
+export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths";
 export type DockSide = "left" | "right";
 
 export const PANEL_TITLES: Record<PanelId, string> = {
@@ -29,6 +29,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   fonts: "Fonts",
   print: "Print run",
   ai: "Generative AI",
+  paths: "Paths",
 };
 
 export interface PanelPrefs {
@@ -52,6 +53,37 @@ export interface ToolDefaults {
   };
   brush: BrushSettings;
   select: SelectToolDefaults;
+  pen: PenToolDefaults;
+}
+
+/** Options shared by the Pen tools (Pen, Freeform, Content-Aware Tracing, Curvature). */
+export interface PenToolDefaults {
+  /** Shape: each new path is a vector shape layer (fill and stroke from the Shape tool). Path: a path in the Paths panel. */
+  mode: "shape" | "path";
+  /**
+   * How new components combine with the path's others. "new" (New Layer)
+   * gives each shape drawn in Shape mode a layer of its own; in Path mode
+   * it combines.
+   */
+  op: PathOp | "new";
+  /** Pen: preview the next segment as the pointer moves. */
+  rubberBand: boolean;
+  /** Pen: over a segment, a click adds an anchor; over an anchor, deletes it. */
+  autoAddDelete: boolean;
+  /** Freeform: how closely the fitted curves follow the drag, in screen px (0.5–10). */
+  curveFit: number;
+  /** Freeform: snap to edges in the picture. */
+  magnetic: boolean;
+  /** Magnetic: how far from the pointer edges are looked for, screen px (1–256). */
+  width: number;
+  /** Magnetic: the weakest edge it snaps to, % (1–100). */
+  contrast: number;
+  /** Magnetic: how often anchors are set, 0–100. */
+  frequency: number;
+  /** Content-Aware Tracing: how faint an edge it still follows, % (0–100). */
+  detail: number;
+  /** Content-Aware Tracing: how closely the traced path follows the edge. */
+  traceMode: "detailed" | "normal" | "simplified";
 }
 
 /** Options shared by the selection tools and the Remove tool. */
@@ -179,6 +211,19 @@ export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
     aiAssist: true,
     removeSize: 4,
   },
+  pen: {
+    mode: "path",
+    op: "new",
+    rubberBand: true,
+    autoAddDelete: true,
+    curveFit: 2,
+    magnetic: false,
+    width: 10,
+    contrast: 10,
+    frequency: 57,
+    detail: 50,
+    traceMode: "normal",
+  },
 };
 
 export const DEFAULT_AI: AiPrefs = {
@@ -197,8 +242,10 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
     brush: { visible: false, collapsed: false, dock: "right" },
     print: { visible: true, collapsed: false, dock: "right" },
     ai: { visible: true, collapsed: true, dock: "right" },
+    // Window ▸ Paths; it also opens the first time a pen tool is picked.
+    paths: { visible: false, collapsed: false, dock: "left" },
   },
-  panelOrder: ["layers", "fonts", "properties", "ai", "brush", "print"],
+  panelOrder: ["layers", "paths", "fonts", "properties", "ai", "brush", "print"],
   dockWidth: { left: 248, right: 304 },
   showToolbar: true,
   showOptionsBar: true,
@@ -221,7 +268,7 @@ function structuredCloneSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai"];
+const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths"];
 const BORDER_STYLES: BorderStyle[] = [
   "none",
   "solid",
@@ -326,6 +373,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
       },
       brush: normalizeBrush(td.brush),
       select: normalizeSelect(td.select),
+      pen: normalizePen(td.pen),
     },
     ai: normalizeAi(value.ai),
     moveTool: normalizeMoveTool(value.moveTool),
@@ -358,6 +406,26 @@ export const normalizeMoveTool = (value: unknown): MoveToolPrefs => {
     autoSelect: asBoolean(value.autoSelect, DEFAULT_MOVE_TOOL.autoSelect),
     autoSelectTarget: asEnum(value.autoSelectTarget, ["layer", "group"] as const, DEFAULT_MOVE_TOOL.autoSelectTarget),
     showTransformControls: asBoolean(value.showTransformControls, DEFAULT_MOVE_TOOL.showTransformControls),
+  };
+};
+
+export const normalizePen = (value: unknown): PenToolDefaults => {
+  const d = DEFAULT_TOOL_DEFAULTS.pen;
+  if (!isRecord(value)) return { ...d };
+  const num = (k: "curveFit" | "width" | "contrast" | "frequency" | "detail", min: number, max: number) =>
+    Math.min(max, Math.max(min, asNumber(value[k], d[k])));
+  return {
+    mode: asEnum(value.mode, ["shape", "path"] as const, d.mode),
+    op: asEnum(value.op, ["new", "combine", "subtract", "intersect", "exclude"] as const, d.op),
+    rubberBand: asBoolean(value.rubberBand, d.rubberBand),
+    autoAddDelete: asBoolean(value.autoAddDelete, d.autoAddDelete),
+    curveFit: num("curveFit", 0.5, 10),
+    magnetic: asBoolean(value.magnetic, d.magnetic),
+    width: Math.round(num("width", 1, 256)),
+    contrast: Math.round(num("contrast", 1, 100)),
+    frequency: Math.round(num("frequency", 0, 100)),
+    detail: Math.round(num("detail", 0, 100)),
+    traceMode: asEnum(value.traceMode, ["detailed", "normal", "simplified"] as const, d.traceMode),
   };
 };
 

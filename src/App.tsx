@@ -124,6 +124,24 @@ import { useScratch } from "./lib/scratch/useScratch";
 import type { PresetChoice } from "./components/NewProjectDialog";
 import { useHomePrefs, useSavedPresets } from "./lib/home";
 import type { LabelDesign } from "./types";
+import type { PathOp, VectorPath } from "./types";
+import type { MenuEntry } from "./components/Menu";
+import { usePaths } from "./lib/paths/usePaths";
+import type { PathTarget } from "./lib/paths/targets";
+import { nextPathName, readTarget, sameTarget } from "./lib/paths/targets";
+import { pathToSelection, selectionToPath } from "./lib/paths/region";
+import { fillPathPixels, rasterizeVectorMask as rasterizeVectorMaskOf, strokePathPixels } from "./lib/paths/paint";
+import type { EdgeMap } from "./lib/paths/edges";
+import { edgeMap } from "./lib/paths/edges";
+import { arrangeComponents, componentKeys, componentsOf, deleteAnchors, deleteComponents, parseKey, setOps, toCorner, toSmooth, updatePoint } from "./lib/paths/edit";
+import type { CanvasPaths } from "./components/PathTools";
+import PathsPanel from "./components/PathsPanel";
+import { FillPathDialog, MakeSelectionDialog, MakeWorkPathDialog, PathNameDialog, StrokePathDialog } from "./components/PathDialogs";
+import type { FillPathOptions, StrokePathOptions } from "./components/PathDialogs";
+import { featherSelection } from "./lib/selection/morph";
+import type { SelectionMode } from "./lib/selection/mask";
+import { isPathTool } from "./lib/tools";
+import type { Rgba } from "./lib/selection/wand";
 
 const shapeLabel = (kind: Parameters<typeof shapeDef>[0]) => shapeDef(kind).label;
 import { stepBrushSize } from "./lib/brush";
@@ -180,6 +198,7 @@ function App() {
     setSelection,
     selectAll,
     patchDesign,
+    updateDesign,
     setGuides,
     patchElement,
     patchElements,
@@ -261,6 +280,11 @@ function App() {
     | { kind: "newGuide"; editId?: string }
     | "guideLayout"
     | "guideOptions"
+    | { kind: "makeSelection"; target: PathTarget }
+    | { kind: "fillPath"; target: PathTarget }
+    | { kind: "strokePath"; target: PathTarget }
+    | "makeWorkPath"
+    | { kind: "pathName"; id: string; title: string; initial: string }
     | null
   >(null);
   /** Guides an open guide dialog is previewing on the canvas. */
@@ -381,6 +405,19 @@ function App() {
   useEffect(() => {
     if (maskTarget && !maskLayer) setMaskTarget(null);
   }, [maskTarget, maskLayer]);
+
+  /* ---------- paths: the Pen tools, the Paths panel, vector masks ---------- */
+
+  const paths = usePaths({
+    design: activeDesign,
+    selected: selectedCount === 1 ? selected : null,
+    updateDesign,
+    addElement: (type, overrides) => addElement(type, overrides),
+    selectLayer: setSelectedId,
+    shapeDefaults: ws.toolDefaults.shape,
+    pen: ws.toolDefaults.pen,
+    notify,
+  });
 
   /* ---------------------------------------------------------------------
    * Zoom & viewport
@@ -546,7 +583,13 @@ function App() {
     });
   };
 
+  /** The Paths panel opens the first time a path tool is picked in a session. */
+  const pathsPanelShown = useRef(false);
   const setTool = (next: ToolId) => {
+    if (isPathTool(next) && !pathsPanelShown.current) {
+      pathsPanelShown.current = true;
+      if (!ws.panels.paths.visible) revealPanel("paths");
+    }
     const family = familyOf(next);
     if (family) setFamilyTools((f) => (f[family.id] === next ? f : { ...f, [family.id]: next }));
     if (next === tool) return;
@@ -1117,6 +1160,199 @@ function App() {
     if (!addElement("image", overrides as Partial<LabelElement>)) notify("error", "This design has reached its layer limit.");
   };
 
+  /* ---------- path commands ---------- */
+
+  const pathOf = (target: PathTarget | null | undefined): VectorPath | null => (target ? readTarget(activeDesign, target) : null);
+  const hasSegments = (path: VectorPath | null): path is VectorPath => !!path && path.subpaths.some((sp) => sp.points.length >= 2);
+
+  /** Load a path as a selection: Make Selection, Ctrl+Enter, Ctrl-click in the Paths panel. */
+  const loadPathSelection = (target: PathTarget, mode: SelectionMode = "new", feather = 0, antiAlias = true) => {
+    const path = pathOf(target);
+    if (!hasSegments(path)) return notify("info", "That path has no area to select yet.");
+    let shape = pathToSelection(path, sel.size, { antiAlias });
+    if (feather > 0) shape = featherSelection(shape, feather * shape.pxPerMm);
+    sel.apply(shape, mode);
+  };
+
+  const fillPath = async (target: PathTarget, o: FillPathOptions) => {
+    const path = pathOf(target);
+    if (!hasSegments(path)) return notify("info", "That path has no area to fill yet.");
+    const paintTarget = beginPaint(false);
+    if (!paintTarget) return;
+    const color =
+      o.contents === "foreground"
+        ? brush.color
+        : o.contents === "background"
+          ? brush.secondaryColor
+          : o.contents === "white"
+            ? "#ffffff"
+            : o.contents === "black"
+              ? "#000000"
+              : o.color;
+    const src = await fillPathPixels(paintTarget, path, { ...o, color });
+    if (!src) return notify("error", "Couldn't fill the path in this browser.");
+    commitPaint(paintTarget, src);
+  };
+
+  const strokePath = async (target: PathTarget, o: StrokePathOptions) => {
+    const path = pathOf(target);
+    if (!hasSegments(path)) return notify("info", "That path has no segments to stroke yet.");
+    const paintTarget = beginPaint(o.tool === "eraser");
+    if (!paintTarget) return;
+    const settings = paintTarget.kind === "mask" ? paintTarget.settings : brush;
+    const src = await strokePathPixels(paintTarget, path, settings, { erase: o.tool === "eraser", simulatePressure: o.simulatePressure });
+    if (!src) return notify("error", "Couldn't stroke the path in this browser.");
+    commitPaint(paintTarget, src);
+  };
+
+  /** Make Work Path from the pixel selection; the selection gives way to the path, as in Photoshop. */
+  const makeWorkPath = (tolerance: number) => {
+    if (!sel.selection || !sel.hasSelection) return notify("info", "Make a selection first.");
+    const path = selectionToPath(sel.selection, tolerance);
+    if (path.subpaths.length === 0) return notify("info", "The selection is too small to trace.");
+    paths.create(path, `work-from-selection:${Date.now()}`, "path");
+    sel.deselect();
+    revealPanel("paths");
+  };
+
+  const rasterizeVectorMask = async () => {
+    const el = maskTargetLayer();
+    if (!el?.vectorMask) return;
+    const mask = await rasterizeVectorMaskOf(el);
+    if (!mask) return notify("error", "Couldn't rasterize the vector mask in this browser.");
+    const { vectorMask: _vm, ...rest } = { ...el, mask };
+    void _vm;
+    replaceElement(el.id, rest as LabelElement);
+    if (paths.active?.target.kind === "vmask" && paths.active.target.id === el.id) paths.setActive(null);
+  };
+
+  /** Edit the selected anchors or components of the active path. */
+  const editActive = (f: (path: VectorPath, keys: string[]) => VectorPath, key: string, clear = false) => {
+    const a = paths.active;
+    if (!a) return;
+    paths.write(a.target, f(a.path, paths.anchors), key);
+    if (clear) paths.setAnchors([]);
+  };
+  const convertAnchors = (to: "corner" | "smooth") =>
+    editActive(
+      (path, keys) =>
+        keys.map(parseKey).reduce((p, { sub, index }) => updatePoint(p, sub, index, (pt) => (to === "corner" ? toCorner(pt) : toSmooth(p.subpaths[sub], index))), path),
+      `convert-anchors:${Date.now()}`
+    );
+  const setComponentOps = (op: PathOp) => editActive((path, keys) => setOps(path, componentsOf(keys), op), `ops:${Date.now()}`);
+  const arrangeSelectedComponents = (to: "front" | "back") => {
+    const a = paths.active;
+    if (!a || paths.anchors.length === 0) return;
+    const { path, moved } = arrangeComponents(a.path, componentsOf(paths.anchors), to);
+    paths.write(a.target, path, `arrange:${Date.now()}`);
+    paths.setAnchors([...componentKeys(path, moved)]);
+  };
+  const deleteSelectedPathParts = () =>
+    editActive(
+      (path, keys) => (tool === "path-select" ? deleteComponents(path, componentsOf(keys)) : deleteAnchors(path, keys)),
+      `delete-parts:${Date.now()}`,
+      true
+    );
+
+  /** The operation all selected components share, or null when they differ. */
+  const selectedOp = (() => {
+    const a = paths.active;
+    if (!a || paths.anchors.length === 0) return null;
+    const ops = new Set(componentsOf(paths.anchors).map((i) => a.path.subpaths[i]?.op));
+    return ops.size === 1 ? [...ops][0] ?? null : null;
+  })();
+
+  /** The label's edges for Magnetic and Content-Aware Tracing, cached per composed picture. */
+  const edgeCache = useRef<{ rgba: Rgba; map: EdgeMap } | null>(null);
+  const labelEdges = async () => {
+    const rgba = await sel.fullRgba();
+    if (!rgba) return null;
+    if (edgeCache.current?.rgba !== rgba) edgeCache.current = { rgba, map: edgeMap(rgba) };
+    return { map: edgeCache.current.map, pxPerMm: sel.size.pxPerMm };
+  };
+
+  /** The Paths context menu: on the canvas with a path tool, or on a row of the Paths panel. */
+  const pathMenuItems = (target: PathTarget | null = paths.active?.target ?? null): MenuEntry[] => {
+    const entry = target ? paths.entries.find((e) => sameTarget(e.target, target)) : undefined;
+    const items: MenuEntry[] = [];
+    if (entry) {
+      const t = entry.target;
+      if (entry.kind === "work") {
+        items.push({ label: "Save Path…", onSelect: () => setDialog({ kind: "pathName", id: t.id, title: "Save Path", initial: nextPathName(activeDesign) }) });
+      }
+      if (entry.kind === "saved") {
+        items.push({ label: "Rename Path…", onSelect: () => setDialog({ kind: "pathName", id: t.id, title: "Rename Path", initial: entry.name }) });
+      }
+      items.push({ label: "Duplicate Path", onSelect: () => paths.duplicate(t) });
+      if (entry.kind !== "shape") items.push({ label: "Delete Path", danger: true, onSelect: () => paths.remove(t) });
+      items.push(
+        { kind: "separator" },
+        { label: "Make Selection…", shortcut: "Ctrl+Enter", onSelect: () => setDialog({ kind: "makeSelection", target: t }) },
+        { label: "Fill Path…", onSelect: () => setDialog({ kind: "fillPath", target: t }) },
+        { label: "Stroke Path…", onSelect: () => setDialog({ kind: "strokePath", target: t }) }
+      );
+      if (entry.kind !== "vmask") {
+        items.push({ label: "Create Vector Mask", disabled: selectedCount !== 1, onSelect: () => paths.addVectorMask("path") });
+      }
+      if (entry.kind !== "shape") items.push({ label: "Make Shape Layer", onSelect: paths.toShapeLayer });
+      items.push({ kind: "separator" });
+    }
+    items.push(
+      { label: "Make Work Path…", disabled: !sel.hasSelection, onSelect: () => setDialog("makeWorkPath") },
+      { label: "New Path", onSelect: paths.newPath }
+    );
+    if (paths.active && paths.anchors.length > 0) {
+      items.push(
+        { kind: "separator" },
+        { kind: "heading", label: `${paths.anchors.length} anchor${paths.anchors.length === 1 ? "" : "s"} selected` },
+        { label: "Corner points", onSelect: () => convertAnchors("corner") },
+        { label: "Smooth points", onSelect: () => convertAnchors("smooth") },
+        {
+          kind: "submenu",
+          label: "Path operation",
+          items: (["combine", "subtract", "intersect", "exclude"] as PathOp[]).map((op) => ({
+            label: { combine: "Combine shapes", subtract: "Subtract front shape", intersect: "Intersect shape areas", exclude: "Exclude overlapping" }[op],
+            checked: selectedOp === op,
+            onSelect: () => setComponentOps(op),
+          })),
+        },
+        { label: "Bring components to front", onSelect: () => arrangeSelectedComponents("front") },
+        { label: "Send components to back", onSelect: () => arrangeSelectedComponents("back") },
+        { label: tool === "path-select" ? "Delete components" : "Delete anchors", danger: true, onSelect: deleteSelectedPathParts }
+      );
+    }
+    return items;
+  };
+
+  /** Path selection tools can pick any visible shape layer's outline, topmost first. */
+  const pickablePaths = (): { target: PathTarget; path: VectorPath }[] =>
+    [...activeDesign.elements]
+      .reverse()
+      .filter((e) => e.type === "shape" && isLayerShown(e))
+      .flatMap((e) => {
+        const target: PathTarget = { kind: "shape", id: e.id };
+        const path = readTarget(activeDesign, target);
+        return path ? [{ target, path }] : [];
+      });
+
+  const canvasPaths: CanvasPaths = {
+    active: paths.active,
+    anchors: paths.anchors,
+    pen: ws.toolDefaults.pen,
+    pickable: pickablePaths,
+    onAnchors: paths.setAnchors,
+    onActivate: paths.setActive,
+    onWrite: paths.write,
+    onCreate: (path, key) => paths.create(path, key),
+    onSelectLayer: (id) => {
+      setMaskTarget(null);
+      setSelectedId(id);
+    },
+    edges: labelEdges,
+    edgesKey: activeDesign.elements,
+    onContextMenu: (event) => openContextMenu(event, pathMenuItems(), "Path actions"),
+  };
+
   /** Select and Mask ▸ OK. */
   const finishRefine = async (output: RefineOutput) => {
     const result = sel.closeRefine(true);
@@ -1453,6 +1689,16 @@ function App() {
     generateSimilar: () => selectedPixelLayer && void gen.similar(selectedPixelLayer),
     generateImage: () => openAiPanel(),
     aiModels: () => setModelsOpen(true),
+
+    pathMakeSelection: () => paths.active && setDialog({ kind: "makeSelection", target: paths.active.target }),
+    pathFill: () => paths.active && setDialog({ kind: "fillPath", target: paths.active.target }),
+    pathStroke: () => paths.active && setDialog({ kind: "strokePath", target: paths.active.target }),
+    makeWorkPath: () => (sel.hasSelection ? setDialog("makeWorkPath") : notify("info", "Make a selection first.")),
+    newPath: paths.newPath,
+    vectorMask: (kind) => paths.addVectorMask(kind),
+    toggleVectorMask: () => paths.toggleVectorMask(),
+    deleteVectorMask: () => selected?.vectorMask && paths.remove({ kind: "vmask", id: selected.id }),
+    rasterizeVectorMask: () => void rasterizeVectorMask(),
   };
 
   const menuCtx: MenuContext = {
@@ -1477,6 +1723,7 @@ function App() {
     canReselect: sel.canReselect,
     aiCan: ai.can,
     maskTarget: maskLayer?.id ?? null,
+    hasActivePath: !!paths.active,
     transform: transform
       ? { mode: transform.mode, canWarp: canWarp(transform), warpStyle: transform.warp?.style ?? null }
       : null,
@@ -1598,6 +1845,8 @@ function App() {
         if (event.code === "KeyX" && event.shiftKey && !event.altKey) return cmd.filter("liquify"), true;
         if (event.code === "KeyV" && event.altKey && !event.shiftKey) return cmd.filter("vanishingPoint"), true;
         if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
+        // Ctrl+Enter: the active path as a selection, as in Photoshop.
+        if (key === "Enter" && paths.active) return loadPathSelection(paths.active.target, event.shiftKey ? "add" : event.altKey ? "subtract" : "new"), true;
         if (lower === "z" && event.shiftKey) return redo(), true;
         if (lower === "z") return undo(), true;
         if (lower === "y") return redo(), true;
@@ -1940,6 +2189,30 @@ function App() {
           collapsed: p.collapsed,
           content: <BrushPanel brush={brush} onChange={setBrush} />,
         };
+      case "paths":
+        return {
+          id,
+          collapsed: p.collapsed,
+          content: (
+            <PathsPanel
+              entries={paths.entries}
+              active={paths.active?.target ?? null}
+              labelSize={{ width: activeDesign.width, height: activeDesign.height }}
+              hasPixelSelection={sel.hasSelection}
+              canMask={selectedCount === 1}
+              onActivate={paths.setActive}
+              onRename={paths.rename}
+              onFill={(target) => setDialog({ kind: "fillPath", target })}
+              onStroke={(target) => setDialog({ kind: "strokePath", target })}
+              onLoadSelection={(target, mode) => loadPathSelection(target, mode)}
+              onMakeWorkPath={() => setDialog("makeWorkPath")}
+              onAddMask={() => paths.addVectorMask("path")}
+              onNew={paths.newPath}
+              onDelete={paths.remove}
+              onContextMenu={(event, target) => openContextMenu(event, pathMenuItems(target), "Path actions")}
+            />
+          ),
+        };
       case "ai":
         return {
           id,
@@ -2247,6 +2520,32 @@ function App() {
               onSelectAndMask: () => void sel.openRefine(),
               onDeselect: sel.deselect,
             }}
+            paths={{
+              pen: ws.toolDefaults.pen,
+              onPen: (patch) => setToolDefaults("pen", patch),
+              shapeDefaults: ws.toolDefaults.shape,
+              onShapeDefaults: (patch) => setToolDefaults("shape", patch),
+              shape: (() => {
+                const t = paths.active?.target;
+                const el = t?.kind === "shape" ? activeDesign.elements.find((e) => e.id === t.id) : undefined;
+                return el?.type === "shape" ? el : null;
+              })(),
+              onShapeChange: (patch) => {
+                const t = paths.active?.target;
+                if (t?.kind === "shape") patchElement(t.id, patch as Partial<LabelElement>);
+              },
+              hasActivePath: !!paths.active && paths.active.path.subpaths.length > 0,
+              selectedAnchors: paths.anchors.length,
+              selectedOp,
+              onSetOp: setComponentOps,
+              onArrange: arrangeSelectedComponents,
+              onConvert: convertAnchors,
+              onDeleteSelected: deleteSelectedPathParts,
+              onMakeSelection: () => paths.active && setDialog({ kind: "makeSelection", target: paths.active.target }),
+              onMakeMask: () => paths.addVectorMask("path"),
+              onMakeShape: paths.toShapeLayer,
+              canMask: selectedCount === 1,
+            }}
           />
         )}
 
@@ -2348,6 +2647,7 @@ function App() {
                 }}
                 onSelectionGesture={(g) => void sel.handleGesture(g)}
                 onRemoveStroke={(points, diameterMm) => void gen.remove({ points, diameterMm })}
+                paths={canvasPaths}
                 guides={{
                   prefs: ws.guides,
                   preview: guidePreview,
@@ -2544,6 +2844,28 @@ function App() {
             tips={memoryTips}
             onAction={(kind) => void runMemoryAction(kind)}
             onClose={() => setMemoryTab(null)}
+          />
+        )}
+        {typeof dialog === "object" && dialog?.kind === "makeSelection" && (
+          <MakeSelectionDialog
+            hasSelection={sel.hasSelection}
+            onApply={(o) => loadPathSelection(dialog.target, o.mode, o.feather, o.antiAlias)}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {typeof dialog === "object" && dialog?.kind === "fillPath" && (
+          <FillPathDialog foreground={brush.color} onApply={(o) => void fillPath(dialog.target, o)} onClose={() => setDialog(null)} />
+        )}
+        {typeof dialog === "object" && dialog?.kind === "strokePath" && (
+          <StrokePathDialog onApply={(o) => void strokePath(dialog.target, o)} onClose={() => setDialog(null)} />
+        )}
+        {dialog === "makeWorkPath" && <MakeWorkPathDialog onApply={makeWorkPath} onClose={() => setDialog(null)} />}
+        {typeof dialog === "object" && dialog?.kind === "pathName" && (
+          <PathNameDialog
+            title={dialog.title}
+            initial={dialog.initial}
+            onApply={(name) => paths.rename(dialog.id, name)}
+            onClose={() => setDialog(null)}
           />
         )}
         {dialog === "describe" && (

@@ -56,6 +56,7 @@ import { isGalleryFilterId, normalizeParams } from "./filters/galleryCatalog";
 import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
 import { COLOR_MODELS } from "./colorMode";
 import { normalizeGuides } from "./guides";
+import { normalizeDesignPaths, normalizeVectorMask, normalizeVectorPath } from "./paths/normalize";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -682,6 +683,10 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
       const warp = normalizeWarp(value.warp);
       return warp ? { warp } : {};
     })(),
+    ...(() => {
+      const vectorMask = normalizeVectorMask(value.vectorMask);
+      return vectorMask ? { vectorMask } : {};
+    })(),
   };
 
   switch (type) {
@@ -722,11 +727,14 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
       };
     }
     case "shape": {
-      const shape = asEnum(value.shape, SHAPE_KINDS, "rectangle");
+      const path = value.shape === "path" ? normalizeVectorPath(value.path) : null;
+      // A path shape without a readable outline has nothing to draw: fall back to a rectangle.
+      const shape = path ? "path" : asEnum(value.shape, SHAPE_KINDS, "rectangle");
       return {
         ...base,
         type: "shape",
         ...(shape !== "rectangle" ? { shape } : {}),
+        ...(path ? { path } : {}),
         ...(typeof value.sides === "number" ? { sides: Math.min(Math.max(Math.round(value.sides), 3), 64) } : {}),
         ...(typeof value.innerRadius === "number"
           ? { innerRadius: Math.min(Math.max(value.innerRadius, 5), 95) }
@@ -856,6 +864,7 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     ...(normalizeGlobalLight(value.globalLight) ? { globalLight: normalizeGlobalLight(value.globalLight) } : {}),
     ...(normalizeColorMode(value.colorMode) ? { colorMode: normalizeColorMode(value.colorMode) } : {}),
     ...(normalizeGuides(value.guides).length ? { guides: normalizeGuides(value.guides) } : {}),
+    ...(normalizeDesignPaths(value.paths).length ? { paths: normalizeDesignPaths(value.paths) } : {}),
     ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
       ? { updatedAt: Math.round(value.updatedAt) }
       : {}),

@@ -98,7 +98,22 @@ export type IconName =
   | "refine"
   | "deselect"
   | "expand"
-  | "server";
+  | "server"
+  | "pen"
+  | "freeformPen"
+  | "curvaturePen"
+  | "traceEdges"
+  | "anchorAdd"
+  | "anchorDelete"
+  | "anchorConvert"
+  | "pathSelect"
+  | "directSelect"
+  | "paths"
+  | "fillPath"
+  | "strokePath"
+  | "pathToSelection"
+  | "selectionToPath"
+  | "vectorMask";
 
 const PATHS: Record<IconName, ReactNode> = {
   move: <path d="M3 2.5l9 4-3.8 1.3L6.9 11.7z M8.3 8.1l3.4 3.4" />,
@@ -308,6 +323,80 @@ const PATHS: Record<IconName, ReactNode> = {
       <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />
       <rect x="2.5" y="9" width="11" height="4.5" rx="1" />
       <path d="M5 4.8h.1 M5 11.3h.1" />
+    </>
+  ),
+  // The pen nib, and its variants for the other pen tools.
+  pen: (
+    <>
+      <path d="M8 1.8l4 5.6-1.8 4.6H5.8L4 7.4z M8 1.8v4.6 M6 14.2h4" />
+      <circle cx="8" cy="7.6" r="1" />
+    </>
+  ),
+  freeformPen: (
+    <>
+      <path d="M9.5 1.8l3.6 5-1.6 4.2H7.6L6 6.8z M9.5 1.8v4" />
+      <path d="M1.5 13.5c1.5-2 2.5 1 4-.5s2-1.5 3.5 0" />
+    </>
+  ),
+  curvaturePen: (
+    <>
+      <path d="M9.5 1.8l3.6 5-1.6 4.2H7.6L6 6.8z M9.5 1.8v4" />
+      <path d="M1.5 14C3 9 6 13.5 8.5 13.8" />
+      <circle cx="1.8" cy="14" r=".8" />
+    </>
+  ),
+  traceEdges: (
+    <>
+      <path d="M9.5 1.8l3.6 5-1.6 4.2H7.6L6 6.8z M9.5 1.8v4" />
+      <path d="M1.5 9.5l2 4.5 4-1" strokeDasharray="1.6 1.2" />
+    </>
+  ),
+  anchorAdd: (
+    <>
+      <path d="M8.5 1.8l3.6 5-1.6 4.2H6.6L5 6.8z M8.5 1.8v4" />
+      <path d="M3 11v4 M1 13h4" />
+    </>
+  ),
+  anchorDelete: (
+    <>
+      <path d="M8.5 1.8l3.6 5-1.6 4.2H6.6L5 6.8z M8.5 1.8v4" />
+      <path d="M1 13h4" />
+    </>
+  ),
+  anchorConvert: (
+    <>
+      <path d="M2.5 13.5L8 4l5.5 9.5" />
+      <rect x="6.6" y="2.6" width="2.8" height="2.8" />
+    </>
+  ),
+  pathSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" fill="currentColor" />,
+  directSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" />,
+  paths: (
+    <>
+      <path d="M2.5 12C4 4 9 4 13.5 4" />
+      <rect x="1.3" y="11" width="2.4" height="2.4" />
+      <rect x="12.3" y="2.8" width="2.4" height="2.4" />
+    </>
+  ),
+  fillPath: <path d="M3 11.5C2 6 6 2.5 10 3.5s4.5 6 1.5 8.5S4 14 3 11.5z" fill="currentColor" fillOpacity={0.55} />,
+  strokePath: (
+    <>
+      <path d="M3 11.5C2 6 6 2.5 10 3.5s4.5 6 1.5 8.5S4 14 3 11.5z" strokeWidth={2.2} />
+    </>
+  ),
+  pathToSelection: <path d="M3 11.5C2 6 6 2.5 10 3.5s4.5 6 1.5 8.5S4 14 3 11.5z" strokeDasharray="1.8 1.4" />,
+  selectionToPath: (
+    <>
+      <rect x="1.5" y="1.5" width="8" height="8" strokeDasharray="1.8 1.4" />
+      <path d="M7 14.5c0-5 2.5-7.5 7.5-7.5" />
+      <rect x="5.8" y="13.3" width="2.4" height="2.4" />
+    </>
+  ),
+  vectorMask: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="1" />
+      <path d="M4.5 11C5.5 6 9 5 11.5 5.5" />
+      <rect x="3.4" y="10" width="2.2" height="2.2" fill="currentColor" />
     </>
   ),
 };

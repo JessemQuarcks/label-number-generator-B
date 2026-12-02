@@ -97,6 +97,76 @@ export interface ElementBase {
   distort?: number[];
   /** Free Transform ▸ Warp. Optional: unset means no warp. */
   warp?: Warp;
+  /**
+   * A vector mask: a resolution-independent path that clips the layer, as
+   * in Photoshop. Applies together with the pixel mask. Optional: unset
+   * means none.
+   */
+  vectorMask?: VectorMask;
+}
+
+/* -------------------------------------------------------------------------
+ * Vector paths (Pen tools, Paths panel, shape layers, vector masks)
+ * ---------------------------------------------------------------------- */
+
+/**
+ * One anchor of a Bézier path. `in` and `out` are the direction handles
+ * (absolute, in the same space as the anchor); a missing handle sits on
+ * the anchor, which makes that side of the anchor a straight segment.
+ */
+export interface PathPoint {
+  x: number;
+  y: number;
+  in?: { x: number; y: number };
+  out?: { x: number; y: number };
+  /**
+   * A smooth point: its two handles stay in line, so moving one swings the
+   * other. Unset is a corner point, whose handles move independently.
+   */
+  smooth?: boolean;
+  /** Placed by the Curvature Pen: its handles follow its neighbours automatically. */
+  auto?: boolean;
+}
+
+/**
+ * How a path component combines with the components beneath it (earlier in
+ * the list), as Photoshop's path operations: Combine Shapes, Subtract Front
+ * Shape, Intersect Shape Areas and Exclude Overlapping Shapes.
+ */
+export type PathOp = "combine" | "subtract" | "intersect" | "exclude";
+
+/** One component (subpath) of a path. */
+export interface Subpath {
+  points: PathPoint[];
+  closed: boolean;
+  op: PathOp;
+}
+
+export interface VectorPath {
+  subpaths: Subpath[];
+}
+
+/**
+ * A path in the Paths panel, in label millimetres. The Work Path is the
+ * temporary one the Pen draws into when no path is chosen; saving it turns
+ * it into an ordinary, named path.
+ */
+export interface DesignPath {
+  id: string;
+  name: string;
+  /** The Work Path. At most one per design. */
+  work?: boolean;
+  path: VectorPath;
+}
+
+/**
+ * A layer's vector mask. The path is in FRACTIONS of the layer's mask frame
+ * (the element box; an image's full, uncropped frame), so it scales with the
+ * layer. Inside the path the layer shows; outside it is hidden.
+ */
+export interface VectorMask {
+  path: VectorPath;
+  enabled: boolean;
 }
 
 /** Warp presets, as in Photoshop's Warp Style menu. "custom" is hand-edited. */
@@ -781,7 +851,9 @@ export type ShapeKind =
   | "burst"
   | "cross"
   | "check"
-  | "drop";
+  | "drop"
+  /** A free-form vector shape drawn with the Pen tools; its outline is `path`. */
+  | "path";
 
 export interface ShapeElement extends ElementBase {
   type: "shape";
@@ -794,6 +866,8 @@ export interface ShapeElement extends ElementBase {
   /** A CSS colour, or "none" for no fill (the stroke still shows). */
   fill: string;
   border: Border;
+  /** `shape: "path"` only: the outline, in FRACTIONS of the box, so it scales with the layer. */
+  path?: VectorPath;
 }
 
 /**
@@ -2107,6 +2181,8 @@ export interface LabelDesign {
   colorMode?: ColorMode;
   /** View ▸ Guides. Optional: unset means none. */
   guides?: Guide[];
+  /** The Paths panel: the Work Path and saved paths. Optional: unset means none. */
+  paths?: DesignPath[];
 }
 
 export interface PrintSettings {

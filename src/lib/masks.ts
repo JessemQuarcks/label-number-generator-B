@@ -11,7 +11,8 @@
  * that mapping, in both directions.
  */
 import type { CSSProperties } from "react";
-import type { LabelElement, LayerMask } from "../types";
+import type { LabelElement, LayerMask, VectorMask } from "../types";
+import { regionSvgDataUrl } from "./paths/region";
 import type { Rect } from "./imageEdit";
 import { fullFrame } from "./imageEdit";
 import type { Selection, SelectionSize } from "./selection/mask";
@@ -134,9 +135,27 @@ export const isMaskSrc = (src: unknown): src is string =>
   typeof src === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=\s]+$/.test(src);
 
 /** The CSS that applies a mask to the element it is set on. */
-export const maskStyle = (mask: LayerMask | undefined): CSSProperties => {
-  if (!mask || !mask.enabled || !isMaskSrc(mask.src)) return {};
-  const image = `url("${mask.src}")`;
+const vectorMaskUrls = new WeakMap<object, string>();
+/** A vector mask as a CSS mask image (cached per path: paths are immutable). */
+const vectorMaskImage = (vm: VectorMask): string => {
+  const hit = vectorMaskUrls.get(vm.path);
+  if (hit) return hit;
+  const url = regionSvgDataUrl(vm.path);
+  vectorMaskUrls.set(vm.path, url);
+  return url;
+};
+
+/**
+ * CSS for a layer's masks: the pixel mask (luminance PNG) and the vector
+ * mask (the path's area as SVG), each stretched over the mask frame. With
+ * both, the layer shows only where both reveal it.
+ */
+export const maskStyle = (mask: LayerMask | undefined, vectorMask?: VectorMask): CSSProperties => {
+  const layers: string[] = [];
+  if (mask && mask.enabled && isMaskSrc(mask.src)) layers.push(`url("${mask.src}")`);
+  if (vectorMask && vectorMask.enabled) layers.push(vectorMaskImage(vectorMask));
+  if (layers.length === 0) return {};
+  const image = layers.join(", ");
   return {
     maskImage: image,
     WebkitMaskImage: image,
@@ -149,11 +168,15 @@ export const maskStyle = (mask: LayerMask | undefined): CSSProperties => {
     WebkitMaskRepeat: "no-repeat",
     maskPosition: "0 0",
     WebkitMaskPosition: "0 0",
+    ...(layers.length > 1
+      ? ({ maskComposite: "intersect", WebkitMaskComposite: "source-in" } as CSSProperties)
+      : {}),
   };
 };
 
 /** Whether `el` currently shows through a mask. */
-export const hasActiveMask = (el: LabelElement) => !!el.mask && el.mask.enabled && isMaskSrc(el.mask.src);
+export const hasActiveMask = (el: LabelElement) =>
+  (!!el.mask && el.mask.enabled && isMaskSrc(el.mask.src)) || !!el.vectorMask?.enabled;
 
 /** A colour as the grey a mask stores for it (its luminance): how much it reveals. */
 export const toGrey = (hex: string): string => {

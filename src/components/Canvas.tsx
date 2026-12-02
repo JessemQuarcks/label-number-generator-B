@@ -42,6 +42,9 @@ import type { Guide } from "../types";
 import type { GuidePrefs } from "../lib/guides";
 import { linesOf, snapShift, SNAP_PX, snapValue } from "../lib/guides";
 import RulersAndGuides, { RULER_PX } from "./RulersAndGuides";
+import type { CanvasPaths } from "./PathTools";
+import { usePathTools } from "./PathTools";
+import { isPathTool, PATH_TOOLS } from "../lib/tools";
 
 export interface CropSession {
   id: string;
@@ -142,6 +145,8 @@ interface CanvasProps {
   onRemoveStroke: (points: Pt[], diameterMm: number) => void;
   /** Rulers and guides. Optional: without it there are neither. */
   guides?: CanvasGuides;
+  /** The Pen tools and path selection tools. Optional: without it they do nothing. */
+  paths?: CanvasPaths;
 }
 
 interface PaintSession {
@@ -180,8 +185,8 @@ const snapTo = (value: number, on: boolean) =>
   on ? Math.round(value / SNAP_MM) * SNAP_MM : round(value, 2);
 
 const PAINT_TOOLS: ToolId[] = ["brush", "eraser"];
-/** Tools that work on pixels anywhere on the label, never on a layer's box. */
-const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand"];
+/** Tools that work anywhere on the label, never on a layer's box (pixels, and the path tools). */
+const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand", ...PATH_TOOLS];
 /** Tools with a round brush cursor. */
 const ROUND_CURSOR: ToolId[] = ["brush", "eraser", "remove", "quick-select"];
 
@@ -253,6 +258,7 @@ const Canvas = ({
   onSelectionGesture,
   onRemoveStroke,
   guides,
+  paths,
 }: CanvasProps) => {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -302,6 +308,8 @@ const Canvas = ({
     },
     [scale]
   );
+
+  const pathTools = usePathTools({ tool, paths, scale, pointToMm });
 
   /* ---------- wheel: Alt (or Ctrl / pinch) zooms about the cursor ---------- */
   useEffect(() => {
@@ -986,6 +994,10 @@ const Canvas = ({
       void startPaint(event, tool === "eraser");
       return;
     }
+    if (isPathTool(tool)) {
+      pathTools.onPointerDown(event);
+      return;
+    }
     if (startSelectionTool(event)) return;
     const createType = CREATE_TOOLS[tool];
     if (createType) {
@@ -1091,6 +1103,10 @@ const Canvas = ({
 
   const handleViewportContextMenu = (event: React.MouseEvent) => {
     event.preventDefault();
+    if (isPathTool(tool) && paths) {
+      paths.onContextMenu(event);
+      return;
+    }
     if (transform) {
       onTransformMenu(event);
       return;
@@ -1163,7 +1179,9 @@ const Canvas = ({
         : "default"
       : selection.busy && isSelectionTool(tool)
         ? "progress"
-        : TOOL_CURSOR[tool] ?? "default";
+        : isPathTool(tool)
+          ? pathTools.cursor
+          : TOOL_CURSOR[tool] ?? "default";
 
   // Selection chrome: hidden while painting, cropping or transforming, or when switched off.
   const showChrome = moveOptions.showTransformControls && !transform && !PIXEL_TOOLS.includes(tool);
@@ -1201,6 +1219,7 @@ const Canvas = ({
         if (ROUND_CURSOR.includes(tool)) moveBrushCursor(e);
         const p = poly.current;
         if (p) setSelDraft({ kind: "poly", points: p.points.slice(), hover: at });
+        pathTools.onPointerMove(e);
         if (transform) {
           const over = insideFrame(transform, at) ? "inside" : "outside";
           if (over !== frameHover) setFrameHover(over);
@@ -1208,6 +1227,7 @@ const Canvas = ({
       }}
       onPointerLeave={() => {
         setPointerMm(null);
+        pathTools.onPointerLeave();
         if (brushCursorRef.current) brushCursorRef.current.style.display = "none";
       }}
       onContextMenu={handleViewportContextMenu}
@@ -1445,6 +1465,8 @@ const Canvas = ({
                 }}
               />
             )}
+
+            {pathTools.overlay(px)}
 
             <SelectionOverlay
               width={px(design.width)}

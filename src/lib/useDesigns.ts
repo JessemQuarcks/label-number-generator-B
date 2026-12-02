@@ -969,6 +969,8 @@ export const useDesigns = (scratch?: ScratchStore) => {
     setSelection,
     selectAll,
     patchDesign,
+    /** Change the active design with a function of its latest state; calls sharing `key` form one undo step. */
+    updateDesign: updateActive,
     setGuides,
     patchElement,
     patchElements,

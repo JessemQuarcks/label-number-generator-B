@@ -38,6 +38,8 @@ import { SHAPE_ICONS, SHAPES, shapeDef } from "../lib/shapes";
 import type { BrushSettings } from "../lib/brush";
 import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_PRESETS } from "../lib/brush";
 import { MenuList } from "./Menu";
+import PathOptions from "./PathOptions";
+import type { PathOptionsProps } from "./PathOptions";
 
 
 export interface OptionsBarProps {
@@ -92,6 +94,8 @@ export interface OptionsBarProps {
     onGrid: (on: boolean) => void;
     onSnap: (on: boolean) => void;
   };
+  /** The Pen tools' and path selection tools' options (everything but the tool itself). */
+  paths?: Omit<PathOptionsProps, "tool">;
 }
 
 const InlineText = ({
@@ -167,6 +171,7 @@ const OptionsBar = ({
   transform,
   onShowBrushPanel,
   select,
+  paths,
 }: OptionsBarProps) => {
   const def = toolById(tool);
   const [shapeMenu, setShapeMenu] = useState(false);
@@ -703,6 +708,17 @@ const OptionsBar = ({
             </span>
           </>
         );
+
+      case "pen":
+      case "freeform-pen":
+      case "content-aware-trace":
+      case "curvature-pen":
+      case "add-anchor":
+      case "delete-anchor":
+      case "convert-point":
+      case "path-select":
+      case "direct-select":
+        return paths ? <PathOptions tool={tool} {...paths} /> : null;
 
       case "crop": {
         if (!crop.session) {

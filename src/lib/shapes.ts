@@ -16,6 +16,7 @@ export const SHAPE_ICONS: Record<ShapeKind, IconName> = {
   cross: "cross",
   check: "check",
   drop: "drop",
+  path: "pen",
 };
 
 export interface ShapeDef {
@@ -41,8 +42,11 @@ export const SHAPES: ShapeDef[] = [
   { kind: "drop", label: "Drop", group: "custom" },
 ];
 
+/** Shapes drawn with the Pen tools. Not offered by the Shape tool's picker. */
+export const PATH_SHAPE: ShapeDef = { kind: "path", label: "Custom path", group: "custom" };
+
 export const shapeDef = (kind: ShapeKind | undefined): ShapeDef =>
-  SHAPES.find((s) => s.kind === (kind ?? "rectangle")) ?? SHAPES[0];
+  kind === "path" ? PATH_SHAPE : SHAPES.find((s) => s.kind === (kind ?? "rectangle")) ?? SHAPES[0];
 
 export const SHAPE_KINDS = SHAPES.map((s) => s.kind);
 
@@ -163,6 +167,9 @@ export const shapePath = (
         `H${f(x0 + r)} Q${f(x0)} ${f(bottom)} ${f(x0)} ${f(bottom - r)} V${f(y0 + r)} Q${f(x0)} ${f(y0)} ${f(x0 + r)} ${f(y0)} Z`
       );
     }
+    case "path":
+      // Pen shapes carry their own outline (see lib/paths); there is no preset to draw.
+      return "";
     case "drop": {
       const p = (u: number, v: number) => at(u, v).map(f).join(" ");
       return `M${p(0.5, 0)} C${p(0.5, 0)} ${p(1, 0.5)} ${p(1, 0.68)} C${p(1, 0.88)} ${p(0.78, 1)} ${p(0.5, 1)} C${p(0.22, 1)} ${p(0, 0.88)} ${p(0, 0.68)} C${p(0, 0.5)} ${p(0.5, 0)} ${p(0.5, 0)} Z`;

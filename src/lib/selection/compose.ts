@@ -17,6 +17,8 @@ import { effectsToCss } from "../effects";
 import { isEffectivelyVisible } from "../layers";
 import { formatNumber } from "../numbering";
 import { isOpenShape, shapePath } from "../shapes";
+import { drawRegion, subpathPath2D } from "../paths/region";
+import type { VectorMask } from "../../types";
 import { maskFrame } from "../masks";
 import { context2d, loadImage, makeCanvas } from "./pixels";
 import type { Pt } from "../transform";
@@ -61,6 +63,20 @@ const maskCanvas = async (src: string, w: number, h: number): Promise<HTMLCanvas
   }
   ctx.putImageData(data, 0, 0);
   return c;
+};
+
+/** Clip what is on `ctx` (w × h px, over the mask frame) to a vector mask's area. */
+const applyVectorMask = (ctx: CanvasRenderingContext2D, vm: VectorMask | undefined, w: number, h: number) => {
+  if (!vm?.enabled) return;
+  const m = makeCanvas(w, h);
+  const mctx = context2d(m);
+  if (!mctx) return;
+  drawRegion(mctx, vm.path, (p) => ({ x: p.x * w, y: p.y * h }));
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.drawImage(m, 0, 0);
+  ctx.restore();
 };
 
 /** Where an image's pixels land inside its frame for a given object-fit. */
@@ -160,6 +176,7 @@ const drawLayer = async (
         }
       }
       fctx.restore();
+      applyVectorMask(fctx, el.vectorMask, full.width, full.height);
       cctx.drawImage(full, fx, fy, fw, fh);
       break;
     }
@@ -171,6 +188,33 @@ const drawLayer = async (
       break;
     }
     case "shape": {
+      if (el.shape === "path") {
+        const path = el.path ?? { subpaths: [] };
+        const toPx = (p: { x: number; y: number }) => ({ x: p.x * W, y: p.y * H });
+        if (el.fill !== "none") {
+          // The area with its path operations, then recoloured.
+          const area = makeCanvas(W, H);
+          const actx = context2d(area);
+          if (actx) {
+            drawRegion(actx, path, toPx);
+            actx.globalCompositeOperation = "source-in";
+            actx.fillStyle = el.fill;
+            actx.fillRect(0, 0, W, H);
+            cctx.drawImage(area, 0, 0);
+          }
+        }
+        const stroked = el.border.style !== "none" && el.border.width > 0;
+        const allOpen = path.subpaths.every((sp) => !sp.closed);
+        if (stroked || (allOpen && el.fill === "none")) {
+          cctx.save();
+          cctx.lineWidth = (stroked ? el.border.width : 0.3) * pxPerMm;
+          cctx.strokeStyle = stroked ? el.border.color : "#000000";
+          cctx.lineJoin = "round";
+          for (const sp of path.subpaths) cctx.stroke(subpathPath2D(sp, toPx, false));
+          cctx.restore();
+        }
+        break;
+      }
       const kind = el.shape ?? "rectangle";
       const stroked = el.border.style !== "none" && el.border.width > 0;
       const open = isOpenShape(kind);
@@ -284,6 +328,7 @@ const drawLayer = async (
       cctx.globalCompositeOperation = "source-over";
     }
   }
+  if (el.type !== "image") applyVectorMask(cctx, el.vectorMask, W, H);
 
   const css = "effects" in el ? effectsToCss(el.effects) : undefined;
   ctx.filter = filterForCanvas(css, pxPerMm);
