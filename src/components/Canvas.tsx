@@ -38,6 +38,10 @@ import { containsPoint, frameTransformCss, hasDistort, hasWarp, outlineOf } from
 import { layersAt } from "../lib/hitTest";
 import TransformOverlay, { ROTATE_CURSOR } from "./TransformOverlay";
 import { insideFrame, rotatesOutside, startBodyGesture } from "../lib/transformGestures";
+import type { Guide } from "../types";
+import type { GuidePrefs } from "../lib/guides";
+import { linesOf, snapShift, SNAP_PX, snapValue } from "../lib/guides";
+import RulersAndGuides, { RULER_PX } from "./RulersAndGuides";
 
 export interface CropSession {
   id: string;
@@ -69,6 +73,19 @@ export interface CanvasSelection {
   grid: { width: number; height: number };
   busy: boolean;
   refine: { selection: Selection; view: RefineView; opacity: number } | null;
+}
+
+/** Rulers and guides: how they show, and what moving them does. */
+export interface CanvasGuides {
+  prefs: GuidePrefs;
+  /** Guides an open dialog is previewing. */
+  preview: Guide[] | null;
+  /** Replace the design's guides; calls sharing `key` form one undo step. */
+  onChange: (guides: Guide[], key: string) => void;
+  onShow: () => void;
+  onEdit: (id: string) => void;
+  onGuideMenu: (event: React.MouseEvent, id: string) => void;
+  onRulerMenu: (event: React.MouseEvent) => void;
 }
 
 interface CanvasProps {
@@ -123,6 +140,8 @@ interface CanvasProps {
   onSelectionGesture: (gesture: SelectionGesture) => void;
   /** A Remove-tool stroke, label mm, with the brush diameter in mm. */
   onRemoveStroke: (points: Pt[], diameterMm: number) => void;
+  /** Rulers and guides. Optional: without it there are neither. */
+  guides?: CanvasGuides;
 }
 
 interface PaintSession {
@@ -233,8 +252,10 @@ const Canvas = ({
   selectOptions,
   onSelectionGesture,
   onRemoveStroke,
+  guides,
 }: CanvasProps) => {
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [drawing, setDrawing] = useState<{ type: CreatableType; rect: Rect } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -258,8 +279,16 @@ const Canvas = ({
   const expandedIds = useMemo(() => expandSelection(selectedIds, layerState), [selectedIds, layerState]);
 
   // Latest props for window-level handlers that outlive a render.
-  const latest = useRef({ design, selectedIds, snap, crop, expandedIds, transform, onTransformChange });
-  latest.current = { design, selectedIds, snap, crop, expandedIds, transform, onTransformChange };
+  const latest = useRef({ design, selectedIds, snap, crop, expandedIds, transform, onTransformChange, guides, scale });
+  latest.current = { design, selectedIds, snap, crop, expandedIds, transform, onTransformChange, guides, scale };
+
+  /** The guides layers snap to right now (visible, with Snap to Guides on), and how close counts. */
+  const guideSnap = () => {
+    const { guides: g, design: d, scale: z } = latest.current;
+    const list = d.guides ?? [];
+    if (!g || !g.prefs.snap || !g.prefs.showGuides || list.length === 0) return null;
+    return { xs: linesOf(list, "vertical"), ys: linesOf(list, "horizontal"), tol: SNAP_PX / (PX_PER_MM * z) };
+  };
 
   const pointToMm = useCallback(
     (clientX: number, clientY: number) => {
@@ -354,6 +383,8 @@ const Canvas = ({
     );
     const primary = origins.get(primaryId);
     if (!primary) return;
+    // The moved layers' box, for snapping its edges and centre to guides.
+    const moving = boundsOf(design.elements.filter((e) => ids.includes(e.id)));
     const start = pointToMm(event.clientX, event.clientY);
     const startClient = { x: event.clientX, y: event.clientY };
     const key = `drag:${Date.now()}`;
@@ -377,8 +408,17 @@ const Canvas = ({
           else dx = 0;
         }
         // Snap the grabbed layer and carry the rest with it unchanged.
-        const sdx = snapTo(primary.x + dx, latest.current.snap) - primary.x;
-        const sdy = snapTo(primary.y + dy, latest.current.snap) - primary.y;
+        let sdx = snapTo(primary.x + dx, latest.current.snap) - primary.x;
+        let sdy = snapTo(primary.y + dy, latest.current.snap) - primary.y;
+        // A nearby guide wins over the grid, on each axis that is free to move.
+        const lines = guideSnap();
+        if (lines && moving) {
+          const { x, y, width: w, height: h } = moving;
+          const gx = dx === 0 && e.shiftKey ? null : snapShift([x + dx, x + dx + w / 2, x + dx + w], lines.xs, lines.tol);
+          const gy = dy === 0 && e.shiftKey ? null : snapShift([y + dy, y + dy + h / 2, y + dy + h], lines.ys, lines.tol);
+          if (gx !== null) sdx = dx + gx;
+          if (gy !== null) sdy = dy + gy;
+        }
         const patches: Record<string, Partial<LabelElement>> = {};
         origins.forEach((o, id) => {
           patches[id] = { x: round(o.x + sdx, 2), y: round(o.y + sdy, 2) };
@@ -464,17 +504,33 @@ const Canvas = ({
           fromCenter: e.altKey,
         });
         const s = latest.current.snap;
-        onPatch(
-          {
-            [element.id]: {
-              x: snapTo(box.x, s),
-              y: snapTo(box.y, s),
-              width: Math.max(MIN_ELEMENT_MM, snapTo(box.width, s)),
-              height: Math.max(MIN_ELEMENT_MM, snapTo(box.height, s)),
-            },
-          },
-          key
-        );
+        const next = {
+          x: snapTo(box.x, s),
+          y: snapTo(box.y, s),
+          width: Math.max(MIN_ELEMENT_MM, snapTo(box.width, s)),
+          height: Math.max(MIN_ELEMENT_MM, snapTo(box.height, s)),
+        };
+        // The dragged edges snap to guides — unless that would break kept proportions.
+        const lines = !keepAspect && !e.altKey ? guideSnap() : null;
+        if (lines) {
+          const right = box.x + box.width;
+          const bottom = box.y + box.height;
+          if (handle.hx === -1) {
+            const left = snapValue(box.x, lines.xs, lines.tol);
+            if (left !== box.x && right - left >= MIN_ELEMENT_MM) Object.assign(next, { x: round(left, 3), width: round(right - left, 3) });
+          } else if (handle.hx === 1) {
+            const r = snapValue(right, lines.xs, lines.tol);
+            if (r !== right && r - box.x >= MIN_ELEMENT_MM) Object.assign(next, { x: box.x, width: round(r - box.x, 3) });
+          }
+          if (handle.hy === -1) {
+            const top = snapValue(box.y, lines.ys, lines.tol);
+            if (top !== box.y && bottom - top >= MIN_ELEMENT_MM) Object.assign(next, { y: round(top, 3), height: round(bottom - top, 3) });
+          } else if (handle.hy === 1) {
+            const b = snapValue(bottom, lines.ys, lines.tol);
+            if (b !== bottom && b - box.y >= MIN_ELEMENT_MM) Object.assign(next, { y: box.y, height: round(b - box.y, 3) });
+          }
+        }
+        onPatch({ [element.id]: next }, key);
       },
       () => {}
     );
@@ -859,7 +915,12 @@ const Canvas = ({
   };
 
   const startDraw = (event: React.PointerEvent, type: CreatableType) => {
-    const start = pointToMm(event.clientX, event.clientY);
+    const lines = guideSnap();
+    const pressed = pointToMm(event.clientX, event.clientY);
+    // Drawing starts (and ends) on a nearby guide.
+    const start = lines
+      ? { x: snapValue(pressed.x, lines.xs, lines.tol), y: snapValue(pressed.y, lines.ys, lines.tol) }
+      : pressed;
     const startClient = { x: event.clientX, y: event.clientY };
     let rect: Rect | null = null;
     const s = latest.current.snap;
@@ -867,6 +928,7 @@ const Canvas = ({
       (e) => {
         if (Math.hypot(e.clientX - startClient.x, e.clientY - startClient.y) < DRAG_THRESHOLD_PX) return;
         let end = pointToMm(e.clientX, e.clientY);
+        if (lines) end = { x: snapValue(end.x, lines.xs, lines.tol), y: snapValue(end.y, lines.ys, lines.tol) };
         if (e.shiftKey) {
           // Shift keeps width and height equal: a square, a circle.
           const size = Math.max(Math.abs(end.x - start.x), Math.abs(end.y - start.y));
@@ -1117,13 +1179,21 @@ const Canvas = ({
       ? design.elements.find((e) => e.id === transform.originals[0].id) ?? null
       : null;
 
+  const rulerOffset = guides?.prefs.showRulers ? RULER_PX : 0;
+
   return (
-    <div className="relative h-full w-full">
+    <div ref={wrapperRef} className="relative h-full w-full">
     <div
       ref={viewportRef}
       className="canvas-viewport h-full w-full overflow-auto"
       data-backdrop={backdrop}
-      style={{ cursor: viewportCursor }}
+      style={{
+        cursor: viewportCursor,
+        // Rulers take a strip along the top and left.
+        ...(rulerOffset
+          ? { position: "absolute", top: rulerOffset, left: rulerOffset, right: 0, bottom: 0, width: "auto", height: "auto" }
+          : {}),
+      }}
       onPointerDown={handleViewportPointerDown}
       onPointerMove={(e) => {
         const at = pointToMm(e.clientX, e.clientY);
@@ -1436,6 +1506,27 @@ const Canvas = ({
       </div>
 
     </div>
+
+      {guides && (
+        <RulersAndGuides
+          wrapperRef={wrapperRef}
+          viewportRef={viewportRef}
+          surfaceRef={surfaceRef}
+          scale={scale}
+          width={design.width}
+          height={design.height}
+          unit={design.unit}
+          guides={design.guides ?? []}
+          preview={guides.preview}
+          prefs={guides.prefs}
+          editable={tool === "move" && !transform && !crop}
+          onChange={guides.onChange}
+          onShow={guides.onShow}
+          onEdit={guides.onEdit}
+          onGuideMenu={guides.onGuideMenu}
+          onRulerMenu={guides.onRulerMenu}
+        />
+      )}
 
       {dropActive && (
         <div

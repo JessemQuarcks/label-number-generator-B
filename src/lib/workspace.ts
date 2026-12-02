@@ -9,6 +9,8 @@ import type { Capability } from "./ai/types";
 import { CAPABILITIES } from "./ai/types";
 import { DEFAULT_ENDPOINT } from "./ai/http";
 import { BROWSER_DISK } from "./scratch/store";
+import type { GuidePrefs } from "./guides";
+import { DEFAULT_GUIDE_PREFS, normalizeGuidePrefs } from "./guides";
 
 /**
  * The editor's own layout and preferences — which panels are open, where
@@ -142,6 +144,8 @@ export interface WorkspacePrefs {
   ai: AiPrefs;
   moveTool: MoveToolPrefs;
   scratch: ScratchPrefs;
+  /** Rulers and guides: visibility, lock, snapping and look. */
+  guides: GuidePrefs;
 }
 
 export const DOCK_MIN = 200;
@@ -210,6 +214,7 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   ai: structuredCloneSafe(DEFAULT_AI),
   moveTool: { ...DEFAULT_MOVE_TOOL },
   scratch: structuredCloneSafe(DEFAULT_SCRATCH),
+  guides: { ...DEFAULT_GUIDE_PREFS },
 });
 
 function structuredCloneSafe<T>(value: T): T {
@@ -325,6 +330,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     ai: normalizeAi(value.ai),
     moveTool: normalizeMoveTool(value.moveTool),
     scratch: normalizeScratch(value.scratch),
+    guides: normalizeGuidePrefs(value.guides),
   };
 };
 

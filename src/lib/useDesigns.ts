@@ -50,7 +50,7 @@ import {
   propagateContentEdits,
   pruneSources,
 } from "./smartObjects";
-import type { SmartObjectSource } from "../types";
+import type { Guide, SmartObjectSource } from "../types";
 
 const initialState = (): AppState => {
   const restored = loadState();
@@ -305,6 +305,17 @@ export const useDesigns = (scratch?: ScratchStore) => {
   const patchDesign = useCallback(
     (patch: Partial<LabelDesign>) =>
       updateActive((d) => ({ ...d, ...patch }), `design:${Object.keys(patch).sort().join()}`),
+    [updateActive]
+  );
+
+  /** Replace the active design's guides. Calls sharing `key` in quick succession form one undo step. */
+  const setGuides = useCallback(
+    (guides: Guide[], key: string) =>
+      updateActive((d) => {
+        const { guides: _old, ...rest } = d;
+        void _old;
+        return guides.length ? { ...rest, guides } : rest;
+      }, key),
     [updateActive]
   );
 
@@ -958,6 +969,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
     setSelection,
     selectAll,
     patchDesign,
+    setGuides,
     patchElement,
     patchElements,
     patchElementAndDesign,

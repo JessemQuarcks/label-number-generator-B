@@ -2050,6 +2050,25 @@ export interface CustomFont {
   style: "normal" | "italic";
 }
 
+/**
+ * A ruler guide: a line across the document at `position` mm. A "vertical"
+ * guide is constant x, dragged out of the left ruler; a "horizontal" one is
+ * constant y, from the top ruler.
+ */
+export interface Guide {
+  id: string;
+  orientation: "horizontal" | "vertical";
+  /** mm from the label's top-left corner. May sit outside the label. */
+  position: number;
+  /** Overrides the guide colour from Guide options. Optional: unset uses it. */
+  color?: string;
+  /**
+   * Set on guides made by "New Guides from Shape": the layer they came from,
+   * so they can be cleared apart from the canvas guides.
+   */
+  layerId?: string;
+}
+
 export interface LabelDesign {
   id: string;
   name: string;
@@ -2086,6 +2105,8 @@ export interface LabelDesign {
    * Gallery, need particular modes, as in Photoshop.
    */
   colorMode?: ColorMode;
+  /** View ▸ Guides. Optional: unset means none. */
+  guides?: Guide[];
 }
 
 export interface PrintSettings {

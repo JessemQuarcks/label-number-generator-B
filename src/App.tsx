@@ -81,7 +81,12 @@ import {
   UNSUPPORTED_IMAGE,
 } from "./lib/imageFiles";
 import type { MenuCommands, MenuContext } from "./lib/menus";
-import { buildEffectMenu, fillOrAdjustmentItems, shapeItems } from "./lib/menus";
+import { buildEffectMenu, fillOrAdjustmentItems, guideMenuItems, rulerMenuItems, shapeItems } from "./lib/menus";
+import type { Guide } from "./types";
+import type { GuidePrefs } from "./lib/guides";
+import { applyLayout, guidesFromBox, makeGuide, mergeGuides } from "./lib/guides";
+import { outlineOf } from "./lib/transform";
+import { GuideLayoutDialog, GuideOptionsDialog, NewGuideDialog } from "./components/GuideDialogs";
 import { adjustmentDef, createAdjustment, isAdjustmentLayer } from "./lib/adjustments";
 import type { Histogram } from "./lib/histogram";
 import { computeHistogram, equalizeLut } from "./lib/histogram";
@@ -175,6 +180,7 @@ function App() {
     setSelection,
     selectAll,
     patchDesign,
+    setGuides,
     patchElement,
     patchElements,
     patchElementAndDesign,
@@ -252,8 +258,13 @@ function App() {
     | { kind: "modify"; modify: ModifyKind }
     | { kind: "expand"; id: string }
     | { kind: "layerStyle"; id: string; page?: LayerStylePage }
+    | { kind: "newGuide"; editId?: string }
+    | "guideLayout"
+    | "guideOptions"
     | null
   >(null);
+  /** Guides an open guide dialog is previewing on the canvas. */
+  const [guidePreview, setGuidePreview] = useState<Guide[] | null>(null);
   /** What the open Layer Style dialog is showing on the canvas, before OK. */
   const [stylePreview, setStylePreview] = useState<{ id: string; draft: LayerStyleDraft } | null>(null);
   /** The tool each family slot (marquees, lassos, selection tools) shows. */
@@ -1269,6 +1280,37 @@ function App() {
     notify("info", `Mode: ${colorModeLabel(mode)}.${mode.model === "grayscale" ? " The design shows and prints in grey; RGB Color brings the colour back." : ""}`);
   }
 
+  /* ---------------------------------------------------------------------
+   * Rulers and guides
+   * ------------------------------------------------------------------ */
+
+  const designGuides = activeDesign.guides ?? [];
+  const setGuidePrefs = (patch: Partial<GuidePrefs>) => updateWs((p) => ({ guides: { ...p.guides, ...patch } }));
+  const toggleGuidePref = (key: "showRulers" | "showGuides" | "locked" | "snap", label: string) => {
+    const on = !ws.guides[key];
+    setGuidePrefs({ [key]: on });
+    notify("info", `${label}: ${on ? "on" : "off"}.`);
+  };
+  /** View ▸ Guides ▸ New Guides from Shape: edges and centres of each selected layer (or group). */
+  const guidesFromShape = () => {
+    if (selectedIds.length === 0) return notify("info", "Select a layer to make guides from.");
+    const made: Guide[] = [];
+    for (const id of selectedIds) {
+      const ids = expandSelection([id], layerState);
+      const pts = activeDesign.elements.filter((e) => ids.includes(e.id)).flatMap((e) => outlineOf(e));
+      if (pts.length === 0) continue;
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      const x = Math.min(...xs);
+      const y = Math.min(...ys);
+      made.push(...guidesFromBox({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, id));
+    }
+    const next = mergeGuides(designGuides, made);
+    if (next.length === designGuides.length) return notify("info", "Those guides are already there.");
+    setGuides(next, "guide-shape");
+    if (!ws.guides.showGuides) setGuidePrefs({ showGuides: true });
+  };
+
   const cmd: MenuCommands = {
     ...smart.commands,
     setColorMode,
@@ -1349,6 +1391,23 @@ function App() {
     actualSize: () => zoomTo(1),
     toggleGrid: () => setShowGrid((g) => !g),
     toggleSnap: () => setSnap((s) => !s),
+    toggleRulers: () => toggleGuidePref("showRulers", "Rulers"),
+    toggleGuides: () => toggleGuidePref("showGuides", "Guides"),
+    toggleLockGuides: () => toggleGuidePref("locked", "Guides locked"),
+    toggleSnapGuides: () => toggleGuidePref("snap", "Snap to guides"),
+    newGuide: () => setDialog({ kind: "newGuide" }),
+    newGuideLayout: () => setDialog("guideLayout"),
+    guidesFromShape,
+    clearGuides: () => {
+      if (designGuides.length) setGuides([], "guide-clear");
+    },
+    clearCanvasGuides: () => setGuides(designGuides.filter((g) => g.layerId), "guide-clear-canvas"),
+    clearLayerGuides: () =>
+      setGuides(designGuides.filter((g) => !g.layerId || !selectedIds.includes(g.layerId)), "guide-clear-layer"),
+    guideOptions: () => setDialog("guideOptions"),
+    editGuide: (id) => !ws.guides.locked && setDialog({ kind: "newGuide", editId: id }),
+    deleteGuide: (id) => !ws.guides.locked && setGuides(designGuides.filter((g) => g.id !== id), "guide-delete"),
+    setRulerUnit: (unit) => activeDesign.unit !== unit && patchDesign({ unit }),
     toggleFocus: () => updateWs((p) => ({ focusMode: !p.focusMode })),
     togglePanel,
     toggleBar: (key) => updateWs((p) => ({ [key]: !p[key] })),
@@ -1397,6 +1456,7 @@ function App() {
   };
 
   const menuCtx: MenuContext = {
+    selectedIds,
     groupSelected: !!selectedGroup,
     designs: documents,
     smartSource: smart.smartSource,
@@ -1518,6 +1578,15 @@ function App() {
     if (mod) {
       const lower = key.toLowerCase();
       const handled = (() => {
+        // Rulers and guides, as in Photoshop: Ctrl+R rulers, Ctrl+; guides,
+        // Ctrl+Alt+; lock guides, Ctrl+Shift+; snap to guides.
+        if (event.code === "KeyR" && !event.altKey && !event.shiftKey) return cmd.toggleRulers(), true;
+        if (event.code === "Semicolon" || key === ";") {
+          if (event.altKey) cmd.toggleLockGuides();
+          else if (event.shiftKey) cmd.toggleSnapGuides();
+          else cmd.toggleGuides();
+          return true;
+        }
         // Ctrl+T, as in every design app. Browsers keep Ctrl+T for a new tab
         // in an ordinary window, so Ctrl+Alt+T (Photopea's choice) works too.
         if (event.code === "KeyT" && !event.shiftKey) return startTransform("free"), true;
@@ -2279,6 +2348,15 @@ function App() {
                 }}
                 onSelectionGesture={(g) => void sel.handleGesture(g)}
                 onRemoveStroke={(points, diameterMm) => void gen.remove({ points, diameterMm })}
+                guides={{
+                  prefs: ws.guides,
+                  preview: guidePreview,
+                  onChange: setGuides,
+                  onShow: () => setGuidePrefs({ showGuides: true }),
+                  onEdit: (id) => setDialog({ kind: "newGuide", editId: id }),
+                  onGuideMenu: (e, id) => openContextMenu(e, guideMenuItems(menuCtx, id), "Guide"),
+                  onRulerMenu: (e) => openContextMenu(e, rulerMenuItems(menuCtx), "Rulers"),
+                }}
               />
               {sel.refine && (
                 <SelectAndMaskPanel
@@ -2386,6 +2464,58 @@ function App() {
           />
         )}
         {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+        {typeof dialog === "object" &&
+          dialog?.kind === "newGuide" &&
+          (() => {
+            const editing = dialog.editId ? designGuides.find((g) => g.id === dialog.editId) : undefined;
+            if (dialog.editId && !editing) return null;
+            return (
+              <NewGuideDialog
+                key={dialog.editId ?? "new"}
+                unit={activeDesign.unit}
+                guide={editing}
+                onPreview={setGuidePreview}
+                onApply={({ orientation, position, color }) => {
+                  if (editing) {
+                    const { color: _old, ...rest } = editing;
+                    void _old;
+                    setGuides(
+                      designGuides.map((g) =>
+                        g.id === editing.id ? { ...rest, orientation, position, ...(color ? { color } : {}) } : g
+                      ),
+                      "guide-edit"
+                    );
+                  } else {
+                    setGuides(mergeGuides(designGuides, [makeGuide(orientation, position, { color })]), "guide-new");
+                    if (!ws.guides.showGuides) setGuidePrefs({ showGuides: true });
+                  }
+                }}
+                onClose={() => setDialog(null)}
+              />
+            );
+          })()}
+        {dialog === "guideLayout" && (
+          <GuideLayoutDialog
+            unit={activeDesign.unit}
+            width={activeDesign.width}
+            height={activeDesign.height}
+            onPreview={setGuidePreview}
+            onApply={(layout) => {
+              setGuides(applyLayout(designGuides, layout, activeDesign.width, activeDesign.height), "guide-layout");
+              if (!ws.guides.showGuides) setGuidePrefs({ showGuides: true });
+            }}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog === "guideOptions" && (
+          <GuideOptionsDialog
+            prefs={ws.guides}
+            unit={activeDesign.unit}
+            onChange={setGuidePrefs}
+            onUnit={(unit) => cmd.setRulerUnit(unit)}
+            onClose={() => setDialog(null)}
+          />
+        )}
         {smart.dialogs}
         {modelsOpen && (
           <ModelManagerDialog

@@ -31,6 +31,7 @@ import type { ColorMode, GalleryFilterId } from "../types";
 import { GALLERY_CATEGORIES, GALLERY_FILTERS } from "./filters/galleryCatalog";
 import { BIT_DEPTHS, COLOR_MODELS, colorModeOf, galleryAllowed } from "./colorMode";
 import { isSmartTransformed } from "./smartObjects";
+import type { Unit } from "../types";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -99,6 +100,28 @@ export interface MenuCommands {
   actualSize: () => void;
   toggleGrid: () => void;
   toggleSnap: () => void;
+
+  // Rulers and guides (View menu).
+  toggleRulers: () => void;
+  toggleGuides: () => void;
+  toggleLockGuides: () => void;
+  toggleSnapGuides: () => void;
+  /** New Guide… dialog. */
+  newGuide: () => void;
+  /** New Guide Layout… dialog. */
+  newGuideLayout: () => void;
+  /** Guides on the edges and centre of each selected layer. */
+  guidesFromShape: () => void;
+  /** Every guide. */
+  clearGuides: () => void;
+  /** Guides placed on the canvas: everything but the ones made from layers. */
+  clearCanvasGuides: () => void;
+  /** Guides made from the selected layers. */
+  clearLayerGuides: () => void;
+  guideOptions: () => void;
+  editGuide: (id: string) => void;
+  deleteGuide: (id: string) => void;
+  setRulerUnit: (unit: Unit) => void;
   toggleFocus: () => void;
   togglePanel: (id: PanelId) => void;
   toggleBar: (key: BarKey) => void;
@@ -189,6 +212,8 @@ export interface MenuContext {
   presets: Preset[];
   selected: LabelElement | null;
   selectedCount: number;
+  /** Every selected layer and group id. */
+  selectedIds: string[];
   canUndo: boolean;
   canRedo: boolean;
   showGrid: boolean;
@@ -212,6 +237,67 @@ export interface MenuContext {
 }
 
 const sep: MenuEntry = { kind: "separator" };
+
+/** View ▸ Guides: everything for making and clearing guides. */
+export const guideItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd } = ctx;
+  const guides = ctx.activeDesign.guides ?? [];
+  const canvasGuides = guides.filter((g) => !g.layerId).length;
+  const layerGuides = guides.filter((g) => g.layerId && ctx.selectedIds.includes(g.layerId)).length;
+  return [
+    { label: "New guide…", onSelect: cmd.newGuide },
+    { label: "New guide layout…", onSelect: cmd.newGuideLayout },
+    {
+      label: "New guides from shape",
+      onSelect: cmd.guidesFromShape,
+      disabled: ctx.selectedCount === 0,
+    },
+    sep,
+    { label: "Clear selected layer guides", onSelect: cmd.clearLayerGuides, disabled: layerGuides === 0 },
+    { label: "Clear canvas guides", onSelect: cmd.clearCanvasGuides, disabled: canvasGuides === 0 },
+    { label: "Clear guides", onSelect: cmd.clearGuides, disabled: guides.length === 0, danger: guides.length > 0 },
+    sep,
+    { label: "Guide options…", onSelect: cmd.guideOptions },
+  ];
+};
+
+/** Show / lock / snap toggles for rulers and guides. */
+export const guideToggleItems = (ctx: MenuContext): MenuEntry[] => {
+  const g = ctx.workspace.guides;
+  const { cmd } = ctx;
+  return [
+    { label: "Rulers", shortcut: `${MOD}R`, checked: g.showRulers, onSelect: cmd.toggleRulers },
+    { label: "Guides", shortcut: `${MOD};`, checked: g.showGuides, onSelect: cmd.toggleGuides },
+    { label: "Lock guides", shortcut: `${MOD}${isMac ? "⌥" : "Alt+"};`, checked: g.locked, onSelect: cmd.toggleLockGuides },
+    { label: "Snap to guides", shortcut: `${MOD}${SHIFT};`, checked: g.snap, onSelect: cmd.toggleSnapGuides },
+  ];
+};
+
+/** Right-click on a ruler. */
+export const rulerMenuItems = (ctx: MenuContext): MenuEntry[] => [
+  { kind: "heading", label: "Ruler units" },
+  { label: "Millimetres", checked: ctx.activeDesign.unit === "mm", onSelect: () => ctx.cmd.setRulerUnit("mm") },
+  { label: "Centimetres", checked: ctx.activeDesign.unit === "cm", onSelect: () => ctx.cmd.setRulerUnit("cm") },
+  sep,
+  ...guideToggleItems(ctx),
+  sep,
+  ...guideItems(ctx),
+];
+
+/** Right-click on a guide. */
+export const guideMenuItems = (ctx: MenuContext, id: string): MenuEntry[] => {
+  const locked = ctx.workspace.guides.locked;
+  return [
+    { label: "Edit guide…", onSelect: () => ctx.cmd.editGuide(id), disabled: locked },
+    { label: "Delete guide", onSelect: () => ctx.cmd.deleteGuide(id), disabled: locked, danger: !locked },
+    sep,
+    { label: "Lock guides", checked: locked, onSelect: ctx.cmd.toggleLockGuides },
+    { label: "Snap to guides", checked: ctx.workspace.guides.snap, onSelect: ctx.cmd.toggleSnapGuides },
+    sep,
+    { label: "Clear guides", onSelect: ctx.cmd.clearGuides },
+    { label: "Guide options…", onSelect: ctx.cmd.guideOptions },
+  ];
+};
 
 export const newDesignItems = (ctx: MenuContext): MenuEntry[] => [
   { label: "New project…", onSelect: ctx.cmd.newProject },
@@ -837,6 +923,17 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
         { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
         sep,
+        ...guideToggleItems(ctx),
+        { kind: "submenu", label: "Guides", items: guideItems(ctx) },
+        {
+          kind: "submenu",
+          label: "Ruler units",
+          items: [
+            { label: "Millimetres", checked: ctx.activeDesign.unit === "mm", onSelect: () => cmd.setRulerUnit("mm") },
+            { label: "Centimetres", checked: ctx.activeDesign.unit === "cm", onSelect: () => cmd.setRulerUnit("cm") },
+          ],
+        },
+        sep,
         { label: "Hide all panels", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
       ],
     },
@@ -1031,6 +1128,8 @@ export const buildCanvasMenu = (ctx: MenuContext): MenuEntry[] => {
     { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
     { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
     { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
+    { label: "Rulers", shortcut: `${MOD}R`, checked: ctx.workspace.guides.showRulers, onSelect: cmd.toggleRulers },
+    { kind: "submenu", label: "Guides", items: [...guideToggleItems(ctx).slice(1), sep, ...guideItems(ctx)] },
     sep,
     { label: "Label properties…", onSelect: () => cmd.properties("document") },
   ];

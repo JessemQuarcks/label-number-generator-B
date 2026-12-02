@@ -55,6 +55,7 @@ import type { ColorMode, FilterGallerySettings, GalleryEffect } from "../types";
 import { isGalleryFilterId, normalizeParams } from "./filters/galleryCatalog";
 import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
 import { COLOR_MODELS } from "./colorMode";
+import { normalizeGuides } from "./guides";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -854,6 +855,7 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
     ...(sources.length ? { smartObjects: sources } : {}),
     ...(normalizeGlobalLight(value.globalLight) ? { globalLight: normalizeGlobalLight(value.globalLight) } : {}),
     ...(normalizeColorMode(value.colorMode) ? { colorMode: normalizeColorMode(value.colorMode) } : {}),
+    ...(normalizeGuides(value.guides).length ? { guides: normalizeGuides(value.guides) } : {}),
     ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0
       ? { updatedAt: Math.round(value.updatedAt) }
       : {}),
