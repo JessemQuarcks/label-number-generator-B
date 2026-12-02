@@ -338,7 +338,7 @@ describe("Convert to Alpha", () => {
 
 describe("The catalogue", () => {
   it("lists Filter ▸ Other with Photoshop's factory settings", () => {
-    expect(FILTER_GROUPS.map((g) => g.label)).toEqual(["Blur", "Noise", "Other"]);
+    expect(FILTER_GROUPS.map((g) => g.label)).toEqual(["Blur", "Distort", "Noise", "Other"]);
     const other = FILTER_DEFS.filter((d) => d.group === "other");
     expect(other.map((d) => d.label)).toEqual(["Convert to Alpha", "Custom", "High Pass", "HSB/HSL", "Maximum", "Minimum", "Offset"]);
     expect(other.every((d) => d.hasDialog)).toBe(true);

@@ -22,6 +22,7 @@ import {
   surfaceBlur,
 } from "./blur";
 import { convertToAlpha, customFilter, highPass, hsbHsl, maximum, minimum, offsetFilter } from "./other";
+import { displace, pinch, polarCoordinates, ripple, shear, spherize, twirl, wave, zigzag } from "./distort";
 import { blurGallery } from "./blurGallery";
 import { cameraRaw } from "./cameraRawRender";
 import { filterGallery } from "./filterGalleryRender";
@@ -104,6 +105,25 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
     case "offset":
       // The picture moves inside the layer's own box, not the margin added around it.
       return offsetFilter(img, s.horizontal * pxScale, s.vertical * pxScale, s.undefinedAreas, ctx.pad ?? 0);
+    // Distortions bend the picture inside the layer's own box, about its centre, not the margin added around it.
+    case "displace":
+      return displace(img, { ...s, scale: pxScale }, ctx.pad ?? 0);
+    case "pinch":
+      return pinch(img, s.amount, ctx.pad ?? 0);
+    case "polarCoordinates":
+      return polarCoordinates(img, s.mode, ctx.pad ?? 0);
+    case "ripple":
+      return ripple(img, s.amount, s.size, pxScale, ctx.pad ?? 0);
+    case "shear":
+      return shear(img, s.points, s.undefinedAreas, ctx.pad ?? 0);
+    case "spherize":
+      return spherize(img, s.amount, s.mode, ctx.pad ?? 0);
+    case "twirl":
+      return twirl(img, s.angle, ctx.pad ?? 0);
+    case "wave":
+      return wave(img, { ...s, scale: pxScale }, ctx.pad ?? 0);
+    case "zigzag":
+      return zigzag(img, s.amount, s.ridges, s.style, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":

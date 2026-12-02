@@ -420,9 +420,11 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
         return setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       }
       // A blur depends on the whole layer (its centre, its average, what lies a
-      // radius away) and Offset moves all of it, so their previews show the
-      // whole layer, shrunk; other filters show a patch at 100 %.
-      if (filterDef(session.draft.kind).group === "blur" || session.draft.kind === "offset") {
+      // radius away), a distortion bends all of it and Offset moves all of
+      // it, so their previews show the whole layer, shrunk; other filters
+      // show a patch at 100 %.
+      const whole = filterDef(session.draft.kind).group;
+      if (whole === "blur" || whole === "distort" || session.draft.kind === "offset") {
         const fit = fitPixels(px, PREVIEW_SIZE);
         setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       } else {

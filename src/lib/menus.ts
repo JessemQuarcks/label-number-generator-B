@@ -564,7 +564,8 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
     },
     sep,
     // Photoshop's folders in its order: the Filter Gallery's six among Blur and Noise, and Other last.
-    ...[...FILTER_GROUPS.map((g) => ({ ...g, gallery: false })), ...GALLERY_CATEGORIES.map((c) => ({ group: c.category, label: c.label, gallery: true }))]
+    // Distort is one folder: its own nine filters, then the Filter Gallery's.
+    ...[...FILTER_GROUPS.filter((g) => g.group !== "distort").map((g) => ({ ...g, gallery: false })), ...GALLERY_CATEGORIES.map((c) => ({ group: c.category, label: c.label, gallery: true }))]
       .sort((a, b) => Number(a.group === "other") - Number(b.group === "other") || a.label.localeCompare(b.label))
       .flatMap(({ group, label, gallery }): MenuEntry[] =>
         gallery
@@ -573,10 +574,21 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
                 kind: "submenu",
                 label,
                 disabled: none,
-                items: GALLERY_FILTERS.filter((f) => f.category === group).map((f) => ({
-                  label: `${f.label}…${galleryOk ? "" : " (needs RGB/8)"}`,
-                  onSelect: () => cmd.filterGallery(f.id),
-                })),
+                items: [
+                  ...(group === "distort"
+                    ? [
+                        ...FILTER_DEFS.filter((d) => d.group === "distort").map((d) => ({
+                          label: d.hasDialog ? `${d.label}…` : d.label,
+                          onSelect: () => cmd.filter(d.kind),
+                        })),
+                        sep,
+                      ]
+                    : []),
+                  ...GALLERY_FILTERS.filter((f) => f.category === group).map((f) => ({
+                    label: `${f.label}…${galleryOk ? "" : " (needs RGB/8)"}`,
+                    onSelect: () => cmd.filterGallery(f.id),
+                  })),
+                ],
               },
             ]
           : [

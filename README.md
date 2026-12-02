@@ -476,6 +476,32 @@ All of Photoshop's noise filters, with their settings. Radii are in document pix
 | **Median…** | Radius 1–500 px |
 | **Reduce Noise…** | Basic: Strength 0–10, Preserve Details, Reduce Color Noise, Sharpen Details, Remove JPEG Artifact. Advanced ▸ Per Channel: Strength and Preserve Details for Red, Green and Blue |
 
+### Filter ▸ Distort
+
+Photoshop's Distort filters, with their settings: they warp, bend and reshape the picture
+geometrically, along curves, waves or a displacement map. They share the **Distort** submenu
+with the Filter Gallery's three (Diffuse Glow, Glass, Ocean Ripple) and are a group of their own
+under **Add a smart filter**.
+
+| Filter | Settings |
+| --- | --- |
+| **Displace…** | Horizontal Scale and Vertical Scale −999 to 999 %, Map (Clouds, Streaks, Blocks, or **Choose picture…** for one of your own), Displacement Map: Stretch To Fit / Tile, Undefined Areas: Wrap Around / Repeat Edge Pixels |
+| **Pinch…** | Amount −100 to 100 %: squeezes towards the centre, or pushes out from it |
+| **Polar Coordinates…** | Rectangular to Polar / Polar to Rectangular |
+| **Ripple…** | Amount −999 to 999 %, Size: Small / Medium / Large |
+| **Shear…** | A curve from the top of the layer to the bottom (click to add points, drag to bend, drag off the side or press Delete to remove), Undefined Areas: Wrap Around / Repeat Edge Pixels |
+| **Spherize…** | Amount −100 to 100 %, Mode: Normal / Horizontal only / Vertical only |
+| **Twirl…** | Angle −999 to 999° |
+| **Wave…** | Number of Generators 1–999, Wavelength and Amplitude Min / Max 1–999 px, Scale Horiz. / Vert. 0–100 %, Type: Sine / Triangle / Square, **Randomize**, Undefined Areas: Wrap Around / Repeat Edge Pixels |
+| **ZigZag…** | Amount −100 to 100, Ridges 0–20, Style: Around Center / Out From Center / Pond Ripples |
+
+The picture is bent inside the layer's own box, about its centre; the box stands in for
+Photoshop's canvas. Pinch, Spherize, Twirl and ZigZag work in the ellipse that fills it. In a
+displacement map, red moves the layer across and green down: middle grey (128) leaves it,
+lighter pulls it up and to the left, darker down and to the right — 128 px at 100 %. A picture
+of your own is kept with the filter at up to 128 px a side; Tile repeats it at its original size.
+Wave keeps its generators fixed per filter, as Add Noise keeps its grain, until **Randomize**.
+
 ### Filter ▸ Other
 
 Photoshop's Other filters, with their settings, and Convert to Alpha. They are the last submenu
@@ -495,7 +521,7 @@ Offset moves the picture inside the layer's own box, which stands in for Photosh
 Wrap Around on a layer the size of a tile brings its seams to the middle. Roundness is the exact
 disc up to a radius of about 40 pixels of the layer and a 24-step approximation of it beyond.
 
-Each dialog has a preview square (a patch at 100 %; the whole layer for blurs and Offset), a **Preview** checkbox for the canvas, and
+Each dialog has a preview square (a patch at 100 %; the whole layer for blurs, distortions and Offset), a **Preview** checkbox for the canvas, and
 **Reset** to Photoshop's defaults; it reopens with the settings you used last.
 **Filter ▸ Last Filter** (Ctrl+Alt+F) runs the last filter again with the same settings.
 Add Noise keeps its grain fixed per filter, so a smart filter looks the same on every

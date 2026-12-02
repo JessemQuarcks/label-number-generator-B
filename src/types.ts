@@ -1527,6 +1527,78 @@ export type FilterSettings =
       vertical: number;
       undefinedAreas: OffsetEdge;
     }
+  // Filter ▸ Distort
+  | {
+      kind: "displace";
+      /** −999 to 999 %: at 100 the map's lightest and darkest values move the picture 128 px across. */
+      horizontalScale: number;
+      /** −999 to 999 %, likewise down. */
+      verticalScale: number;
+      /** How a map that isn't the layer's size is laid over it. */
+      mapMode: DisplaceMapMode;
+      undefinedAreas: DistortEdge;
+      /** A built-in map, or "image": the picture in `image`. */
+      map: DisplacePreset | "image";
+      image?: DisplaceMapImage;
+    }
+  | {
+      kind: "pinch";
+      /** −100 to 100 %: squeezes towards the centre; negative pushes outwards. */
+      amount: number;
+    }
+  | {
+      kind: "polarCoordinates";
+      mode: PolarMode;
+    }
+  | {
+      kind: "ripple";
+      /** −999 to 999 % */
+      amount: number;
+      size: RippleSize;
+    }
+  | {
+      kind: "shear";
+      /** The curve from the top of the layer (y 0) to the bottom (y 1): [x, y], x −1 to 1 — half the layer's width each way. */
+      points: [number, number][];
+      undefinedAreas: DistortEdge;
+    }
+  | {
+      kind: "spherize";
+      /** −100 to 100 %: wraps the picture round a ball; negative, into a bowl. */
+      amount: number;
+      mode: SpherizeMode;
+    }
+  | {
+      kind: "twirl";
+      /** −999 to 999°: how far the centre turns, clockwise. */
+      angle: number;
+    }
+  | {
+      kind: "wave";
+      /** 1–999 wave generators, added together. */
+      generators: number;
+      /** 1–999 px, least and most. */
+      wavelengthMin: number;
+      wavelengthMax: number;
+      /** 1–999 px, least and most. */
+      amplitudeMin: number;
+      amplitudeMax: number;
+      /** 0–100 %: how much of the waves moves the picture across, and down. */
+      scaleH: number;
+      scaleV: number;
+      type: WaveType;
+      undefinedAreas: DistortEdge;
+      /** Fixes each generator's wavelength, height and start: Randomize draws another. */
+      seed: number;
+    }
+  | {
+      kind: "zigzag";
+      /** −100 to 100 */
+      amount: number;
+      /** 0–20: how often the zigzag turns back between the centre and the edge. */
+      ridges: number;
+      style: ZigZagStyle;
+    }
   // Filter ▸ Blur Gallery
   | BlurGallerySettings
   // Filter ▸ Camera Raw Filter
@@ -1546,6 +1618,31 @@ export type MorphShape = "squareness" | "roundness";
 export type OffsetEdge = "transparent" | "repeat" | "wrap";
 /** The colour models HSB/HSL converts between. */
 export type ColorTriple = "rgb" | "hsb" | "hsl";
+
+/** What a distortion shows where it reaches past the layer: the far side of it (Wrap Around) or its edge again (Repeat Edge Pixels). */
+export type DistortEdge = "wrap" | "repeat";
+/** Displace: stretch the map over the layer, or lay it side by side at its own size. */
+export type DisplaceMapMode = "stretch" | "tile";
+/** Displace's built-in maps. */
+export type DisplacePreset = "clouds" | "streaks" | "blocks";
+/** A picture loaded as Displace's map, kept small: its red channel moves the layer across, its green channel down. */
+export interface DisplaceMapImage {
+  /** The file's name, for the dialog. */
+  name: string;
+  /** The picture's own size in px: what one tile covers. */
+  width: number;
+  height: number;
+  /** The size it is kept at. */
+  cols: number;
+  rows: number;
+  /** cols × rows pairs of bytes (red, green), row by row, as base64. */
+  data: string;
+}
+export type PolarMode = "rectangularToPolar" | "polarToRectangular";
+export type RippleSize = "small" | "medium" | "large";
+export type SpherizeMode = "normal" | "horizontal" | "vertical";
+export type WaveType = "sine" | "triangle" | "square";
+export type ZigZagStyle = "aroundCenter" | "outFromCenter" | "pondRipples";
 
 /* ---------- Filter ▸ Liquify ---------- */
 

@@ -1,10 +1,11 @@
 /**
- * The filter catalogue (Filter ▸ Blur, Filter ▸ Noise, Filter ▸ Other): names, defaults, limits and how
+ * The filter catalogue (Filter ▸ Blur, Filter ▸ Distort, Filter ▸ Noise, Filter ▸ Other): names, defaults, limits and how
  * far each filter reaches. The code that runs filters over pixels is in stack.ts, so
  * that the editor can list and describe filters without loading the engines.
  */
 import type { BlendMode, FilterKind, FilterSettings, SmartFilter } from "../../types";
 import { BLUR_SHAPES } from "./blur";
+import { DISPLACE_PRESETS, rippleReach } from "./distort";
 import { defaultBlurGallery, galleryLabel, galleryReach } from "./blurGallery";
 import { cameraRawLabel, defaultCameraRaw } from "./cameraRaw";
 import { defaultFilterGallery, filterGalleryLabel } from "./filterGallery";
@@ -19,11 +20,13 @@ export type { Pixels } from "./noise";
  * "filterGallery" is Filter ▸ Filter Gallery…, likewise; its 47 filters are
  * listed by folder (Artistic, Brush Strokes, …) from GALLERY_FILTERS.
  * "liquify" and "vanishingPoint" are Filter ▸ Liquify… and Filter ▸ Vanishing Point…, items of their own too.
+ * "distort" shares Filter ▸ Distort with the Filter Gallery's folder of that name.
  */
-export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise" | "other";
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise" | "other" | "distort";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
+  { group: "distort", label: "Distort" },
   { group: "noise", label: "Noise" },
   { group: "other", label: "Other" },
 ];
@@ -242,6 +245,69 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "other",
     description: "Moves the picture across and down inside its box. Wrap Around brings a tile's seams to the middle, where they can be retouched.",
   },
+  {
+    kind: "displace",
+    label: "Displace",
+    hasDialog: true,
+    group: "distort",
+    description: "Moves each pixel by what a second picture, the displacement map, says there: lighter than middle grey pulls up and left, darker down and right.",
+  },
+  {
+    kind: "pinch",
+    label: "Pinch",
+    hasDialog: true,
+    group: "distort",
+    description: "Squeezes the picture towards its centre; a negative amount pushes it outwards.",
+  },
+  {
+    kind: "polarCoordinates",
+    label: "Polar Coordinates",
+    hasDialog: true,
+    group: "distort",
+    description: "Wraps the picture round its centre, so its top edge becomes the middle and its bottom edge the rim — or unrolls it again.",
+  },
+  {
+    kind: "ripple",
+    label: "Ripple",
+    hasDialog: true,
+    group: "distort",
+    description: "Small waves all over the picture, like ripples on the surface of a pond.",
+  },
+  {
+    kind: "shear",
+    label: "Shear",
+    hasDialog: true,
+    group: "distort",
+    description: "Slides each row of the picture sideways along a curve you draw from top to bottom.",
+  },
+  {
+    kind: "spherize",
+    label: "Spherize",
+    hasDialog: true,
+    group: "distort",
+    description: "Wraps the picture round a ball, or (negative) presses it into a bowl. Horizontal or vertical only wraps it round a cylinder.",
+  },
+  {
+    kind: "twirl",
+    label: "Twirl",
+    hasDialog: true,
+    group: "distort",
+    description: "Turns the picture round its centre, most in the middle and not at all at the edge.",
+  },
+  {
+    kind: "wave",
+    label: "Wave",
+    hasDialog: true,
+    group: "distort",
+    description: "Several waves of differing length and height added together, sliding rows sideways and columns up and down.",
+  },
+  {
+    kind: "zigzag",
+    label: "ZigZag",
+    hasDialog: true,
+    group: "distort",
+    description: "Rings round the centre, as a stone makes in a pond: the picture turns, or moves in and out, ridge by ridge.",
+  },
 ];
 
 export const filterDef = (kind: FilterKind): FilterDef => FILTER_DEFS.find((d) => d.kind === kind) ?? FILTER_DEFS[0];
@@ -294,6 +360,27 @@ export const OTHER_LIMITS = {
 /** Custom's factory kernel: a light sharpen — the pixel five times over, less its four neighbours. */
 export const DEFAULT_KERNEL: readonly number[] = [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, -1, 5, -1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0];
 
+/** Numeric limits of the Filter ▸ Distort dialogs' controls, as in Photoshop. */
+export const DISTORT_LIMITS = {
+  displaceScale: { min: -999, max: 999 },
+  pinchAmount: { min: -100, max: 100 },
+  rippleAmount: { min: -999, max: 999 },
+  spherizeAmount: { min: -100, max: 100 },
+  twirlAngle: { min: -999, max: 999 },
+  waveGenerators: { min: 1, max: 999 },
+  waveLength: { min: 1, max: 999 },
+  waveScale: { min: 0, max: 100 },
+  zigzagAmount: { min: -100, max: 100 },
+  zigzagRidges: { min: 0, max: 20 },
+} as const;
+
+export const DISTORT_EDGE_LABELS = { wrap: "Wrap Around", repeat: "Repeat Edge Pixels" } as const;
+export const POLAR_MODE_LABELS = { rectangularToPolar: "Rectangular to Polar", polarToRectangular: "Polar to Rectangular" } as const;
+export const RIPPLE_SIZE_LABELS = { small: "Small", medium: "Medium", large: "Large" } as const;
+export const SPHERIZE_MODE_LABELS = { normal: "Normal", horizontal: "Horizontal only", vertical: "Vertical only" } as const;
+export const WAVE_TYPE_LABELS = { sine: "Sine", triangle: "Triangle", square: "Square" } as const;
+export const ZIGZAG_STYLE_LABELS = { aroundCenter: "Around Center", outFromCenter: "Out From Center", pondRipples: "Pond Ripples" } as const;
+
 const COLOR_TRIPLE_LABELS = { rgb: "RGB", hsb: "HSB", hsl: "HSL" } as const;
 const OFFSET_EDGE_LABELS = { transparent: "Set to Transparent", repeat: "Repeat Edge Pixels", wrap: "Wrap Around" } as const;
 
@@ -325,6 +412,43 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return { kind, radius: 1, preserve: "squareness" };
     case "offset":
       return { kind, horizontal: 0, vertical: 0, undefinedAreas: "wrap" };
+    case "displace":
+      return { kind, horizontalScale: 10, verticalScale: 10, mapMode: "stretch", undefinedAreas: "repeat", map: "clouds" };
+    case "pinch":
+      return { kind, amount: 50 };
+    case "polarCoordinates":
+      return { kind, mode: "rectangularToPolar" };
+    case "ripple":
+      return { kind, amount: 100, size: "medium" };
+    case "shear":
+      return {
+        kind,
+        points: [
+          [0, 0],
+          [0, 1],
+        ],
+        undefinedAreas: "wrap",
+      };
+    case "spherize":
+      return { kind, amount: 100, mode: "normal" };
+    case "twirl":
+      return { kind, angle: 50 };
+    case "wave":
+      return {
+        kind,
+        generators: 5,
+        wavelengthMin: 10,
+        wavelengthMax: 120,
+        amplitudeMin: 5,
+        amplitudeMax: 35,
+        scaleH: 100,
+        scaleV: 100,
+        type: "sine",
+        undefinedAreas: "repeat",
+        seed: newSeed(),
+      };
+    case "zigzag":
+      return { kind, amount: 10, ridges: 5, style: "pondRipples" };
     case "average":
     case "blur":
     case "blurMore":
@@ -405,6 +529,28 @@ export const settingsSummary = (s: FilterSettings): string => {
       return `Radius ${s.radius} px · ${s.preserve === "roundness" ? "Roundness" : "Squareness"}`;
     case "offset":
       return `${s.horizontal} px right · ${s.vertical} px down · ${OFFSET_EDGE_LABELS[s.undefinedAreas]}`;
+    case "displace":
+      return [
+        `${s.horizontalScale} % across · ${s.verticalScale} % down`,
+        s.map === "image" ? (s.image?.name ?? "Map") : (DISPLACE_PRESETS.find((p) => p.preset === s.map)?.label ?? "Map"),
+        s.mapMode === "tile" ? "Tile" : "Stretch To Fit",
+      ].join(" · ");
+    case "pinch":
+      return `Amount ${s.amount} %`;
+    case "polarCoordinates":
+      return POLAR_MODE_LABELS[s.mode];
+    case "ripple":
+      return `Amount ${s.amount} % · ${RIPPLE_SIZE_LABELS[s.size]}`;
+    case "shear":
+      return `${s.points.length} points · ${DISTORT_EDGE_LABELS[s.undefinedAreas]}`;
+    case "spherize":
+      return `Amount ${s.amount} %${s.mode === "normal" ? "" : ` · ${SPHERIZE_MODE_LABELS[s.mode]}`}`;
+    case "twirl":
+      return `Angle ${s.angle}°`;
+    case "wave":
+      return `${s.generators} ${s.generators === 1 ? "generator" : "generators"} · ${WAVE_TYPE_LABELS[s.type]} · Wavelength ${s.wavelengthMin}–${s.wavelengthMax} px · Amplitude ${s.amplitudeMin}–${s.amplitudeMax} px`;
+    case "zigzag":
+      return `Amount ${s.amount} · Ridges ${s.ridges} · ${ZIGZAG_STYLE_LABELS[s.style]}`;
     case "average":
     case "blur":
     case "blurMore":
@@ -471,6 +617,9 @@ export const filterReach = (s: FilterSettings, pxScale: number, W: number, H: nu
     case "maximum":
       // What is drawn spreads by the radius.
       return s.radius * pxScale;
+    case "ripple":
+      // The layer's edge ripples too, outwards as well as in.
+      return rippleReach(s.amount, s.size) * pxScale;
     default:
       return 0;
   }

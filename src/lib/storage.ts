@@ -43,6 +43,8 @@ import type { FilterSettings, ReduceNoiseChannel, SmartFilter, SmartObjectSource
 import { BLEND_MODES } from "./layerStyle";
 import { DEFAULT_KERNEL, FILTER_DEFS } from "./filters";
 import { BLUR_SHAPES } from "./filters/blur";
+import { DISPLACE_MAP_MAX, DISPLACE_PRESETS, isDisplaceMapImage, shearPoints } from "./filters/distort";
+import type { DisplaceMapImage } from "../types";
 import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery";
 import type { BlurGallerySettings, GalleryPoint } from "../types";
 import { pruneSources } from "./smartObjects";
@@ -256,6 +258,23 @@ const normalizeChannel = (value: unknown): ReduceNoiseChannel => {
 
 const FILTER_KINDS = FILTER_DEFS.map((d) => d.kind);
 const COLOR_TRIPLES = ["rgb", "hsb", "hsl"] as const;
+const DISTORT_EDGES = ["wrap", "repeat"] as const;
+const DISPLACE_MAPS = [...DISPLACE_PRESETS.map((p) => p.preset), "image" as const];
+
+/** A picture loaded as Displace's map, if it is whole: its data as long as its size says. */
+const normalizeDisplaceImage = (value: unknown): DisplaceMapImage | undefined => {
+  if (!isRecord(value) || typeof value.data !== "string") return undefined;
+  const whole = (v: unknown, max: number) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max ? v : 0);
+  const image: DisplaceMapImage = {
+    name: typeof value.name === "string" ? value.name.slice(0, 120) : "Map",
+    width: whole(value.width, 30000),
+    height: whole(value.height, 30000),
+    cols: whole(value.cols, DISPLACE_MAP_MAX),
+    rows: whole(value.rows, DISPLACE_MAP_MAX),
+    data: value.data,
+  };
+  return image.width && image.height && image.cols && image.rows && isDisplaceMapImage(image) ? image : undefined;
+};
 const BLUR_SHAPE_KINDS = BLUR_SHAPES.map((b) => b.shape);
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -461,6 +480,68 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
         horizontal: Math.round(within(value.horizontal, 0, -30000, 30000)),
         vertical: Math.round(within(value.vertical, 0, -30000, 30000)),
         undefinedAreas: asEnum(value.undefinedAreas, ["transparent", "repeat", "wrap"] as const, "wrap"),
+      };
+    case "displace": {
+      const image = normalizeDisplaceImage(value.image);
+      const map = asEnum(value.map, DISPLACE_MAPS, "clouds");
+      return {
+        kind,
+        horizontalScale: Math.round(within(value.horizontalScale, 10, -999, 999)),
+        verticalScale: Math.round(within(value.verticalScale, 10, -999, 999)),
+        mapMode: value.mapMode === "tile" ? "tile" : "stretch",
+        undefinedAreas: asEnum(value.undefinedAreas, DISTORT_EDGES, "repeat"),
+        // A map that can't be read falls back to a built-in one.
+        map: map === "image" && !image ? "clouds" : map,
+        ...(image ? { image } : {}),
+      };
+    }
+    case "pinch":
+      return { kind, amount: Math.round(within(value.amount, 50, -100, 100)) };
+    case "polarCoordinates":
+      return { kind, mode: value.mode === "polarToRectangular" ? "polarToRectangular" : "rectangularToPolar" };
+    case "ripple":
+      return { kind, amount: Math.round(within(value.amount, 100, -999, 999)), size: asEnum(value.size, ["small", "medium", "large"] as const, "medium") };
+    case "shear":
+      return {
+        kind,
+        points: shearPoints(
+          (Array.isArray(value.points) ? value.points : []).filter(
+            (p): p is [number, number] => Array.isArray(p) && p.length === 2 && typeof p[0] === "number" && typeof p[1] === "number"
+          )
+        ),
+        undefinedAreas: asEnum(value.undefinedAreas, DISTORT_EDGES, "wrap"),
+      };
+    case "spherize":
+      return {
+        kind,
+        amount: Math.round(within(value.amount, 100, -100, 100)),
+        mode: asEnum(value.mode, ["normal", "horizontal", "vertical"] as const, "normal"),
+      };
+    case "twirl":
+      return { kind, angle: Math.round(within(value.angle, 50, -999, 999)) };
+    case "wave": {
+      const wavelengthMin = Math.round(within(value.wavelengthMin, 10, 1, 999));
+      const amplitudeMin = Math.round(within(value.amplitudeMin, 5, 1, 999));
+      return {
+        kind,
+        generators: Math.round(within(value.generators, 5, 1, 999)),
+        wavelengthMin,
+        wavelengthMax: Math.max(wavelengthMin, Math.round(within(value.wavelengthMax, 120, 1, 999))),
+        amplitudeMin,
+        amplitudeMax: Math.max(amplitudeMin, Math.round(within(value.amplitudeMax, 35, 1, 999))),
+        scaleH: Math.round(within(value.scaleH, 100, 0, 100)),
+        scaleV: Math.round(within(value.scaleV, 100, 0, 100)),
+        type: asEnum(value.type, ["sine", "triangle", "square"] as const, "sine"),
+        undefinedAreas: asEnum(value.undefinedAreas, DISTORT_EDGES, "repeat"),
+        seed: Math.max(1, asInteger(value.seed, 1, 1) >>> 0),
+      };
+    }
+    case "zigzag":
+      return {
+        kind,
+        amount: Math.round(within(value.amount, 10, -100, 100)),
+        ridges: Math.round(within(value.ridges, 5, 0, 20)),
+        style: asEnum(value.style, ["aroundCenter", "outFromCenter", "pondRipples"] as const, "pondRipples"),
       };
     case "average":
     case "blur":

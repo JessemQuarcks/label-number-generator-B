@@ -1,11 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { BlendMode, FilterSettings, ReduceNoiseChannel, ShapeBlurShape } from "../types";
+import type { BlendMode, DisplacePreset, DistortEdge, FilterSettings, ReduceNoiseChannel, ShapeBlurShape } from "../types";
 import { Modal } from "./Dialogs";
 import { Button, ColorInput, inputClass, NumberInput, SegmentedControl, Select, Slider } from "./controls";
 import type { Pixels } from "../lib/filters";
 import { applyFilterStack } from "../lib/filters/stack";
-import { BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES, OTHER_LIMITS } from "../lib/filters";
+import {
+  BLUR_LIMITS,
+  defaultSettings,
+  DISTORT_EDGE_LABELS,
+  DISTORT_LIMITS,
+  FILTER_LIMITS,
+  filterDef,
+  IRIS_SHAPES,
+  newSeed,
+  OTHER_LIMITS,
+  POLAR_MODE_LABELS,
+  RIPPLE_SIZE_LABELS,
+  SPHERIZE_MODE_LABELS,
+  WAVE_TYPE_LABELS,
+  ZIGZAG_STYLE_LABELS,
+} from "../lib/filters";
+import { DISPLACE_PRESETS, encodeDisplaceMap, SHEAR_MAX_POINTS, shearCurve, shearPoints } from "../lib/filters/distort";
+import { readImageFile } from "../lib/imageFiles";
+import { decodeToRgba } from "../lib/selection/pixels";
 import { KERNEL_SIZE } from "../lib/filters/other";
 import { BLUR_SHAPES, kernelCoverage } from "../lib/filters/blur";
 import { BLEND_MODE_GROUPS } from "../lib/layerStyle";
@@ -497,6 +515,303 @@ const COLOR_TRIPLE_OPTIONS = [
   { label: "HSL", value: "hsl" as const },
 ];
 
+/** A choice of one, as radio buttons under a heading. */
+const Radios = <T extends string>({
+  legend,
+  name,
+  value,
+  options,
+  onChange,
+}: {
+  legend: string;
+  name: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange: (value: T) => void;
+}) => (
+  <fieldset className="flex flex-col gap-1.5">
+    <legend className="mb-1 text-[11px] font-medium text-[var(--text-dim)]">{legend}</legend>
+    {options.map(([v, label]) => (
+      <label key={v} className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
+        <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} />
+        {label}
+      </label>
+    ))}
+  </fieldset>
+);
+
+const entries = <T extends string>(labels: Record<T, string>) => Object.entries(labels) as [T, string][];
+const asOptions = <T extends string>(labels: Record<T, string>) => entries(labels).map(([value, label]) => ({ label, value }));
+
+/** Wrap Around or Repeat Edge Pixels: what shows where the picture was moved away from. */
+const UndefinedAreas = ({ name, value, onChange }: { name: string; value: DistortEdge; onChange: (edge: DistortEdge) => void }) => (
+  <Radios legend="Undefined Areas" name={name} value={value} options={entries(DISTORT_EDGE_LABELS)} onChange={onChange} />
+);
+
+const SHEAR_W = 132;
+const SHEAR_H = 150;
+/** How close two points of the Shear curve may come, top to bottom. */
+const SHEAR_GAP = 0.03;
+
+/**
+ * Shear's curve: the layer's rows from top to bottom, and how far each one
+ * slides. Click to add a point, drag points to bend the curve; a point
+ * dragged well off the side is removed.
+ */
+const ShearCurve = ({ points, onChange }: { points: [number, number][]; onChange: (points: [number, number][]) => void }) => {
+  const ref = useRef<SVGSVGElement>(null);
+  const drag = useRef<number | null>(null);
+  const last = points.length - 1;
+  const where = (e: React.PointerEvent): [number, number] | null => {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box || !box.width || !box.height) return null;
+    return [((e.clientX - box.left) / box.width) * 2 - 1, (e.clientY - box.top) / box.height];
+  };
+  /** Point `i` moved to (x, y): the ends stay at the top and bottom, the rest between their neighbours. */
+  const move = (i: number, x: number, y: number) => {
+    const cx = Math.max(-1, Math.min(1, Math.round(x * 100) / 100));
+    const cy = i === 0 ? 0 : i === last ? 1 : Math.max(points[i - 1][1] + SHEAR_GAP, Math.min(points[i + 1][1] - SHEAR_GAP, Math.round(y * 100) / 100));
+    onChange(points.map((p, j) => (j === i ? [cx, cy] : p)));
+  };
+  const remove = (i: number) => {
+    if (i > 0 && i < last) onChange(points.filter((_, j) => j !== i));
+  };
+  const curve = shearCurve(points, 60);
+  const sx = (x: number) => ((x + 1) / 2) * SHEAR_W;
+  const path = [
+    `M${sx(points[0][0]).toFixed(1)},0`,
+    ...Array.from(curve, (x, i) => `L${sx(x).toFixed(1)},${(((i + 0.5) / curve.length) * SHEAR_H).toFixed(1)}`),
+    `L${sx(points[last][0]).toFixed(1)},${SHEAR_H}`,
+  ].join(" ");
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[11px] font-medium text-[var(--text-dim)]">Curve</span>
+      <svg
+        ref={ref}
+        width={SHEAR_W}
+        height={SHEAR_H}
+        viewBox={`0 0 ${SHEAR_W} ${SHEAR_H}`}
+        role="group"
+        aria-label="Shear curve"
+        className="touch-none cursor-crosshair overflow-visible rounded-[var(--radius)] border border-[var(--border-strong)] bg-[var(--surface-2)]"
+        onPointerDown={(e) => {
+          const at = where(e);
+          if (!at || points.length >= SHEAR_MAX_POINTS) return;
+          const y = Math.max(0, Math.min(1, at[1]));
+          // A new point where the line was clicked, unless one is there already.
+          if (points.some((p) => Math.abs(p[1] - y) < SHEAR_GAP)) return;
+          const next = shearPoints([...points, [at[0], y]]);
+          drag.current = next.findIndex((p) => p[1] === Math.max(0, Math.min(1, y)));
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          onChange(next);
+        }}
+        onPointerMove={(e) => {
+          const i = drag.current;
+          const at = where(e);
+          if (i === null || i < 0 || e.buttons !== 1 || !at) return;
+          // Dragged well off the grid: the point goes.
+          if (i > 0 && i < last && Math.abs(at[0]) > 1.3) {
+            drag.current = null;
+            return remove(i);
+          }
+          move(i, at[0], at[1]);
+        }}
+        onPointerUp={() => {
+          drag.current = null;
+        }}
+      >
+        {[1, 2, 3].map((k) => (
+          <g key={k} stroke="var(--border)" strokeWidth="1">
+            <line x1={(k * SHEAR_W) / 4} y1="0" x2={(k * SHEAR_W) / 4} y2={SHEAR_H} strokeDasharray={k === 2 ? undefined : "2 3"} />
+            <line x1="0" y1={(k * SHEAR_H) / 4} x2={SHEAR_W} y2={(k * SHEAR_H) / 4} strokeDasharray="2 3" />
+          </g>
+        ))}
+        <path d={path} fill="none" stroke="var(--accent)" strokeWidth="1.5" />
+        {points.map((p, i) => (
+          <circle
+            key={i}
+            cx={sx(p[0])}
+            cy={p[1] * SHEAR_H}
+            r="4"
+            fill="var(--surface)"
+            stroke="var(--accent)"
+            strokeWidth="1.5"
+            tabIndex={0}
+            role="slider"
+            aria-label={`Point ${i + 1} of ${points.length}`}
+            aria-valuemin={-100}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(p[0] * 100)}
+            aria-valuetext={`${Math.round(p[0] * 100)} % across, ${Math.round(p[1] * 100)} % down`}
+            className="cursor-grab"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              drag.current = i;
+              ref.current?.setPointerCapture?.(e.pointerId);
+            }}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 0.1 : 0.02;
+              if (e.key === "ArrowLeft") move(i, p[0] - step, p[1]);
+              else if (e.key === "ArrowRight") move(i, p[0] + step, p[1]);
+              else if (e.key === "ArrowUp") move(i, p[0], p[1] - step);
+              else if (e.key === "ArrowDown") move(i, p[0], p[1] + step);
+              else if (e.key === "Delete" || e.key === "Backspace") remove(i);
+              else return;
+              e.preventDefault();
+            }}
+          />
+        ))}
+      </svg>
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+        Top to bottom is the layer; left and right is how far each row slides. Click to add a point, drag to bend the line; drag a point off the side
+        (or press Delete) to remove it. Arrow keys nudge.
+      </p>
+    </div>
+  );
+};
+
+const DisplaceControls = ({ s, set }: { s: Of<"displace">; set: (patch: Partial<Of<"displace">>) => void }) => {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Reading a file takes a moment: apply it to the settings as they are then.
+  const latest = useRef(set);
+  latest.current = set;
+  const load = async (file: File) => {
+    setError(null);
+    try {
+      const px = await decodeToRgba(await readImageFile(file));
+      if (!px) return setError("That picture could not be read.");
+      latest.current({ map: "image", image: encodeDisplaceMap(px, file.name) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That picture could not be read.");
+    }
+  };
+  const preset = DISPLACE_PRESETS.find((p) => p.preset === s.map);
+  return (
+    <div className="flex flex-col gap-3">
+      <ValueField
+        label="Horizontal Scale"
+        suffix="%"
+        value={s.horizontalScale}
+        {...DISTORT_LIMITS.displaceScale}
+        sliderMin={-200}
+        sliderMax={200}
+        resetTo={10}
+        onChange={(horizontalScale) => set({ horizontalScale })}
+      />
+      <ValueField
+        label="Vertical Scale"
+        suffix="%"
+        value={s.verticalScale}
+        {...DISTORT_LIMITS.displaceScale}
+        sliderMin={-200}
+        sliderMax={200}
+        resetTo={10}
+        hint="At 100 % the map's lightest and darkest values move the picture 128 px."
+        onChange={(verticalScale) => set({ verticalScale })}
+      />
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Select
+            label="Map"
+            value={s.map}
+            onChange={(map) => set({ map: map as DisplacePreset | "image" })}
+            options={[
+              ...DISPLACE_PRESETS.map((p) => ({ label: p.label, value: p.preset as string })),
+              ...(s.image ? [{ label: `Picture: ${s.image.name}`, value: "image" }] : []),
+            ]}
+          />
+        </div>
+        <Button onClick={() => fileRef.current?.click()} title="Use a picture of your own as the displacement map">
+          Choose picture…
+        </Button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          hidden
+          aria-label="Displacement map picture"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void load(file);
+          }}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="text-[10.5px] text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+        {preset
+          ? preset.description
+          : "The picture's red channel moves the layer across and its green channel down. Middle grey leaves it; lighter pulls up and left, darker down and right."}
+      </p>
+      <div className="grid grid-cols-2 gap-3">
+        <Radios
+          legend="Displacement Map"
+          name="displace-map-mode"
+          value={s.mapMode}
+          options={[
+            ["stretch", "Stretch To Fit"],
+            ["tile", "Tile"],
+          ]}
+          onChange={(mapMode) => set({ mapMode })}
+        />
+        <UndefinedAreas name="displace-undefined-areas" value={s.undefinedAreas} onChange={(undefinedAreas) => set({ undefinedAreas })} />
+      </div>
+    </div>
+  );
+};
+
+const WaveControls = ({ s, set }: { s: Of<"wave">; set: (patch: Partial<Of<"wave">>) => void }) => {
+  const field = (label: string, value: number, suffix: string, limits: { min: number; max: number }, onChange: (v: number) => void) => (
+    <NumberInput label={label} suffix={suffix} value={value} {...limits} allowMin step={1} integer onChange={(v) => onChange(Math.round(v))} />
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <ValueField
+        label="Number of Generators"
+        value={s.generators}
+        {...DISTORT_LIMITS.waveGenerators}
+        sliderMax={20}
+        resetTo={5}
+        onChange={(generators) => set({ generators })}
+      />
+      <fieldset>
+        <Legend>Wavelength</Legend>
+        <div className="grid grid-cols-2 gap-2">
+          {field("Wavelength Min", s.wavelengthMin, "px", DISTORT_LIMITS.waveLength, (v) => set({ wavelengthMin: v, wavelengthMax: Math.max(v, s.wavelengthMax) }))}
+          {field("Wavelength Max", s.wavelengthMax, "px", DISTORT_LIMITS.waveLength, (v) => set({ wavelengthMax: v, wavelengthMin: Math.min(v, s.wavelengthMin) }))}
+        </div>
+      </fieldset>
+      <fieldset>
+        <Legend>Amplitude</Legend>
+        <div className="grid grid-cols-2 gap-2">
+          {field("Amplitude Min", s.amplitudeMin, "px", DISTORT_LIMITS.waveLength, (v) => set({ amplitudeMin: v, amplitudeMax: Math.max(v, s.amplitudeMax) }))}
+          {field("Amplitude Max", s.amplitudeMax, "px", DISTORT_LIMITS.waveLength, (v) => set({ amplitudeMax: v, amplitudeMin: Math.min(v, s.amplitudeMin) }))}
+        </div>
+      </fieldset>
+      <fieldset>
+        <Legend>Scale</Legend>
+        <div className="grid grid-cols-2 gap-2">
+          {field("Scale Horiz.", s.scaleH, "%", DISTORT_LIMITS.waveScale, (scaleH) => set({ scaleH }))}
+          {field("Scale Vert.", s.scaleV, "%", DISTORT_LIMITS.waveScale, (scaleV) => set({ scaleV }))}
+        </div>
+      </fieldset>
+      <SegmentedControl label="Type" value={s.type} onChange={(type) => set({ type })} options={asOptions(WAVE_TYPE_LABELS)} />
+      <div className="flex items-start justify-between gap-3">
+        <UndefinedAreas name="wave-undefined-areas" value={s.undefinedAreas} onChange={(undefinedAreas) => set({ undefinedAreas })} />
+        <Button onClick={() => set({ seed: newSeed() })} title="Draw each generator's wavelength, height and start afresh">
+          Randomize
+        </Button>
+      </div>
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">{PX_HINT} The generators' waves add up, so many tall ones move the picture a long way.</p>
+    </div>
+  );
+};
+
 export interface FilterDialogProps {
   settings: FilterSettings;
   /** Where it applies, for the subtitle: "Smart filter on “Logo”". */
@@ -517,7 +832,7 @@ export interface FilterDialogProps {
   onCancel: () => void;
 }
 
-/** The settings dialog of any filter in Filter ▸ Blur, Filter ▸ Noise or Filter ▸ Other. */
+/** The settings dialog of any filter in Filter ▸ Blur, Filter ▸ Distort, Filter ▸ Noise or Filter ▸ Other. */
 export const FilterDialog = ({
   settings: initial,
   target,
@@ -901,6 +1216,98 @@ export const FilterDialog = ({
         </div>
       );
       break;
+    case "displace":
+      controls = <DisplaceControls s={s} set={(patch) => set<"displace">(patch)} />;
+      break;
+    case "pinch":
+      controls = (
+        <ValueField
+          label="Amount"
+          suffix="%"
+          value={s.amount}
+          {...DISTORT_LIMITS.pinchAmount}
+          resetTo={50}
+          hint="Above zero squeezes towards the centre; below, pushes out from it."
+          onChange={(amount) => set<"pinch">({ amount })}
+        />
+      );
+      break;
+    case "polarCoordinates":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <Radios legend="Convert" name="polar-mode" value={s.mode} options={entries(POLAR_MODE_LABELS)} onChange={(mode) => set<"polarCoordinates">({ mode })} />
+          <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+            {s.mode === "rectangularToPolar"
+              ? "The top edge shrinks to the centre and the bottom edge becomes the rim; the left and right edges meet above the centre."
+              : "Unrolls a picture that goes round its centre into a strip: the centre becomes the top edge."}
+          </p>
+        </div>
+      );
+      break;
+    case "ripple":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField label="Amount" suffix="%" value={s.amount} {...DISTORT_LIMITS.rippleAmount} resetTo={100} onChange={(amount) => set<"ripple">({ amount })} />
+          <Select label="Size" value={s.size} onChange={(size) => set<"ripple">({ size })} options={asOptions(RIPPLE_SIZE_LABELS)} />
+        </div>
+      );
+      break;
+    case "shear":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ShearCurve points={s.points} onChange={(points) => set<"shear">({ points })} />
+          <UndefinedAreas name="shear-undefined-areas" value={s.undefinedAreas} onChange={(undefinedAreas) => set<"shear">({ undefinedAreas })} />
+        </div>
+      );
+      break;
+    case "spherize":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField
+            label="Amount"
+            suffix="%"
+            value={s.amount}
+            {...DISTORT_LIMITS.spherizeAmount}
+            resetTo={100}
+            hint="Above zero bulges like a ball; below, dips like a bowl."
+            onChange={(amount) => set<"spherize">({ amount })}
+          />
+          <Select label="Mode" value={s.mode} onChange={(mode) => set<"spherize">({ mode })} options={asOptions(SPHERIZE_MODE_LABELS)} />
+        </div>
+      );
+      break;
+    case "twirl":
+      controls = (
+        <ValueField
+          label="Angle"
+          suffix="°"
+          value={s.angle}
+          {...DISTORT_LIMITS.twirlAngle}
+          resetTo={50}
+          hint="How far the centre turns: clockwise above zero, anticlockwise below."
+          onChange={(angle) => set<"twirl">({ angle })}
+        />
+      );
+      break;
+    case "wave":
+      controls = <WaveControls s={s} set={(patch) => set<"wave">(patch)} />;
+      break;
+    case "zigzag":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField label="Amount" value={s.amount} {...DISTORT_LIMITS.zigzagAmount} resetTo={10} onChange={(amount) => set<"zigzag">({ amount })} />
+          <ValueField
+            label="Ridges"
+            value={s.ridges}
+            {...DISTORT_LIMITS.zigzagRidges}
+            resetTo={5}
+            hint="How often the movement turns back between the centre and the edge."
+            onChange={(ridges) => set<"zigzag">({ ridges })}
+          />
+          <Select label="Style" value={s.style} onChange={(style) => set<"zigzag">({ style })} options={asOptions(ZIGZAG_STYLE_LABELS)} />
+        </div>
+      );
+      break;
     case "despeckle":
     case "average":
     case "blur":
@@ -911,7 +1318,7 @@ export const FilterDialog = ({
   const wide = s.kind === "lensBlur";
 
   return (
-    <Modal title={def.label} onClose={onCancel} width={wide ? "44rem" : s.kind === "reduceNoise" || s.kind === "custom" ? "34rem" : "30rem"}>
+    <Modal title={def.label} onClose={onCancel} width={wide ? "44rem" : s.kind === "reduceNoise" || s.kind === "custom" || s.kind === "wave" || s.kind === "displace" ? "34rem" : "30rem"}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
