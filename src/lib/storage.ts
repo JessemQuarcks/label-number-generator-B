@@ -41,7 +41,7 @@ import { hasDistort, isFlatGrid, WARP_STYLES } from "./transform";
 import type { Warp, WarpStyle } from "../types";
 import type { FilterSettings, ReduceNoiseChannel, SmartFilter, SmartObjectSource } from "../types";
 import { BLEND_MODES } from "./layerStyle";
-import { FILTER_DEFS } from "./filters";
+import { DEFAULT_KERNEL, FILTER_DEFS } from "./filters";
 import { BLUR_SHAPES } from "./filters/blur";
 import { defaultBlurGallery, GALLERY_LIMITS, pinId } from "./filters/blurGallery";
 import type { BlurGallerySettings, GalleryPoint } from "../types";
@@ -255,6 +255,7 @@ const normalizeChannel = (value: unknown): ReduceNoiseChannel => {
 };
 
 const FILTER_KINDS = FILTER_DEFS.map((d) => d.kind);
+const COLOR_TRIPLES = ["rgb", "hsb", "hsl"] as const;
 const BLUR_SHAPE_KINDS = BLUR_SHAPES.map((b) => b.shape);
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -429,6 +430,38 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
         ...(perChannel && anyChannel ? { perChannel } : {}),
       };
     }
+    case "convertToAlpha": {
+      const transparencyThreshold = Math.round(within(value.transparencyThreshold, 0, 0, 100));
+      return {
+        kind,
+        color: hex6(value.color, "#ffffff"),
+        transparencyThreshold,
+        opacityThreshold: Math.max(transparencyThreshold, Math.round(within(value.opacityThreshold, 100, 0, 100))),
+      };
+    }
+    case "custom": {
+      const given = Array.isArray(value.kernel) && value.kernel.length === DEFAULT_KERNEL.length ? (value.kernel as unknown[]) : null;
+      return {
+        kind,
+        kernel: given ? given.map((w) => Math.round(within(w, 0, -999, 999))) : [...DEFAULT_KERNEL],
+        scale: Math.round(within(value.scale, 1, 1, 9999)),
+        offset: Math.round(within(value.offset, 0, -9999, 9999)),
+      };
+    }
+    case "highPass":
+      return { kind, radius: round1(within(value.radius, 10, 0.1, 1000)) };
+    case "hsbHsl":
+      return { kind, input: asEnum(value.input, COLOR_TRIPLES, "rgb"), output: asEnum(value.output, COLOR_TRIPLES, "hsb") };
+    case "maximum":
+    case "minimum":
+      return { kind, radius: round1(within(value.radius, 1, 0.2, 500)), preserve: value.preserve === "roundness" ? "roundness" : "squareness" };
+    case "offset":
+      return {
+        kind,
+        horizontal: Math.round(within(value.horizontal, 0, -30000, 30000)),
+        vertical: Math.round(within(value.vertical, 0, -30000, 30000)),
+        undefinedAreas: asEnum(value.undefinedAreas, ["transparent", "repeat", "wrap"] as const, "wrap"),
+      };
     case "average":
     case "blur":
     case "blurMore":

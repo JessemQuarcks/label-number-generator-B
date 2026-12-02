@@ -1482,6 +1482,51 @@ export type FilterSettings =
       /** 2–255 levels */
       threshold: number;
     }
+  // Filter ▸ Other
+  | {
+      kind: "convertToAlpha";
+      /** The colour that becomes transparent, "#rrggbb". */
+      color: string;
+      /** 0–100 %: colours this close to it become fully transparent. */
+      transparencyThreshold: number;
+      /** 0–100 %: colours this far from it stay fully opaque. */
+      opacityThreshold: number;
+    }
+  | {
+      kind: "custom";
+      /** 5 × 5 weights, row by row, −999 to 999 each; the 13th is the pixel itself. */
+      kernel: number[];
+      /** 1–9999: what the weighted sum is divided by. */
+      scale: number;
+      /** −9999 to 9999 levels, added afterwards. */
+      offset: number;
+    }
+  | {
+      kind: "highPass";
+      /** 0.1–1000 px */
+      radius: number;
+    }
+  | {
+      kind: "hsbHsl";
+      /** What the three channels hold now. */
+      input: ColorTriple;
+      /** What they are rewritten as ("Row Order"). */
+      output: ColorTriple;
+    }
+  | {
+      kind: "maximum" | "minimum";
+      /** 0.2–500 px */
+      radius: number;
+      preserve: MorphShape;
+    }
+  | {
+      kind: "offset";
+      /** Document px to the right (negative: left). */
+      horizontal: number;
+      /** Document px down (negative: up). */
+      vertical: number;
+      undefinedAreas: OffsetEdge;
+    }
   // Filter ▸ Blur Gallery
   | BlurGallerySettings
   // Filter ▸ Camera Raw Filter
@@ -1494,6 +1539,13 @@ export type FilterSettings =
   | VanishingPointSettings;
 
 export type FilterKind = FilterSettings["kind"];
+
+/** Maximum and Minimum's Preserve: look in a square around each pixel, or in a disc. */
+export type MorphShape = "squareness" | "roundness";
+/** Offset's Undefined Areas: Set to Transparent, Repeat Edge Pixels, Wrap Around. */
+export type OffsetEdge = "transparent" | "repeat" | "wrap";
+/** The colour models HSB/HSL converts between. */
+export type ColorTriple = "rgb" | "hsb" | "hsl";
 
 /* ---------- Filter ▸ Liquify ---------- */
 

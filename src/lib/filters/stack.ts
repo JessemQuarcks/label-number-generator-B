@@ -21,6 +21,7 @@ import {
   smartBlur,
   surfaceBlur,
 } from "./blur";
+import { convertToAlpha, customFilter, highPass, hsbHsl, maximum, minimum, offsetFilter } from "./other";
 import { blurGallery } from "./blurGallery";
 import { cameraRaw } from "./cameraRawRender";
 import { filterGallery } from "./filterGalleryRender";
@@ -88,6 +89,21 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
       return liquify(img, s, ctx.pad ?? 0);
     case "vanishingPoint":
       return vanishingPoint(img, s, pxScale, ctx.pad ?? 0);
+    case "convertToAlpha":
+      return convertToAlpha(img, s);
+    case "custom":
+      return customFilter(img, s.kernel, s.scale, s.offset);
+    case "highPass":
+      return highPass(img, s.radius * pxScale);
+    case "hsbHsl":
+      return hsbHsl(img, s.input, s.output);
+    case "maximum":
+      return maximum(img, s.radius * pxScale, s.preserve);
+    case "minimum":
+      return minimum(img, s.radius * pxScale, s.preserve);
+    case "offset":
+      // The picture moves inside the layer's own box, not the margin added around it.
+      return offsetFilter(img, s.horizontal * pxScale, s.vertical * pxScale, s.undefinedAreas, ctx.pad ?? 0);
     case "addNoise":
       return addNoise(img, s);
     case "despeckle":

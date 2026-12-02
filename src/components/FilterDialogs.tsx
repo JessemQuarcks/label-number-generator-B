@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { BlendMode, FilterSettings, ReduceNoiseChannel, ShapeBlurShape } from "../types";
 import { Modal } from "./Dialogs";
-import { Button, NumberInput, SegmentedControl, Select, Slider } from "./controls";
+import { Button, ColorInput, inputClass, NumberInput, SegmentedControl, Select, Slider } from "./controls";
 import type { Pixels } from "../lib/filters";
 import { applyFilterStack } from "../lib/filters/stack";
-import { BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES } from "../lib/filters";
+import { BLUR_LIMITS, defaultSettings, FILTER_LIMITS, filterDef, IRIS_SHAPES, OTHER_LIMITS } from "../lib/filters";
+import { KERNEL_SIZE } from "../lib/filters/other";
 import { BLUR_SHAPES, kernelCoverage } from "../lib/filters/blur";
 import { BLEND_MODE_GROUPS } from "../lib/layerStyle";
 import { context2d } from "../lib/selection/pixels";
@@ -153,6 +154,7 @@ const ValueField = ({
   value,
   min,
   max,
+  sliderMin = min,
   sliderMax = max,
   step = 1,
   resetTo,
@@ -164,6 +166,7 @@ const ValueField = ({
   value: number;
   min: number;
   max: number;
+  sliderMin?: number;
   sliderMax?: number;
   /** 1 for whole numbers, 0.1 for one decimal. */
   step?: number;
@@ -188,8 +191,8 @@ const ValueField = ({
       />
       <Slider
         label={label}
-        value={Math.min(value, sliderMax)}
-        min={min}
+        value={Math.max(sliderMin, Math.min(value, sliderMax))}
+        min={sliderMin}
         max={sliderMax}
         step={step}
         suffix={suffix ? ` ${suffix}` : undefined}
@@ -201,6 +204,9 @@ const ValueField = ({
 };
 
 const PX_HINT = "Document pixels: 1 px = 1/300 inch.";
+
+/** How far Offset's sliders go each way; the boxes take more. */
+const OFFSET_SLIDER = 2000;
 
 const Check = ({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) => (
   <label className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
@@ -427,6 +433,70 @@ const ReduceNoiseControls = ({
   );
 };
 
+/** One weight of Custom's grid. Keeps what is typed ("-", "") until it is a number. */
+const KernelCell = ({ label, value, centre, onChange }: { label: string; value: number; centre: boolean; onChange: (v: number) => void }) => {
+  const [text, setText] = useState(value ? String(value) : "");
+  useEffect(() => {
+    setText((t) => ((parseInt(t, 10) || 0) === value ? t : value ? String(value) : ""));
+  }, [value]);
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      aria-label={label}
+      title={centre ? "The pixel itself" : undefined}
+      className={`${inputClass} text-center tabular-nums`}
+      style={{ paddingLeft: 4, paddingRight: 4, ...(centre ? { borderColor: "var(--accent)" } : {}) }}
+      value={text}
+      onChange={(e) => {
+        const t = e.target.value.replace(/[^0-9-]/g, "").slice(0, 4);
+        setText(t);
+        const { min, max } = OTHER_LIMITS.kernelWeight;
+        onChange(Math.min(max, Math.max(min, parseInt(t, 10) || 0)));
+      }}
+      onBlur={() => setText(value ? String(value) : "")}
+    />
+  );
+};
+
+const CustomControls = ({ s, set }: { s: Of<"custom">; set: (patch: Partial<Of<"custom">>) => void }) => {
+  const sum = s.kernel.reduce((a, w) => a + w, 0);
+  const centre = (KERNEL_SIZE * KERNEL_SIZE - 1) / 2;
+  return (
+    <div className="flex flex-col gap-3">
+      <div role="group" aria-label="Weights" className="grid grid-cols-5 gap-1">
+        {s.kernel.map((w, k) => (
+          <KernelCell
+            key={k}
+            label={`Row ${Math.floor(k / KERNEL_SIZE) + 1}, column ${(k % KERNEL_SIZE) + 1}`}
+            value={w}
+            centre={k === centre}
+            onChange={(v) => set({ kernel: s.kernel.map((old, j) => (j === k ? v : old)) })}
+          />
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <NumberInput label="Scale" value={s.scale} {...OTHER_LIMITS.kernelScale} allowMin step={1} integer onChange={(v) => set({ scale: Math.round(v) })} />
+        <NumberInput label="Offset" value={s.offset} {...OTHER_LIMITS.kernelOffset} allowMin step={1} integer onChange={(v) => set({ offset: Math.round(v) })} />
+      </div>
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+        The weights add up to {sum}.{" "}
+        {sum === s.scale
+          ? "With Scale the same, overall brightness is kept."
+          : sum > 0
+            ? `Set Scale to ${Math.min(sum, OTHER_LIMITS.kernelScale.max)} to keep overall brightness.`
+            : "Weights that add up to zero leave only edges: an Offset of 128 puts them on grey."}
+      </p>
+    </div>
+  );
+};
+
+const COLOR_TRIPLE_OPTIONS = [
+  { label: "RGB", value: "rgb" as const },
+  { label: "HSB", value: "hsb" as const },
+  { label: "HSL", value: "hsl" as const },
+];
+
 export interface FilterDialogProps {
   settings: FilterSettings;
   /** Where it applies, for the subtitle: "Smart filter on “Logo”". */
@@ -447,7 +517,7 @@ export interface FilterDialogProps {
   onCancel: () => void;
 }
 
-/** The settings dialog of any filter in Filter ▸ Blur or Filter ▸ Noise. */
+/** The settings dialog of any filter in Filter ▸ Blur, Filter ▸ Noise or Filter ▸ Other. */
 export const FilterDialog = ({
   settings: initial,
   target,
@@ -707,6 +777,130 @@ export const FilterDialog = ({
     case "lensBlur":
       controls = <LensBlurControls s={s} set={(patch) => set<"lensBlur">(patch)} />;
       break;
+    case "convertToAlpha":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ColorInput label="Colour to remove" value={s.color} onChange={(color) => set<"convertToAlpha">({ color })} />
+          <PctSlider
+            label="Transparency Threshold"
+            value={s.transparencyThreshold}
+            resetTo={0}
+            onChange={(v) => set<"convertToAlpha">({ transparencyThreshold: v, opacityThreshold: Math.max(v, s.opacityThreshold) })}
+          />
+          <PctSlider
+            label="Opacity Threshold"
+            value={s.opacityThreshold}
+            resetTo={100}
+            onChange={(v) => set<"convertToAlpha">({ opacityThreshold: v, transparencyThreshold: Math.min(v, s.transparencyThreshold) })}
+          />
+          <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+            Colours within the first threshold of the one removed become fully transparent; colours past the second stay fully opaque.
+          </p>
+        </div>
+      );
+      break;
+    case "custom":
+      controls = <CustomControls s={s} set={(patch) => set<"custom">(patch)} />;
+      break;
+    case "highPass":
+      controls = (
+        <ValueField
+          label="Radius"
+          suffix="px"
+          value={s.radius}
+          {...OTHER_LIMITS.highPassRadius}
+          sliderMax={250}
+          step={0.1}
+          resetTo={10}
+          hint={PX_HINT}
+          onChange={(radius) => set<"highPass">({ radius })}
+        />
+      );
+      break;
+    case "hsbHsl":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <SegmentedControl label="Input Mode" value={s.input} onChange={(input) => set<"hsbHsl">({ input })} options={COLOR_TRIPLE_OPTIONS} />
+          <SegmentedControl label="Row Order" value={s.output} onChange={(output) => set<"hsbHsl">({ output })} options={COLOR_TRIPLE_OPTIONS} />
+          <p className="text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+            {s.input === s.output
+              ? "Input and row order are the same: nothing changes."
+              : s.output === "rgb"
+                ? `Reads the channels as ${s.input === "hsb" ? "hue, saturation and brightness" : "hue, saturation and lightness"} and brings the colours back.`
+                : `Red will hold hue, green saturation and blue ${s.output === "hsb" ? "brightness" : "lightness"}.`}
+          </p>
+        </div>
+      );
+      break;
+    case "maximum":
+    case "minimum":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField
+            label="Radius"
+            suffix="px"
+            value={s.radius}
+            {...OTHER_LIMITS.morphRadius}
+            sliderMax={100}
+            step={0.1}
+            resetTo={1}
+            hint={PX_HINT}
+            onChange={(radius) => set<"maximum" | "minimum">({ radius })}
+          />
+          <Select
+            label="Preserve"
+            value={s.preserve}
+            onChange={(preserve) => set<"maximum" | "minimum">({ preserve })}
+            options={[
+              { label: "Squareness", value: "squareness" },
+              { label: "Roundness", value: "roundness" },
+            ]}
+          />
+        </div>
+      );
+      break;
+    case "offset":
+      controls = (
+        <div className="flex flex-col gap-3">
+          <ValueField
+            label="Horizontal"
+            suffix="px right"
+            value={s.horizontal}
+            {...OTHER_LIMITS.offset}
+            sliderMin={-OFFSET_SLIDER}
+            sliderMax={OFFSET_SLIDER}
+            resetTo={0}
+            onChange={(horizontal) => set<"offset">({ horizontal })}
+          />
+          <ValueField
+            label="Vertical"
+            suffix="px down"
+            value={s.vertical}
+            {...OTHER_LIMITS.offset}
+            sliderMin={-OFFSET_SLIDER}
+            sliderMax={OFFSET_SLIDER}
+            resetTo={0}
+            hint={PX_HINT}
+            onChange={(vertical) => set<"offset">({ vertical })}
+          />
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1 text-[11px] font-medium text-[var(--text-dim)]">Undefined Areas</legend>
+            {(
+              [
+                ["transparent", "Set to Transparent"],
+                ["repeat", "Repeat Edge Pixels"],
+                ["wrap", "Wrap Around"],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
+                <input type="radio" name="offset-undefined-areas" checked={s.undefinedAreas === value} onChange={() => set<"offset">({ undefinedAreas: value })} />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        </div>
+      );
+      break;
     case "despeckle":
     case "average":
     case "blur":
@@ -717,7 +911,7 @@ export const FilterDialog = ({
   const wide = s.kind === "lensBlur";
 
   return (
-    <Modal title={def.label} onClose={onCancel} width={wide ? "44rem" : s.kind === "reduceNoise" ? "34rem" : "30rem"}>
+    <Modal title={def.label} onClose={onCancel} width={wide ? "44rem" : s.kind === "reduceNoise" || s.kind === "custom" ? "34rem" : "30rem"}>
       <form
         onSubmit={(e) => {
           e.preventDefault();

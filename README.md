@@ -476,7 +476,26 @@ All of Photoshop's noise filters, with their settings. Radii are in document pix
 | **Median…** | Radius 1–500 px |
 | **Reduce Noise…** | Basic: Strength 0–10, Preserve Details, Reduce Color Noise, Sharpen Details, Remove JPEG Artifact. Advanced ▸ Per Channel: Strength and Preserve Details for Red, Green and Blue |
 
-Each dialog has a preview square (a patch at 100 %; the whole layer for blurs), a **Preview** checkbox for the canvas, and
+### Filter ▸ Other
+
+Photoshop's Other filters, with their settings, and Convert to Alpha. They are the last submenu
+of the Filter menu and a group of their own under **Add a smart filter**.
+
+| Filter | Settings |
+| --- | --- |
+| **Convert to Alpha…** | Colour to remove (white by default), Transparency Threshold and Opacity Threshold 0–100 %. Each pixel becomes as transparent as it can and still look the same over that colour, so soft edges survive |
+| **Custom…** | A 5 × 5 grid of weights (−999 to 999; the middle box is the pixel itself), Scale 1–9999, Offset −9999 to 9999. Each pixel becomes the weighted sum of its neighbours ÷ Scale + Offset |
+| **High Pass…** | Radius 0.1–1000 px. Keeps edges and detail, turns the rest middle grey — blend with Overlay or Soft Light to sharpen |
+| **HSB/HSL…** | Input Mode and Row Order: RGB / HSB / HSL. Rewrites red, green and blue as hue, saturation and brightness (or lightness), each 0–255, or back |
+| **Maximum…** | Radius 0.2–500 px, Preserve Squareness / Roundness. Spreads light areas (and what is drawn on a transparent layer) |
+| **Minimum…** | Radius 0.2–500 px, Preserve Squareness / Roundness. Spreads dark areas (and chokes what is drawn) |
+| **Offset…** | Horizontal (px right) and Vertical (px down), ±30000. Undefined Areas: Set to Transparent / Repeat Edge Pixels / Wrap Around |
+
+Offset moves the picture inside the layer's own box, which stands in for Photoshop's canvas:
+Wrap Around on a layer the size of a tile brings its seams to the middle. Roundness is the exact
+disc up to a radius of about 40 pixels of the layer and a 24-step approximation of it beyond.
+
+Each dialog has a preview square (a patch at 100 %; the whole layer for blurs and Offset), a **Preview** checkbox for the canvas, and
 **Reset** to Photoshop's defaults; it reopens with the settings you used last.
 **Filter ▸ Last Filter** (Ctrl+Alt+F) runs the last filter again with the same settings.
 Add Noise keeps its grain fixed per filter, so a smart filter looks the same on every

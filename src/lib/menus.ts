@@ -563,9 +563,9 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
       disabled: none,
     },
     sep,
-    // Photoshop's folders in its order: the Filter Gallery's six among Blur and Noise.
+    // Photoshop's folders in its order: the Filter Gallery's six among Blur and Noise, and Other last.
     ...[...FILTER_GROUPS.map((g) => ({ ...g, gallery: false })), ...GALLERY_CATEGORIES.map((c) => ({ group: c.category, label: c.label, gallery: true }))]
-      .sort((a, b) => a.label.localeCompare(b.label))
+      .sort((a, b) => Number(a.group === "other") - Number(b.group === "other") || a.label.localeCompare(b.label))
       .flatMap(({ group, label, gallery }): MenuEntry[] =>
         gallery
           ? [

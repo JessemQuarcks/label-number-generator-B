@@ -1,5 +1,5 @@
 /**
- * The filter catalogue (Filter ▸ Blur, Filter ▸ Noise): names, defaults, limits and how
+ * The filter catalogue (Filter ▸ Blur, Filter ▸ Noise, Filter ▸ Other): names, defaults, limits and how
  * far each filter reaches. The code that runs filters over pixels is in stack.ts, so
  * that the editor can list and describe filters without loading the engines.
  */
@@ -20,11 +20,12 @@ export type { Pixels } from "./noise";
  * listed by folder (Artistic, Brush Strokes, …) from GALLERY_FILTERS.
  * "liquify" and "vanishingPoint" are Filter ▸ Liquify… and Filter ▸ Vanishing Point…, items of their own too.
  */
-export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise";
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise" | "other";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
   { group: "noise", label: "Noise" },
+  { group: "other", label: "Other" },
 ];
 
 export interface FilterDef {
@@ -192,6 +193,55 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "noise",
     description: "Smooths luminance and colour noise while preserving edges, with optional sharpening and JPEG clean-up.",
   },
+  {
+    kind: "convertToAlpha",
+    label: "Convert to Alpha",
+    hasDialog: true,
+    group: "other",
+    description: "Takes a colour out of the picture: white paper falls away from a scan and leaves the ink, soft edges and all.",
+  },
+  {
+    kind: "custom",
+    label: "Custom",
+    hasDialog: true,
+    group: "other",
+    description: "A filter of your own: each pixel becomes the weighted sum of the 5 × 5 pixels around it, divided by Scale, plus Offset.",
+  },
+  {
+    kind: "highPass",
+    label: "High Pass",
+    hasDialog: true,
+    group: "other",
+    description: "Keeps edges and fine detail within the radius and turns everything else middle grey. Blend it with Overlay or Soft Light to sharpen.",
+  },
+  {
+    kind: "hsbHsl",
+    label: "HSB/HSL",
+    hasDialog: true,
+    group: "other",
+    description: "Rewrites the red, green and blue channels as hue, saturation and brightness (or lightness), or back again.",
+  },
+  {
+    kind: "maximum",
+    label: "Maximum",
+    hasDialog: true,
+    group: "other",
+    description: "Each pixel takes the brightest value within the radius: light areas spread and dark ones are choked.",
+  },
+  {
+    kind: "minimum",
+    label: "Minimum",
+    hasDialog: true,
+    group: "other",
+    description: "Each pixel takes the darkest value within the radius: dark areas spread and light ones are choked.",
+  },
+  {
+    kind: "offset",
+    label: "Offset",
+    hasDialog: true,
+    group: "other",
+    description: "Moves the picture across and down inside its box. Wrap Around brings a tile's seams to the middle, where they can be retouched.",
+  },
 ];
 
 export const filterDef = (kind: FilterKind): FilterDef => FILTER_DEFS.find((d) => d.kind === kind) ?? FILTER_DEFS[0];
@@ -231,6 +281,22 @@ export const FILTER_LIMITS = {
   percent: { min: 0, max: 100, step: 1 },
 } as const;
 
+/** Numeric limits of the Filter ▸ Other dialogs' controls, as in Photoshop. */
+export const OTHER_LIMITS = {
+  highPassRadius: { min: 0.1, max: 1000 },
+  morphRadius: { min: 0.2, max: 500 },
+  offset: { min: -30000, max: 30000 },
+  kernelWeight: { min: -999, max: 999 },
+  kernelScale: { min: 1, max: 9999 },
+  kernelOffset: { min: -9999, max: 9999 },
+} as const;
+
+/** Custom's factory kernel: a light sharpen — the pixel five times over, less its four neighbours. */
+export const DEFAULT_KERNEL: readonly number[] = [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, -1, 5, -1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0];
+
+const COLOR_TRIPLE_LABELS = { rgb: "RGB", hsb: "HSB", hsl: "HSL" } as const;
+const OFFSET_EDGE_LABELS = { transparent: "Set to Transparent", repeat: "Repeat Edge Pixels", wrap: "Wrap Around" } as const;
+
 export const newSeed = () => (Math.random() * 0xffffffff) >>> 0 || 1;
 
 /** Photoshop's factory settings for each filter. */
@@ -246,6 +312,19 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return { kind, radius: 1 };
     case "reduceNoise":
       return { kind, strength: 6, preserveDetails: 60, reduceColorNoise: 45, sharpenDetails: 25, removeJpegArtifact: false };
+    case "convertToAlpha":
+      return { kind, color: "#ffffff", transparencyThreshold: 0, opacityThreshold: 100 };
+    case "custom":
+      return { kind, kernel: [...DEFAULT_KERNEL], scale: 1, offset: 0 };
+    case "highPass":
+      return { kind, radius: 10 };
+    case "hsbHsl":
+      return { kind, input: "rgb", output: "hsb" };
+    case "maximum":
+    case "minimum":
+      return { kind, radius: 1, preserve: "squareness" };
+    case "offset":
+      return { kind, horizontal: 0, vertical: 0, undefinedAreas: "wrap" };
     case "average":
     case "blur":
     case "blurMore":
@@ -309,6 +388,23 @@ export const settingsSummary = (s: FilterSettings): string => {
       return `Strength ${s.strength} · Preserve ${s.preserveDetails} % · Colour ${s.reduceColorNoise} % · Sharpen ${s.sharpenDetails} %${
         s.removeJpegArtifact ? " · JPEG" : ""
       }`;
+    case "convertToAlpha":
+      return [
+        s.color.toUpperCase(),
+        ...(s.transparencyThreshold > 0 ? [`Transparent to ${s.transparencyThreshold} %`] : []),
+        ...(s.opacityThreshold < 100 ? [`Opaque from ${s.opacityThreshold} %`] : []),
+      ].join(" · ");
+    case "custom":
+      return [`${s.kernel.filter((w) => w !== 0).length} weights`, `Scale ${s.scale}`, ...(s.offset ? [`Offset ${s.offset}`] : [])].join(" · ");
+    case "highPass":
+      return `Radius ${s.radius} px`;
+    case "hsbHsl":
+      return `${COLOR_TRIPLE_LABELS[s.input]} → ${COLOR_TRIPLE_LABELS[s.output]}`;
+    case "maximum":
+    case "minimum":
+      return `Radius ${s.radius} px · ${s.preserve === "roundness" ? "Roundness" : "Squareness"}`;
+    case "offset":
+      return `${s.horizontal} px right · ${s.vertical} px down · ${OFFSET_EDGE_LABELS[s.undefinedAreas]}`;
     case "average":
     case "blur":
     case "blurMore":
@@ -372,6 +468,9 @@ export const filterReach = (s: FilterSettings, pxScale: number, W: number, H: nu
         : Math.min(1, (s.amount * Math.PI) / 360) * (Math.abs(W - H) / 2);
     case "blurGallery":
       return galleryReach(s) * pxScale;
+    case "maximum":
+      // What is drawn spreads by the radius.
+      return s.radius * pxScale;
     default:
       return 0;
   }

@@ -420,9 +420,9 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
         return setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       }
       // A blur depends on the whole layer (its centre, its average, what lies a
-      // radius away), so its preview shows all of it, shrunk; other filters
-      // show a patch at 100 %.
-      if (filterDef(session.draft.kind).group === "blur") {
+      // radius away) and Offset moves all of it, so their previews show the
+      // whole layer, shrunk; other filters show a patch at 100 %.
+      if (filterDef(session.draft.kind).group === "blur" || session.draft.kind === "offset") {
         const fit = fitPixels(px, PREVIEW_SIZE);
         setSample({ px: fit.img, scale: pxScale * fit.scale, fit: true });
       } else {
