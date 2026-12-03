@@ -51,6 +51,10 @@ export interface TaskBarProps {
   onRemoveBackground: () => void;
   onSimilar: () => void;
   onExpand: () => void;
+  /** Edit ▸ Fill… for the selection. */
+  onFillDialog?: () => void;
+  /** The Fill dialog on Content-Aware. */
+  onContentAwareFill?: () => void;
 }
 
 /**
@@ -72,6 +76,8 @@ const TaskBar = ({
   onRemoveBackground,
   onSimilar,
   onExpand,
+  onFillDialog,
+  onContentAwareFill,
 }: TaskBarProps) => {
   const [prompt, setPrompt] = useState("");
   const [prompting, setPrompting] = useState(false);
@@ -134,6 +140,11 @@ const TaskBar = ({
         />
         <Action icon="remove" label="Remove" onClick={onRemove} disabled={!canFill} title="Remove what is selected (AI, no prompt)" />
         <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-[var(--border)]" />
+        {onContentAwareFill && (
+          <Action icon="paintBucket" label="Content-Aware Fill" onClick={onContentAwareFill} title="Rebuild the selection from its surroundings — no server needed" />
+        )}
+        {onFillDialog && <Action icon="paintBucket" label="Fill…" onClick={onFillDialog} title="Fill the selection with a colour, pattern or content (Shift+F5)" />}
+        {(onContentAwareFill || onFillDialog) && <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-[var(--border)]" />}
         <Action icon="refine" label="Select and Mask" onClick={onRefine} />
         <Action icon="invertSelection" label="Invert" onClick={onInvert} />
         <Action icon="mask" label="Mask" onClick={onMask} disabled={!selected} title="Add a layer mask from the selection" />

@@ -226,7 +226,7 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
       ["+ / −", "Zoom in / out"],
       ["0", "Fit on screen"],
       [`${mod} + 1`, "Actual size (100%)"],
-      ["G", "Toggle grid"],
+      [`${mod} + '`, "Toggle grid"],
       [`${mod} + R`, "Show / hide rulers"],
       [`${mod} + ;`, "Show / hide guides"],
       [`${mod} + Alt + ;`, "Lock / unlock guides"],
@@ -282,6 +282,16 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
       [`${mod} + Alt + F`, "Last filter, again (same settings)"],
       ["Delete (with a selection)", "Clear / hide the selected pixels"],
       ["J", "Remove tool (AI)"],
+    ],
+  },
+  {
+    title: "Fill",
+    items: [
+      ["Shift + F5 / Shift + Backspace", "Fill… (colour, pattern, Content-Aware)"],
+      ["Alt + Backspace", "Fill with the foreground colour"],
+      [`${mod} + Backspace`, "Fill with the background colour"],
+      ["… + Shift", "The same, keeping transparent pixels transparent"],
+      ["G", "Paint Bucket: click to fill similar colours"],
     ],
   },
   {

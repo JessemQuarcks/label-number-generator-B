@@ -90,6 +90,7 @@ export type IconName =
   | "objectSelect"
   | "quickSelect"
   | "magicWand"
+  | "paintBucket"
   | "remove"
   | "sparkle"
   | "mask"
@@ -270,6 +271,13 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   magicWand: (
     <path d="M2.5 13.5l7-7 M8.5 5.5l2 2 M11 1.5v2 M13.5 4.5h-2 M13 2l-1.4 1.4 M8.5 1.8l.6 1.2 M14.2 7l-1.2-.6" />
+  ),
+  paintBucket: (
+    <>
+      <path d="M6.8 2.2l5.6 5.6-4.9 4.9a1.4 1.4 0 01-2 0L2.3 9.5a1.4 1.4 0 010-2z M3 8.2h8.6" />
+      <path d="M13.6 10.2c.7 1 1 1.7 1 2.2a1 1 0 01-2 0c0-.5.3-1.2 1-2.2z" />
+      <path d="M6.8 2.2L5.4.8" />
+    </>
   ),
   remove: (
     <>

@@ -130,14 +130,17 @@ import { usePaths } from "./lib/paths/usePaths";
 import type { PathTarget } from "./lib/paths/targets";
 import { nextPathName, readTarget, sameTarget } from "./lib/paths/targets";
 import { pathToSelection, selectionToPath } from "./lib/paths/region";
-import { fillPathPixels, rasterizeVectorMask as rasterizeVectorMaskOf, strokePathPixels } from "./lib/paths/paint";
+import { rasterizeVectorMask as rasterizeVectorMaskOf, strokePathPixels } from "./lib/paths/paint";
+import { useFill } from "./lib/fill/useFill";
+import type { FillContents, FillSettings } from "./lib/fill/settings";
+import FillDialog, { DefinePatternDialog } from "./components/FillDialog";
 import type { EdgeMap } from "./lib/paths/edges";
 import { edgeMap } from "./lib/paths/edges";
 import { arrangeComponents, componentKeys, componentsOf, deleteAnchors, deleteComponents, parseKey, setOps, toCorner, toSmooth, updatePoint } from "./lib/paths/edit";
 import type { CanvasPaths } from "./components/PathTools";
 import PathsPanel from "./components/PathsPanel";
-import { FillPathDialog, MakeSelectionDialog, MakeWorkPathDialog, PathNameDialog, StrokePathDialog } from "./components/PathDialogs";
-import type { FillPathOptions, StrokePathOptions } from "./components/PathDialogs";
+import { MakeSelectionDialog, MakeWorkPathDialog, PathNameDialog, StrokePathDialog } from "./components/PathDialogs";
+import type { StrokePathOptions } from "./components/PathDialogs";
 import { featherSelection } from "./lib/selection/morph";
 import type { SelectionMode } from "./lib/selection/mask";
 import { isPathTool } from "./lib/tools";
@@ -282,6 +285,8 @@ function App() {
     | "guideOptions"
     | { kind: "makeSelection"; target: PathTarget }
     | { kind: "fillPath"; target: PathTarget }
+    | { kind: "fill"; contents?: FillContents }
+    | "definePattern"
     | { kind: "strokePath"; target: PathTarget }
     | "makeWorkPath"
     | { kind: "pathName"; id: string; title: string; initial: string }
@@ -1087,6 +1092,33 @@ function App() {
     }
   };
 
+  /* ---------- fills ---------- */
+
+  const fillSettings = ws.toolDefaults.fill;
+  const fills = useFill({
+    design: activeDesign,
+    previewNumber: state.print.startNumber,
+    sel,
+    settings: fillSettings,
+    setSettings: (patch: Partial<FillSettings>) => setToolDefaults("fill", patch),
+    colors: { foreground: brush.color, background: brush.secondaryColor },
+    beginPaint: () => beginPaint(false),
+    commitPaint,
+    newPixelLayer,
+    notify,
+    aiRemove: ai.can("remove") || ai.can("inpaint") ? () => void gen.remove() : null,
+  });
+
+  /** What a fill would land on, in words, for the Fill dialog. */
+  const fillTargetLabel = (area: "selection" | "path") => {
+    const where = area === "path" ? "the path's area on" : sel.hasSelection ? "the selection on" : "all of";
+    if (maskLayer) return `${where} the mask of “${maskLayer.name}”`;
+    if (selected?.type === "raster" && selectedCount === 1) return `${where} “${selected.name}”`;
+    return `${where} a new pixel layer`;
+  };
+
+  const openFill = (contents?: FillContents) => setDialog({ kind: "fill", contents });
+
   /* ---------- layer masks ---------- */
 
   const maskTargetLayer = () => (selectedCount === 1 ? selected : null);
@@ -1174,24 +1206,11 @@ function App() {
     sel.apply(shape, mode);
   };
 
-  const fillPath = async (target: PathTarget, o: FillPathOptions) => {
+  const fillPath = async (target: PathTarget, settings: FillSettings, featherMm: number, antiAlias: boolean) => {
     const path = pathOf(target);
     if (!hasSegments(path)) return notify("info", "That path has no area to fill yet.");
-    const paintTarget = beginPaint(false);
-    if (!paintTarget) return;
-    const color =
-      o.contents === "foreground"
-        ? brush.color
-        : o.contents === "background"
-          ? brush.secondaryColor
-          : o.contents === "white"
-            ? "#ffffff"
-            : o.contents === "black"
-              ? "#000000"
-              : o.color;
-    const src = await fillPathPixels(paintTarget, path, { ...o, color });
-    if (!src) return notify("error", "Couldn't fill the path in this browser.");
-    commitPaint(paintTarget, src);
+    setToolDefaults("fill", settings);
+    await fills.run(settings, { kind: "path", path, featherMm, antiAlias }, "Fill path");
   };
 
   const strokePath = async (target: PathTarget, o: StrokePathOptions) => {
@@ -1682,6 +1701,9 @@ function App() {
     resetTransform: () => transform && setTransform(resetSession(transform)),
     warpStyle: (style) => transform && setTransform(setWarpStyle({ ...transform, mode: "warp" }, style)),
 
+    fill: (contents) => openFill(contents),
+    quickFill: (contents) => void fills.quickFill(contents, false),
+    definePattern: () => setDialog("definePattern"),
     generativeFill: () => openAiPanel(),
     generativeRemove: () => void gen.remove(),
     generativeExpand: () => selected?.type === "image" && setDialog({ kind: "expand", id: selected.id }),
@@ -1828,6 +1850,10 @@ function App() {
         // Rulers and guides, as in Photoshop: Ctrl+R rulers, Ctrl+; guides,
         // Ctrl+Alt+; lock guides, Ctrl+Shift+; snap to guides.
         if (event.code === "KeyR" && !event.altKey && !event.shiftKey) return cmd.toggleRulers(), true;
+        // Ctrl+Backspace (⌘+Delete): fill with the background colour; Shift keeps transparency.
+        if (key === "Backspace" && !event.altKey) return void fills.quickFill("background", event.shiftKey), true;
+        // View ▸ Grid (Ctrl+', as in Photoshop; G is the Paint Bucket).
+        if (event.code === "Quote" || key === "'") return setShowGrid((g) => !g), true;
         if (event.code === "Semicolon" || key === ";") {
           if (event.altKey) cmd.toggleLockGuides();
           else if (event.shiftKey) cmd.toggleSnapGuides();
@@ -1883,6 +1909,12 @@ function App() {
       if (handled) event.preventDefault();
       return;
     }
+    // Alt+Backspace (⌥+Delete): fill with the foreground colour; Shift keeps transparency.
+    if (event.altKey && key === "Backspace") {
+      event.preventDefault();
+      void fills.quickFill("foreground", event.shiftKey);
+      return;
+    }
     if (event.altKey) return;
 
     if (key === "Escape") {
@@ -1897,6 +1929,12 @@ function App() {
     if (key === "Enter" && crop) {
       event.preventDefault();
       commitCrop();
+      return;
+    }
+    // Edit ▸ Fill…: Shift+F5, or Shift+Backspace.
+    if (event.shiftKey && (key === "F5" || key === "Backspace")) {
+      event.preventDefault();
+      openFill();
       return;
     }
     if ((key === "Delete" || key === "Backspace") && sel.hasSelection) {
@@ -1965,8 +2003,7 @@ function App() {
       setTool(toolKey);
       return;
     }
-    if (key === "g") setShowGrid((g) => !g);
-    else if (key === "f") updateWs((p) => ({ focusMode: !p.focusMode }));
+    if (key === "f") updateWs((p) => ({ focusMode: !p.focusMode }));
     else if (key === "0") setZoom(0);
     else if (key === "+" || key === "=") stepZoom(1);
     else if (key === "-") stepZoom(-1);
@@ -2520,6 +2557,7 @@ function App() {
               onSelectAndMask: () => void sel.openRefine(),
               onDeselect: sel.deselect,
             }}
+            fill={{ patterns: fills.patterns, busy: fills.busy, onOpenDialog: () => openFill() }}
             paths={{
               pen: ws.toolDefaults.pen,
               onPen: (patch) => setToolDefaults("pen", patch),
@@ -2647,6 +2685,7 @@ function App() {
                 }}
                 onSelectionGesture={(g) => void sel.handleGesture(g)}
                 onRemoveStroke={(points, diameterMm) => void gen.remove({ points, diameterMm })}
+                onBucket={(at) => void fills.bucket(at)}
                 paths={canvasPaths}
                 guides={{
                   prefs: ws.guides,
@@ -2674,8 +2713,10 @@ function App() {
                 <TaskBar
                   ai={ai}
                   hasSelection={sel.hasSelection}
-                  busy={sel.busy}
+                  busy={sel.busy ?? fills.busy}
                   selected={selectedCount === 1 ? selected : null}
+                  onFillDialog={() => openFill()}
+                  onContentAwareFill={() => openFill("content-aware")}
                   onFill={(prompt) => void gen.fill(prompt, "fill")}
                   onRemove={() => void gen.remove()}
                   onRefine={() => void sel.openRefine()}
@@ -2854,7 +2895,44 @@ function App() {
           />
         )}
         {typeof dialog === "object" && dialog?.kind === "fillPath" && (
-          <FillPathDialog foreground={brush.color} onApply={(o) => void fillPath(dialog.target, o)} onClose={() => setDialog(null)} />
+          <FillDialog
+            title="Fill Path"
+            path
+            initial={fillSettings}
+            colors={{ foreground: brush.color, background: brush.secondaryColor }}
+            patterns={fills.patterns}
+            targetLabel={fillTargetLabel("path")}
+            maskTarget={!!maskLayer}
+            hasSelection={sel.hasSelection}
+            canAi={ai.can("remove") || ai.can("inpaint")}
+            onDefinePattern={fills.definePattern}
+            onDeletePattern={fills.deletePattern}
+            onApply={(o, extras) => void fillPath(dialog.target, o, extras.featherMm, extras.antiAlias)}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {typeof dialog === "object" && dialog?.kind === "fill" && (
+          <FillDialog
+            initial={dialog.contents ? { ...fillSettings, contents: dialog.contents } : fillSettings}
+            colors={{ foreground: brush.color, background: brush.secondaryColor }}
+            patterns={fills.patterns}
+            targetLabel={fillTargetLabel("selection")}
+            maskTarget={!!maskLayer}
+            hasSelection={sel.hasSelection}
+            canAi={ai.can("remove") || ai.can("inpaint")}
+            onDefinePattern={fills.definePattern}
+            onDeletePattern={fills.deletePattern}
+            onApply={(o) => void fills.fill(o)}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog === "definePattern" && (
+          <DefinePatternDialog
+            hasSelection={sel.hasSelection}
+            count={fills.patterns.length}
+            onDefine={(name) => void fills.definePattern(name)}
+            onClose={() => setDialog(null)}
+          />
         )}
         {typeof dialog === "object" && dialog?.kind === "strokePath" && (
           <StrokePathDialog onApply={(o) => void strokePath(dialog.target, o)} onClose={() => setDialog(null)} />

@@ -40,6 +40,10 @@ import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_PRESETS } from "../lib/brush";
 import { MenuList } from "./Menu";
 import PathOptions from "./PathOptions";
 import type { PathOptionsProps } from "./PathOptions";
+import type { FillSettings } from "../lib/fill/settings";
+import { FILL_BLEND_MODES, PATTERN_SCRIPTS } from "../lib/fill/settings";
+import type { CustomPattern } from "../lib/fill/patterns";
+import { PATTERNS } from "../lib/gradients";
 
 
 export interface OptionsBarProps {
@@ -96,6 +100,8 @@ export interface OptionsBarProps {
   };
   /** The Pen tools' and path selection tools' options (everything but the tool itself). */
   paths?: Omit<PathOptionsProps, "tool">;
+  /** The Paint Bucket: patterns defined so far, Edit ▸ Fill…, and whether a fill is running. */
+  fill?: { patterns: CustomPattern[]; busy: string | null; onOpenDialog: () => void };
 }
 
 const InlineText = ({
@@ -172,12 +178,16 @@ const OptionsBar = ({
   onShowBrushPanel,
   select,
   paths,
+  fill,
 }: OptionsBarProps) => {
   const def = toolById(tool);
   const [shapeMenu, setShapeMenu] = useState(false);
   const [presetMenu, setPresetMenu] = useState(false);
   const brush = toolDefaults.brush;
   const setBrush = (patch: Partial<BrushSettings>) => onToolDefaults("brush", patch);
+  const fillSettings = toolDefaults.fill;
+  const setFill = (patch: Partial<FillSettings>) => onToolDefaults("fill", patch);
+  const setBucket = (patch: Partial<FillSettings["bucket"]>) => setFill({ bucket: { ...fillSettings.bucket, ...patch } });
   const sel = toolDefaults.select;
   const setSel = (patch: Partial<SelectToolDefaults>) => onToolDefaults("select", patch);
 
@@ -632,6 +642,85 @@ const OptionsBar = ({
             {tool === "brush" && <InlineColor label="Colour" value={brush.color} onChange={(color) => setBrush({ color })} />}
             <BarDivider />
             <MoreButton label="Brush settings…" onClick={onShowBrushPanel} />
+          </>
+        );
+      }
+
+      case "paint-bucket": {
+        const b = fillSettings.bucket;
+        const ref = fillSettings.pattern.pattern;
+        const patternValue = ref.type === "preset" ? `preset:${ref.spec.kind}` : `custom:${ref.id}`;
+        const patternOptions = [
+          ...PATTERNS.map((p) => ({ label: p.label, value: `preset:${p.kind}` })),
+          ...(fill?.patterns ?? []).map((p) => ({ label: `★ ${p.name}`, value: `custom:${p.id}` })),
+        ];
+        return (
+          <>
+            <InlineSelect<"foreground" | "pattern">
+              label="Fill"
+              width="7.5rem"
+              value={b.source}
+              options={[
+                { label: "Foreground", value: "foreground" },
+                { label: "Pattern", value: "pattern" },
+              ]}
+              onChange={(source) => setBucket({ source })}
+            />
+            {b.source === "foreground" ? (
+              <InlineColor label="Colour" value={brush.color} onChange={(color) => setBrush({ color })} />
+            ) : (
+              <>
+                <InlineSelect<string>
+                  label="Pattern"
+                  hideLabel
+                  width="8.5rem"
+                  value={patternValue}
+                  options={patternOptions}
+                  onChange={(v) => {
+                    const [type, id] = v.split(/:(.*)/s);
+                    if (type === "custom") setFill({ pattern: { ...fillSettings.pattern, pattern: { type: "custom", id } } });
+                    else {
+                      const spec = ref.type === "preset" ? ref.spec : { kind: "checker" as const, foreground: brush.color, background: brush.secondaryColor, scale: 4, angle: 0 };
+                      setFill({ pattern: { ...fillSettings.pattern, pattern: { type: "preset", spec: { ...spec, kind: id as typeof spec.kind } } } });
+                    }
+                  }}
+                />
+                <InlineSelect
+                  label="Script"
+                  hideLabel
+                  width="7rem"
+                  value={fillSettings.pattern.script}
+                  options={PATTERN_SCRIPTS.map((x) => ({ label: x.label, value: x.value }))}
+                  onChange={(script) => setFill({ pattern: { ...fillSettings.pattern, script } })}
+                />
+              </>
+            )}
+            <BarDivider />
+            <InlineSelect label="Mode" width="7rem" value={fillSettings.blendMode} options={FILL_BLEND_MODES} onChange={(blendMode) => setFill({ blendMode })} />
+            <InlineNumber label="Opacity" suffix="%" value={fillSettings.opacity} min={1} max={100} integer onChange={(opacity) => setFill({ opacity })} />
+            <InlineNumber label="Tolerance" value={b.tolerance} min={0} max={255} integer onChange={(tolerance) => setBucket({ tolerance })} />
+            <Toggle label="Anti-alias" checked={b.antiAlias} onChange={(antiAlias) => setBucket({ antiAlias })} />
+            <Toggle label="Contiguous" checked={b.contiguous} onChange={(contiguous) => setBucket({ contiguous })} />
+            <Toggle label="All layers" checked={b.sampleAll} onChange={(sampleAll) => setBucket({ sampleAll })} />
+            <ToolButton
+              size="sm"
+              title="Preserve transparency: only recolour pixels that already have paint"
+              pressed={fillSettings.preserveTransparency}
+              onClick={() => setFill({ preserveTransparency: !fillSettings.preserveTransparency })}
+            >
+              <Icon name="pixels" size={13} />
+            </ToolButton>
+            <BarDivider />
+            {fill && (
+              <Button variant="ghost" onClick={fill.onOpenDialog} title="Edit ▸ Fill… (Shift+F5): every fill, with the same settings">
+                <Icon name="sliders" size={12} /> Fill…
+              </Button>
+            )}
+            {fill?.busy && (
+              <span role="status" className="flex items-center gap-1 text-[11px] text-[var(--text-dim)]">
+                <span aria-hidden="true" className="ai-spinner" /> {fill.busy}…
+              </span>
+            )}
           </>
         );
       }

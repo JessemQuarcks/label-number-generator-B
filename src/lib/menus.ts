@@ -1,3 +1,4 @@
+import type { FillContents } from "./fill/settings";
 import type { ImageFit, LabelDesign, LabelElement } from "../types";
 import type { MenuDef, MenuEntry } from "../components/Menu";
 import type { Alignment, Distribution } from "./align";
@@ -166,6 +167,14 @@ export interface MenuCommands {
   cancelTransform: () => void;
   resetTransform: () => void;
   warpStyle: (style: WarpStyle) => void;
+
+  // Fills (Edit ▸ Fill…, the quick-fill keys, Define Pattern).
+  /** The Fill dialog, optionally starting on a kind of contents. */
+  fill: (contents?: FillContents) => void;
+  /** Fill the selection (or layer) with the foreground or background colour at once. */
+  quickFill: (contents: "foreground" | "background") => void;
+  /** Edit ▸ Define Pattern…: the selection's pixels as a pattern tile. */
+  definePattern: () => void;
 
   // Generative AI.
   generativeFill: () => void;
@@ -883,6 +892,12 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         },
         { kind: "submenu", label: "Transform", items: transformItems(ctx), disabled: nothing && !ctx.transform },
         sep,
+        { label: "Fill…", shortcut: `${SHIFT}F5`, onSelect: () => cmd.fill() },
+        { label: "Fill with foreground colour", shortcut: `${isMac ? "⌥" : "Alt+"}⌫`, onSelect: () => cmd.quickFill("foreground") },
+        { label: "Fill with background colour", shortcut: `${MOD}⌫`, onSelect: () => cmd.quickFill("background") },
+        { label: "Content-Aware Fill…", onSelect: () => cmd.fill("content-aware"), disabled: !ctx.hasPixelSelection },
+        { label: "Define Pattern…", onSelect: cmd.definePattern },
+        sep,
         { kind: "heading", label: "Generative AI" },
         {
           label: "Generative fill…",
@@ -957,7 +972,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Fit on screen", shortcut: "0", onSelect: cmd.fit },
         { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
         sep,
-        { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
+        { label: "Grid", shortcut: `${MOD}'`, checked: ctx.showGrid, onSelect: cmd.toggleGrid },
         { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
         sep,
         ...guideToggleItems(ctx),
@@ -1139,6 +1154,9 @@ export const buildCanvasMenu = (ctx: MenuContext): MenuEntry[] => {
         { label: "Select and Mask…", onSelect: cmd.selectAndMask },
         { label: "Feather…", onSelect: () => cmd.modifySelection("feather") },
         { label: "Layer via copy", onSelect: cmd.layerViaCopy },
+        { label: "Fill…", onSelect: () => cmd.fill() },
+        { label: "Content-Aware Fill…", onSelect: () => cmd.fill("content-aware") },
+        { label: "Define Pattern…", onSelect: cmd.definePattern },
         { label: "Generative fill…", onSelect: cmd.generativeFill, disabled: !ctx.aiCan("inpaint") && !ctx.aiCan("remove") },
         { label: "Remove", onSelect: cmd.generativeRemove, disabled: !ctx.aiCan("remove") && !ctx.aiCan("inpaint") },
         sep,

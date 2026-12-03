@@ -14,6 +14,7 @@ export type ToolId =
   | "shape"
   | "brush"
   | "eraser"
+  | "paint-bucket"
   | "remove"
   | "crop"
   | "pen"
@@ -179,6 +180,12 @@ export const TOOLS: ToolDef[] = [
     label: "Eraser",
     shortcut: "E",
     hint: "Erase pixels from the selected pixel layer with the current brush · [ ] size",
+  },
+  {
+    id: "paint-bucket",
+    label: "Paint bucket",
+    shortcut: "G",
+    hint: "Click to fill similar colours with the foreground colour or a pattern · Tolerance, Contiguous and All layers in the options bar · stays inside any selection · Shift+F5 opens Fill…",
   },
   {
     id: "remove",

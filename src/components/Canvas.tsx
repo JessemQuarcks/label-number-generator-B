@@ -143,6 +143,8 @@ interface CanvasProps {
   onSelectionGesture: (gesture: SelectionGesture) => void;
   /** A Remove-tool stroke, label mm, with the brush diameter in mm. */
   onRemoveStroke: (points: Pt[], diameterMm: number) => void;
+  /** A Paint Bucket click, label mm. Optional: without it the bucket does nothing. */
+  onBucket?: (at: Pt) => void;
   /** Rulers and guides. Optional: without it there are neither. */
   guides?: CanvasGuides;
   /** The Pen tools and path selection tools. Optional: without it they do nothing. */
@@ -186,7 +188,7 @@ const snapTo = (value: number, on: boolean) =>
 
 const PAINT_TOOLS: ToolId[] = ["brush", "eraser"];
 /** Tools that work anywhere on the label, never on a layer's box (pixels, and the path tools). */
-const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand", ...PATH_TOOLS];
+const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "paint-bucket", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand", ...PATH_TOOLS];
 /** Tools with a round brush cursor. */
 const ROUND_CURSOR: ToolId[] = ["brush", "eraser", "remove", "quick-select"];
 
@@ -205,6 +207,10 @@ const TOOL_CURSOR: Partial<Record<ToolId, string>> = {
   "lasso-poly": "crosshair",
   "object-select": "crosshair",
   "magic-wand": "crosshair",
+  // A bucket whose drip marks the hot spot, as in Photoshop.
+  "paint-bucket": `url("data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#fff" stroke-width="2.6"><path d="M6.8 2.2l5.6 5.6-4.9 4.9a1.4 1.4 0 01-2 0L2.3 9.5a1.4 1.4 0 010-2z"/><path d="M13.6 10.2c.7 1 1 1.7 1 2.2a1 1 0 01-2 0c0-.5.3-1.2 1-2.2z"/></g><g stroke="#111" stroke-width="1.2"><path d="M6.8 2.2l5.6 5.6-4.9 4.9a1.4 1.4 0 01-2 0L2.3 9.5a1.4 1.4 0 010-2z M3 8.2h8.6"/><path d="M13.6 10.2c.7 1 1 1.7 1 2.2a1 1 0 01-2 0c0-.5.3-1.2 1-2.2z"/></g></svg>'
+  )}") 18 19, crosshair`,
   hand: "grab",
   zoom: "zoom-in",
   text: "text",
@@ -257,6 +263,7 @@ const Canvas = ({
   selectOptions,
   onSelectionGesture,
   onRemoveStroke,
+  onBucket,
   guides,
   paths,
 }: CanvasProps) => {
@@ -992,6 +999,11 @@ const Canvas = ({
     }
     if (PAINT_TOOLS.includes(tool)) {
       void startPaint(event, tool === "eraser");
+      return;
+    }
+    if (tool === "paint-bucket") {
+      event.preventDefault();
+      onBucket?.(pointToMm(event.clientX, event.clientY));
       return;
     }
     if (isPathTool(tool)) {

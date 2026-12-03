@@ -1,3 +1,5 @@
+import type { FillSettings } from "./fill/settings";
+import { DEFAULT_FILL, normalizeFill } from "./fill/settings";
 import { useCallback, useEffect, useState } from "react";
 import type { Border, BorderStyle, PathOp, ShapeKind, Typography } from "../types";
 import type { BrushSettings } from "./brush";
@@ -54,6 +56,8 @@ export interface ToolDefaults {
   brush: BrushSettings;
   select: SelectToolDefaults;
   pen: PenToolDefaults;
+  /** Edit ▸ Fill, the quick-fill keys, Fill Path and the Paint Bucket share these. */
+  fill: FillSettings;
 }
 
 /** Options shared by the Pen tools (Pen, Freeform, Content-Aware Tracing, Curvature). */
@@ -224,6 +228,7 @@ export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
     detail: 50,
     traceMode: "normal",
   },
+  fill: DEFAULT_FILL,
 };
 
 export const DEFAULT_AI: AiPrefs = {
@@ -374,6 +379,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
       brush: normalizeBrush(td.brush),
       select: normalizeSelect(td.select),
       pen: normalizePen(td.pen),
+      fill: normalizeFill(td.fill),
     },
     ai: normalizeAi(value.ai),
     moveTool: normalizeMoveTool(value.moveTool),

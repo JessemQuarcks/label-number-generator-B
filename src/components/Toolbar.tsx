@@ -14,6 +14,7 @@ const TOOL_ICONS: Record<ToolId, IconName> = {
   shape: "shape",
   brush: "brush",
   eraser: "eraser",
+  "paint-bucket": "paintBucket",
   crop: "crop",
   "marquee-rect": "marqueeRect",
   "marquee-ellipse": "marqueeEllipse",
@@ -43,7 +44,7 @@ const GROUPS: ToolId[][] = [
   ["move", "hand", "zoom"],
   ["marquee-rect", "lasso", "object-select"],
   ["pen", "text", "number", "path-select", "shape"],
-  ["brush", "eraser", "remove"],
+  ["brush", "eraser", "paint-bucket", "remove"],
   ["crop"],
 ];
 
