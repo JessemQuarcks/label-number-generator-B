@@ -447,6 +447,70 @@ Where it differs from Photoshop:
   differ in detail. Heal carries the surroundings' light and colour smoothly across the edit; it
   is not Photoshop's healing algorithm.
 
+### Edit ▸ Puppet Warp
+
+**Edit ▸ Puppet Warp** (also on a layer's right-click menu, and under *Reshape* on a smart
+object's panel) lays a mesh over everything drawn on the layer and lets you bend it with pins,
+as in Photoshop. On a smart object it is a **smart filter** — double-click "Puppet Warp" in the
+Layers panel and the pins are all still there to move again; on a pixel layer or an image it
+changes the pixels, and the layer grows to hold whatever was pulled past its edge. Type, shapes
+and fills ask to be converted or rasterized first.
+
+- **Pins** — click the picture to drop a pin (keep the button down to drag it at once). Drag a
+  pin and the picture bends between it and the other pins, which hold their parts still: pin a
+  shoulder and a hip, then drag the hand. Shift-click selects several pins, which move together;
+  the arrow keys nudge the selected pins (Shift: ten times as far).
+- **Delete** — Alt-click a pin, press Delete for the selected ones, or **Remove All Pins**.
+- **Rotate** — hold Alt near a selected pin and a ring appears: drag it to turn the mesh about
+  the pin (Shift: 15° steps). *Rotate* in the options bar then reads **Fixed** with the angle,
+  which can be typed too; **Auto** lets the mesh turn about the pin as it likes again.
+- **Mode** — *Rigid* keeps every part its size (a jointed paper puppet), *Normal* gives a
+  little, *Distort* lets parts grow as pins pull apart and shrink as they close in.
+- **Density** — *Fewer Points*, *Normal*, *More Points*: how fine the mesh is. **Expansion**
+  — how far the mesh reaches past the outline of what is drawn (px). Changing either re-meshes
+  and keeps the pins and the warp.
+- **Pin Depth** — *Forward* / *Backward*: where the mesh folds over itself, the part by the
+  higher pin lies on top.
+- **Show Mesh** (Ctrl/⌘+H); hold H to hide the pins for a look at the picture.
+- Ctrl/⌘+A selects every pin, Ctrl/⌘+D none; Ctrl/⌘+Z and Shift+Ctrl/⌘+Z undo and redo; Space
+  is the hand; Ctrl/⌘ + / − / 0 zoom; **Enter commits, Esc cancels**. *Show Backdrop* draws the
+  design's other layers behind the one being warped.
+
+How it works: the mesh is solved "as rigid as possible" — every vertex's neighbourhood may turn
+(and, in Normal and Distort, scale) but not shear — with each pin gripping the mesh around it,
+so the picture bends without pinching at the pins. The mesh as it stands is what is saved, so
+the result is exactly what the workspace showed, at any resolution.
+
+Where it differs from Photoshop: it opens as a full-window workspace (like Liquify) rather than
+on the canvas; a smart filter spreads at most 512 px past its layer's box, and a cropped or
+*Cover*-fitted image keeps its frame (what is pulled past it is cut off) — convert it to a smart
+object or rasterize it first if you need the room.
+
+### Edit ▸ Perspective Warp
+
+**Edit ▸ Perspective Warp** changes the angle a picture seems to have been taken from, or
+stands its lines upright, in Photoshop's two steps. Like Puppet Warp it is a smart filter on a
+smart object — re-open it and the planes are where you left them, on the Warp step.
+
+- **Layout** (L) — drag on the picture to draw a plane (or click for one of a handy size), then
+  drag its four corners onto the corners of a face: a wall, a side of a box. Draw another for
+  the next face and bring its edge near the first one's: both edges light up blue, and letting
+  go **joins** them. Drag inside a plane to move it (joined planes move as one); Delete removes
+  the selected plane.
+- **Warp** (W) — drag the corners. Each face is carried by its own perspective, so its straight
+  lines stay straight; joined faces stay joined, and the rest of the picture follows the
+  nearest face.
+- **Straighten** — Shift-click an edge to stand it upright or lay it level, whichever it is
+  nearer: it turns yellow and stays straight as its corners are dragged (Shift-click again to
+  free it). The three buttons do it for every edge at once: *Automatically straighten near
+  vertical lines*, *Automatically level near horizontal lines*, *Auto warp to horizontal and
+  vertical*. **Remove Warp** puts every corner back where the layout had it.
+- H shows or hides the grid; the arrow keys nudge the selected corner (Shift: ten times as far);
+  Ctrl/⌘+Z and Shift+Ctrl/⌘+Z undo and redo; **Enter commits, Esc cancels**. Going back to
+  Layout keeps the warp: a corner moved there takes its warp along.
+
+A corner stops where its plane would fold over: a plane must stay one a perspective can carry.
+
 ### Image ▸ Mode
 
 **Image ▸ Mode** sets the design's colour mode — RGB Color, Grayscale, CMYK Color or Lab Color —
@@ -618,6 +682,12 @@ src/lib/filters/
   vanishingPointRender.ts
                        replays the edits on the planes: clone, paint, copies, pasted pictures, heal (pure)
   vpExport.ts          the planes as DXF and 3DS
+  meshWarp.ts          draws a picture through a triangle mesh: what both warps below end in (pure)
+  puppetWarp.ts        Puppet Warp's settings and modes; packing its mesh for saving (pure)
+  puppetWarpEngine.ts  the mesh over what is drawn, and the as-rigid-as-possible solver that bends it (pure)
+  perspectiveWarp.ts   Perspective Warp's planes: the map they make, joining, straightening (pure)
+  perspectiveWarpRender.ts
+                       the planes' map as a fine grid, drawn (pure)
   cameraRawRender.ts, filterGalleryRender.ts
                        the doors to the two big engines, kept out of the startup code
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
@@ -651,7 +721,7 @@ ai-server/           Python (FastAPI) model server with a pluggable registry
 
 - **Startup** loads only what opening a design needs. The filter engines run in the
   worker, and the big dialogs (Camera Raw, Blur Gallery, Filter Gallery, Liquify, Vanishing
-  Point, Layer Style, Memory, Models, New project, adjustment editors) are separate files,
+  Point, Puppet Warp, Perspective Warp, Layer Style, Memory, Models, New project, adjustment editors) are separate files,
   fetched in the background once the editor is idle or the first time one opens. Add a dialog to
   `src/components/lazy.ts` to give it the same treatment; `src/test/startupCode.test.ts`
   fails if startup code imports an engine or one of these dialogs directly.

@@ -26,13 +26,13 @@ import type { Pixels } from "./filters";
 import { filterReach } from "./filters";
 import { padPixels, touchesEdge } from "./filters/blur";
 import { runFilters } from "./filters/runner";
-import { fullFrame } from "./imageEdit";
+import { fullFrame, isCropped } from "./imageEdit";
 import { maskFromPixels, maskFrame, maskPixelSize, selectionToMaskPixels } from "./masks";
 import { NO_BORDER } from "./defaults";
 import { RASTER_MAX_PX, rasterPixelSize } from "./raster";
 import type { Selection } from "./selection/mask";
 import { isEmptySelection, sampleGray } from "./selection/mask";
-import { decodeToRgba, encodeRgbaPng } from "./selection/pixels";
+import { cropRgba, decodeToRgba, encodeRgbaPng } from "./selection/pixels";
 import { isAdjustmentLayer } from "./adjustments";
 import { ensureSmartRenders, DOC_PX_PER_MM, rasterizeDesign, smartBleed } from "./smartRender";
 import { newId } from "./units";
@@ -106,6 +106,8 @@ export const pxScaleOf = (el: RasterElement | ImageElement, width: number) => {
   return width / Math.max(mm * DOC_PX_PER_MM, 1e-6);
 };
 
+const isMeshWarp = (s: FilterSettings) => s.kind === "puppetWarp" || s.kind === "perspectiveWarp";
+
 /** A layer whose box can simply be made bigger around its centre: nothing on it is tied to the box's size. */
 const canGrow = (el: LabelElement) => !el.mask && !el.distort && !el.warp;
 
@@ -115,11 +117,41 @@ const canGrow = (el: LabelElement) => !el.mask && !el.distort && !el.warp;
  * doesn't spread, nothing is drawn near the edge, or the layer can't grow.
  */
 const growthFor = (el: RasterElement | ImageElement, img: { width: number; height: number; data: Uint8ClampedArray }, settings: FilterSettings, pxScale: number) => {
-  if (el.type !== "raster" || !canGrow(el)) return 0;
+  if (!canGrow(el)) return 0;
+  // An image grows only for a warp, which may pull the picture well past its frame — and only where its
+  // frame can grow with its pixels: not cropped, and not trimmed to fill the frame.
+  if (el.type === "image" && (!isMeshWarp(settings) || isCropped(el.crop) || el.fit === "cover")) return 0;
   const reach = Math.ceil(filterReach(settings, pxScale, img.width, img.height));
-  if (reach <= 0 || !touchesEdge(img, reach)) return 0;
+  // A blur only spreads past the edge what is drawn near it; a warp's reach is already where its picture lands.
+  if (reach <= 0 || (!isMeshWarp(settings) && !touchesEdge(img, reach))) return 0;
   const room = Math.floor((RASTER_MAX_PX - Math.max(img.width, img.height)) / 2);
   return Math.max(0, Math.min(reach, room));
+};
+
+/**
+ * A picture that was given `pad` px of room on every side, cut back to the
+ * layer's own box plus whatever of the room is drawn on.
+ */
+const trimGrowth = (out: Pixels, pad: number) => {
+  const { width: W, height: H, data } = out;
+  let x0 = pad;
+  let y0 = pad;
+  let x1 = W - pad;
+  let y1 = H - pad;
+  for (let y = 0; y < H; y += 1) {
+    const inside = y >= y0 && y < y1;
+    for (let x = 0; x < W; x += 1) {
+      // Inside the box found so far there is nothing to learn.
+      if (inside && x === x0) x = x1;
+      if (x >= W) break;
+      if (data[(y * W + x) * 4 + 3] === 0) continue;
+      if (x < x0) x0 = x;
+      if (x >= x1) x1 = x + 1;
+      if (y < y0) y0 = y;
+      if (y >= y1) y1 = y + 1;
+    }
+  }
+  return { img: x0 === 0 && y0 === 0 && x1 === W && y1 === H ? out : cropRgba(out, x0, y0, x1, y1), left: pad - x0, top: pad - y0, right: x1 - (W - pad), bottom: y1 - (H - pad) };
 };
 
 /**
@@ -147,19 +179,17 @@ export const filterLayerPixels = async (
     pxScale,
     pad,
   });
-  const src = encodeRgbaPng(out);
-  if (!pad || el.type !== "raster") return { src };
-  const mmX = (pad * el.width) / img.width;
-  const mmY = (pad * el.height) / img.height;
-  return {
-    src,
-    x: el.x - mmX,
-    y: el.y - mmY,
-    width: el.width + 2 * mmX,
-    height: el.height + 2 * mmY,
-    pxWidth: out.width,
-    pxHeight: out.height,
-  };
+  if (!pad) return { src: encodeRgbaPng(out) };
+  // A warp asks for as much room on every side as it needs on its furthest: keep only what it used.
+  const grown = isMeshWarp(settings) ? trimGrowth(out, pad) : { img: out, left: pad, top: pad, right: pad, bottom: pad };
+  const src = encodeRgbaPng(grown.img);
+  // Millimetres per pixel: a pixel layer and a stretched image fill their box; an image fitted inside its frame keeps its shape.
+  const fitted = el.type === "image" && el.fit !== "fill" ? Math.min(el.width / img.width, el.height / img.height) : 0;
+  const mmX = fitted || el.width / img.width;
+  const mmY = fitted || el.height / img.height;
+  const box = { x: el.x - grown.left * mmX, y: el.y - grown.top * mmY, width: el.width + (grown.left + grown.right) * mmX, height: el.height + (grown.top + grown.bottom) * mmY };
+  if (el.type !== "raster") return { src, ...box };
+  return { src, ...box, pxWidth: grown.img.width, pxHeight: grown.img.height };
 };
 
 /* -------------------------------------------------------------------------

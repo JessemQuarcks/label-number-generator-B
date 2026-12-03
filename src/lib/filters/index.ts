@@ -11,6 +11,8 @@ import { cameraRawLabel, defaultCameraRaw } from "./cameraRaw";
 import { defaultFilterGallery, filterGalleryLabel } from "./filterGallery";
 import { defaultLiquify, liquifyLabel } from "./liquify";
 import { defaultVanishingPoint, vanishingPointLabel } from "./vanishingPoint";
+import { defaultPuppetWarp, puppetLabel, puppetOutset } from "./puppetWarp";
+import { defaultPerspectiveWarp, perspectiveLabel, perspectiveOutset } from "./perspectiveWarp";
 
 export type { Pixels } from "./noise";
 
@@ -21,8 +23,9 @@ export type { Pixels } from "./noise";
  * listed by folder (Artistic, Brush Strokes, …) from GALLERY_FILTERS.
  * "liquify" and "vanishingPoint" are Filter ▸ Liquify… and Filter ▸ Vanishing Point…, items of their own too.
  * "distort" shares Filter ▸ Distort with the Filter Gallery's folder of that name.
+ * "puppetWarp" and "perspectiveWarp" are in the Edit menu, as in Photoshop: on a smart object they are smart filters all the same.
  */
-export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "noise" | "other" | "distort";
+export type FilterGroup = "blur" | "blurGallery" | "cameraRaw" | "filterGallery" | "liquify" | "vanishingPoint" | "puppetWarp" | "perspectiveWarp" | "noise" | "other" | "distort";
 
 export const FILTER_GROUPS: { group: FilterGroup; label: string }[] = [
   { group: "blur", label: "Blur" },
@@ -160,6 +163,22 @@ export const FILTER_DEFS: FilterDef[] = [
     group: "vanishingPoint",
     description:
       "Draw the perspective planes of a picture — walls, floors, the sides of a box — then clone, paint, move selections and paste pictures on them, in perspective, around corners.",
+  },
+  {
+    kind: "puppetWarp",
+    label: "Puppet Warp",
+    hasDialog: true,
+    group: "puppetWarp",
+    description:
+      "Drop pins on the layer and drag them: the picture bends between them like a jointed puppet. Pins you don't drag hold their part still; Alt-drag around a pin turns it.",
+  },
+  {
+    kind: "perspectiveWarp",
+    label: "Perspective Warp",
+    hasDialog: true,
+    group: "perspectiveWarp",
+    description:
+      "Lay planes over the faces of a building or a box, then drag their corners: change the angle it was shot from, or stand its lines upright, each face keeping its own perspective.",
   },
   {
     kind: "addNoise",
@@ -494,6 +513,10 @@ export const defaultSettings = (kind: FilterKind): FilterSettings => {
       return defaultLiquify();
     case "vanishingPoint":
       return defaultVanishingPoint();
+    case "puppetWarp":
+      return defaultPuppetWarp();
+    case "perspectiveWarp":
+      return defaultPerspectiveWarp();
   }
 };
 
@@ -585,6 +608,10 @@ export const settingsSummary = (s: FilterSettings): string => {
       return liquifyLabel(s);
     case "vanishingPoint":
       return vanishingPointLabel(s);
+    case "puppetWarp":
+      return puppetLabel(s);
+    case "perspectiveWarp":
+      return perspectiveLabel(s);
   }
 };
 
@@ -620,9 +647,27 @@ export const filterReach = (s: FilterSettings, pxScale: number, W: number, H: nu
     case "ripple":
       // The layer's edge ripples too, outwards as well as in.
       return rippleReach(s.amount, s.size) * pxScale;
+    case "puppetWarp":
+    case "perspectiveWarp": {
+      // What the warp pulls past the layer's edge must have somewhere to land.
+      const out = warpOutset(s, W, H);
+      return Math.max(out.x * W, out.y * H);
+    }
     default:
       return 0;
   }
+};
+
+const outsets = new WeakMap<object, { x: number; y: number; aspect: number }>();
+/** A warp's outset (see puppetOutset, perspectiveOutset), worked out once per settings object. */
+const warpOutset = (s: Extract<FilterSettings, { kind: "puppetWarp" | "perspectiveWarp" }>, W: number, H: number) => {
+  // The buffer may carry a margin already, so its shape is only roughly the layer's: near enough to tell which plane is nearest.
+  const aspect = W > 0 && H > 0 ? W / H : 1;
+  const hit = outsets.get(s);
+  if (hit && (s.kind === "puppetWarp" || Math.abs(hit.aspect - aspect) < 0.2 * aspect)) return hit;
+  const out = { ...(s.kind === "puppetWarp" ? puppetOutset(s) : perspectiveOutset(s, aspect)), aspect };
+  outsets.set(s, out);
+  return out;
 };
 
 /** The most a buffer is grown on each side for blurs to spread into. */

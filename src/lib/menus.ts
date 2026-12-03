@@ -891,6 +891,9 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           checked: ctx.transform ? ctx.transform.mode === "free" : undefined,
         },
         { kind: "submenu", label: "Transform", items: transformItems(ctx), disabled: nothing && !ctx.transform },
+        // As in Photoshop, the two mesh warps sit with the transforms. On a smart object each is a smart filter.
+        { label: "Puppet Warp", onSelect: () => cmd.filter("puppetWarp"), disabled: ctx.selectedCount !== 1 || ctx.groupSelected },
+        { label: "Perspective Warp", onSelect: () => cmd.filter("perspectiveWarp"), disabled: ctx.selectedCount !== 1 || ctx.groupSelected },
         sep,
         { label: "Fill…", shortcut: `${SHIFT}F5`, onSelect: () => cmd.fill() },
         { label: "Fill with foreground colour", shortcut: `${isMac ? "⌥" : "Alt+"}⌫`, onSelect: () => cmd.quickFill("foreground") },
@@ -1119,6 +1122,12 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
     sep,
     { label: "Free Transform", shortcut: `${MOD}T`, onSelect: () => cmd.transform("free") },
     { kind: "submenu", label: "Transform", items: transformItems(ctx) },
+    ...(!multi && !groupSelected
+      ? [
+          { label: "Puppet Warp", onSelect: () => cmd.filter("puppetWarp") },
+          { label: "Perspective Warp", onSelect: () => cmd.filter("perspectiveWarp") },
+        ]
+      : []),
     sep,
     { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group },
     ...(groupSelected ? [{ label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup }] : []),

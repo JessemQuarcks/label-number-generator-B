@@ -9,6 +9,8 @@ export const CameraRaw = lazyComponent(() => import("./CameraRaw").then((m) => m
 export const FilterGallery = lazyComponent(() => import("./FilterGallery").then((m) => m.FilterGallery));
 export const Liquify = lazyComponent(() => import("./Liquify").then((m) => m.Liquify));
 export const VanishingPoint = lazyComponent(() => import("./VanishingPoint").then((m) => m.VanishingPoint));
+export const PuppetWarp = lazyComponent(() => import("./PuppetWarp").then((m) => m.PuppetWarp));
+export const PerspectiveWarp = lazyComponent(() => import("./PerspectiveWarp").then((m) => m.PerspectiveWarp));
 export const FilterDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.FilterDialog));
 export const SmartFilterBlendingDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.SmartFilterBlendingDialog));
 export const ConvertForFilterDialog = lazyComponent(() => import("./FilterDialogs").then((m) => m.ConvertForFilterDialog));

@@ -51,6 +51,7 @@ import { pruneSources } from "./smartObjects";
 import { normalizeCameraRaw } from "./cameraRawStorage";
 import { normalizeLiquify } from "./liquifyStorage";
 import { normalizeVanishingPoint } from "./vanishingPointStorage";
+import { normalizePerspectiveWarp, normalizePuppetWarp } from "./warpStorage";
 import type { ColorMode, FilterGallerySettings, GalleryEffect } from "../types";
 import { isGalleryFilterId, normalizeParams } from "./filters/galleryCatalog";
 import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
@@ -603,6 +604,10 @@ const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
       return normalizeLiquify(value);
     case "vanishingPoint":
       return normalizeVanishingPoint(value);
+    case "puppetWarp":
+      return normalizePuppetWarp(value);
+    case "perspectiveWarp":
+      return normalizePerspectiveWarp(value);
   }
 };
 

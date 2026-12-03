@@ -157,6 +157,12 @@ const SmartObjectPanel = ({ design, element, actions }: { design: LabelDesign; e
             <Button variant="ghost" onClick={() => actions.onAddFilter("vanishingPoint")} title={filterDef("vanishingPoint").description}>
               <Icon name="plus" size={10} /> Vanishing Point…
             </Button>
+            <Button variant="ghost" onClick={() => actions.onAddFilter("puppetWarp")} title={filterDef("puppetWarp").description}>
+              <Icon name="plus" size={10} /> Puppet Warp
+            </Button>
+            <Button variant="ghost" onClick={() => actions.onAddFilter("perspectiveWarp")} title={filterDef("perspectiveWarp").description}>
+              <Icon name="plus" size={10} /> Perspective Warp
+            </Button>
           </div>
         </div>
         {actions.onFilterGallery && (

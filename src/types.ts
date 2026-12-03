@@ -1682,7 +1682,11 @@ export type FilterSettings =
   // Filter ▸ Liquify
   | LiquifySettings
   // Filter ▸ Vanishing Point
-  | VanishingPointSettings;
+  | VanishingPointSettings
+  // Edit ▸ Puppet Warp
+  | PuppetWarpSettings
+  // Edit ▸ Perspective Warp
+  | PerspectiveWarpSettings;
 
 export type FilterKind = FilterSettings["kind"];
 
@@ -1717,6 +1721,84 @@ export type RippleSize = "small" | "medium" | "large";
 export type SpherizeMode = "normal" | "horizontal" | "vertical";
 export type WaveType = "sine" | "triangle" | "square";
 export type ZigZagStyle = "aroundCenter" | "outFromCenter" | "pondRipples";
+
+/* ---------- Edit ▸ Puppet Warp ---------- */
+
+/** How stiff the mesh is: Rigid keeps every part its size, Distort lets parts grow and shrink as pins pull them. */
+export type PuppetMode = "rigid" | "normal" | "distort";
+/** How finely the layer is meshed: Fewer Points, Normal, More Points. */
+export type PuppetDensity = "fewer" | "normal" | "more";
+
+/** A pin: a point of the layer held where it was put, or dragged somewhere else. Positions are fractions of the layer. */
+export interface PuppetPin {
+  id: string;
+  /** Where the pin sits on the layer as it was before any warp. */
+  x: number;
+  y: number;
+  /** Where that point is now. */
+  tx: number;
+  ty: number;
+  /** Auto: the mesh turns about the pin as it likes. Fixed: it is held at `angle`. */
+  rotate: "auto" | "fixed";
+  /** Degrees, clockwise on screen. */
+  angle: number;
+  /** Which part lies on top where the mesh folds over itself: higher is nearer. */
+  depth: number;
+}
+
+/**
+ * The warp itself: a triangle mesh over the layer, as it was (`rest`) and as
+ * it is now (`pos`), both as fractions of the layer — so one mesh fits the
+ * layer at any resolution. Packed as base64 (see puppetWarp.ts).
+ */
+export interface PuppetMesh {
+  /** Number of vertices and triangles. */
+  vertices: number;
+  triangles: number;
+  /** vertices × 2 floats each. */
+  rest: string;
+  pos: string;
+  /** triangles × 3 vertex numbers, in the order they are drawn (back to front). */
+  tris: string;
+}
+
+export interface PuppetWarpSettings {
+  kind: "puppetWarp";
+  mode: PuppetMode;
+  density: PuppetDensity;
+  /** Document px the mesh reaches past the layer's own edge (negative: inside it). */
+  expansion: number;
+  pins: PuppetPin[];
+  /** Null until a pin has been placed. */
+  mesh: PuppetMesh | null;
+  showMesh: boolean;
+}
+
+/* ---------- Edit ▸ Perspective Warp ---------- */
+
+/** A corner of a plane: where it was laid on the picture (Layout), and where it was dragged to (Warp). Fractions of the layer. */
+export interface PerspectivePoint {
+  x: number;
+  y: number;
+  wx: number;
+  wy: number;
+}
+
+/** An edge straightened with Shift-click: its two corners stay on one vertical ("v") or horizontal ("h") line. */
+export interface PerspectiveLock {
+  a: number;
+  b: number;
+  axis: "h" | "v";
+}
+
+export interface PerspectiveWarpSettings {
+  kind: "perspectiveWarp";
+  points: PerspectivePoint[];
+  /** Each plane: four corners (numbers into `points`), top-left, top-right, bottom-right, bottom-left. Joined planes share corners. */
+  quads: [number, number, number, number][];
+  locks: PerspectiveLock[];
+  showGrid: boolean;
+}
 
 /* ---------- Filter ▸ Liquify ---------- */
 

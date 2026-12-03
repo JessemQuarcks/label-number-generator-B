@@ -28,6 +28,8 @@ import { cameraRaw } from "./cameraRawRender";
 import { filterGallery } from "./filterGalleryRender";
 import { liquify } from "./liquifyEngine";
 import { prepareVanishingPoint, vanishingPoint } from "./vanishingPointRender";
+import { puppetWarp } from "./puppetWarpEngine";
+import { perspectiveWarp } from "./perspectiveWarpRender";
 import type { StackEntry } from "./index";
 
 export interface FilterContext {
@@ -90,6 +92,11 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
       return liquify(img, s, ctx.pad ?? 0);
     case "vanishingPoint":
       return vanishingPoint(img, s, pxScale, ctx.pad ?? 0);
+    // The mesh and the planes lie on the layer itself; what a warp pulls past its edge lands in the margin.
+    case "puppetWarp":
+      return puppetWarp(img, s, ctx.pad ?? 0);
+    case "perspectiveWarp":
+      return perspectiveWarp(img, s, ctx.pad ?? 0);
     case "convertToAlpha":
       return convertToAlpha(img, s);
     case "custom":

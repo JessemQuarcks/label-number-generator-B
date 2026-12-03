@@ -67,6 +67,9 @@ describe("what loads at startup", () => {
     "lib/filters/vanishingPointRender.ts",
     "lib/filters/vpGeometry.ts",
     "lib/filters/vpExport.ts",
+    "lib/filters/meshWarp.ts",
+    "lib/filters/puppetWarpEngine.ts",
+    "lib/filters/perspectiveWarpRender.ts",
     "lib/filters/stack.ts",
   ])("leaves the filter engine %s for the worker and the dialogs", (file) => {
     expect(existsSync(resolve(SRC, file))).toBe(true);
@@ -79,6 +82,8 @@ describe("what loads at startup", () => {
     "components/FilterGallery.tsx",
     "components/Liquify.tsx",
     "components/VanishingPoint.tsx",
+    "components/PuppetWarp.tsx",
+    "components/PerspectiveWarp.tsx",
     "components/FilterDialogs.tsx",
     "components/LayerStyleDialog.tsx",
     "components/MemoryDialog.tsx",

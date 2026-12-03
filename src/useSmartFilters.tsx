@@ -22,6 +22,8 @@ import type {
   LabelElement,
   LayerMask,
   LiquifySettings,
+  PerspectiveWarpSettings,
+  PuppetWarpSettings,
   SmartFilter,
   SmartObjectElement,
   VanishingPointSettings,
@@ -35,13 +37,15 @@ import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters"
 import type { FilterTarget } from "./lib/filterOps";
 import { PREVIEW_SIZE, backdropAvailable, backdropPixels, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer, selectionOnPixels } from "./lib/filterOps";
 import { fitPixels } from "./lib/filters/blur";
-import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, Liquify, SmartFilterBlendingDialog, VanishingPoint } from "./components/lazy";
+import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, Liquify, PerspectiveWarp, PuppetWarp, SmartFilterBlendingDialog, VanishingPoint } from "./components/lazy";
 import type { CameraRawAi } from "./lib/filters/cameraRaw";
 import { defaultCameraRaw } from "./lib/filters/cameraRaw";
 import { defaultBlurGallery, withNewPin } from "./lib/filters/blurGallery";
 import { defaultFilterGallery, newGalleryEffect } from "./lib/filters/filterGallery";
 import { defaultLiquify } from "./lib/filters/liquify";
 import { defaultVanishingPoint } from "./lib/filters/vanishingPoint";
+import { defaultPuppetWarp, puppetActive } from "./lib/filters/puppetWarp";
+import { defaultPerspectiveWarp, perspectiveActive } from "./lib/filters/perspectiveWarp";
 import type { FaceBox } from "./lib/liquifyAi";
 import { isEmptySelection } from "./lib/selection/mask";
 import { colorModeOf, filterGalleryAvailability, grayHex } from "./lib/colorMode";
@@ -124,7 +128,11 @@ const isFilterGallery = (s: FilterSettings | undefined): s is FilterGallerySetti
 /** Filters with a full-window workspace of their own, which previews there rather than on the canvas. */
 const isLiquify = (s: FilterSettings | undefined): s is LiquifySettings => s?.kind === "liquify";
 const isVanishingPoint = (s: FilterSettings | undefined): s is VanishingPointSettings => s?.kind === "vanishingPoint";
-const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s) || isFilterGallery(s) || isLiquify(s) || isVanishingPoint(s);
+/** Edit ▸ Puppet Warp and Edit ▸ Perspective Warp: workspaces too, with the design's other layers behind the picture. */
+const isPuppetWarp = (s: FilterSettings | undefined): s is PuppetWarpSettings => s?.kind === "puppetWarp";
+const isPerspectiveWarp = (s: FilterSettings | undefined): s is PerspectiveWarpSettings => s?.kind === "perspectiveWarp";
+const isWarp = (s: FilterSettings | undefined) => isPuppetWarp(s) || isPerspectiveWarp(s);
+const isWorkspace = (s: FilterSettings | undefined) => isGallery(s) || isCameraRaw(s) || isFilterGallery(s) || isLiquify(s) || isVanishingPoint(s) || isWarp(s);
 
 /** A mask (0–255, `w` × `h`) at another size, nearest pixel. */
 const resizeMask = (mask: Uint8ClampedArray, w: number, h: number, toW: number, toH: number): Uint8ClampedArray => {
@@ -328,6 +336,20 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       setSession({ id: el.id, target, mode: "add", draft, preview: true });
       return;
     }
+    if (kind === "puppetWarp" && !given) {
+      // As in Photoshop, Puppet Warp starts with no pins, and the options as they were left.
+      const last = lastSettings.current.get("puppetWarp");
+      const kept = isPuppetWarp(last) ? { mode: last.mode, density: last.density, expansion: last.expansion, showMesh: last.showMesh } : {};
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: { ...defaultPuppetWarp(), ...kept }, preview: true });
+      return;
+    }
+    if (kind === "perspectiveWarp" && !given) {
+      const last = lastSettings.current.get("perspectiveWarp");
+      deps.settle();
+      setSession({ id: el.id, target, mode: "add", draft: { ...defaultPerspectiveWarp(), ...(isPerspectiveWarp(last) ? { showGrid: last.showGrid } : {}) }, preview: true });
+      return;
+    }
     const base = given ?? lastSettings.current.get(kind) ?? defaultSettings(kind);
     // Each new filter with noise in it gets its own grain.
     const s = "seed" in base ? { ...base, seed: newSeed() } : base;
@@ -370,6 +392,12 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     const el = elementById(cur.id);
     if (!el) return;
     lastLayer.current.set(s.kind, cur.id);
+    // A warp committed with nothing moved changes nothing: no smart filter, no undo step.
+    if (cur.mode === "add" && ((isPuppetWarp(s) && !puppetActive(s)) || (isPerspectiveWarp(s) && !perspectiveActive(s)))) {
+      remember(s);
+      notify("info", isPuppetWarp(s) ? "Puppet Warp: no pin was moved, so the layer is as it was." : "Perspective Warp: no corner was moved in the Warp step, so the layer is as it was.");
+      return;
+    }
     if (cur.mode === "edit") {
       remember(s);
       designs.updateElement(
@@ -439,7 +467,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   /** Liquify ▸ View Options ▸ Show Backdrop: the design's other layers over this layer's box. */
   const backdrop = useMemo(() => {
-    const el = session && isLiquify(session.draft) ? elementById(session.id) : null;
+    const el = session && (isLiquify(session.draft) || isWarp(session.draft)) ? elementById(session.id) : null;
     if (!el || !sample || !backdropAvailable(el)) return undefined;
     const { width, height } = sample.px;
     return {
@@ -868,6 +896,48 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           sampleScale={sample?.scale}
           below={below}
           color={deps.colors?.foreground}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && isPuppetWarp(session.draft) && (
+        <PuppetWarp
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched, and the pins can be moved again later`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          backdrop={backdrop}
+          onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
+          onOk={finishSession}
+          onCancel={() => {
+            setSession(null);
+            setPixelPreview(null);
+          }}
+        />
+      )}
+      {session && sessionEl && isPerspectiveWarp(session.draft) && (
+        <PerspectiveWarp
+          key={sessionKey ?? ""}
+          settings={session.draft}
+          target={
+            session.target === "smart"
+              ? `${session.mode === "edit" ? "Editing the smart filter" : "A smart filter"} on "${sessionEl.name}" — the contents stay untouched, and the planes can be moved again later`
+              : `Changes the pixels of "${sessionEl.name}"${selection ? " inside the selection" : ""}`
+          }
+          sample={sample?.px ?? null}
+          sampleScale={sample?.scale}
+          below={below}
+          backdrop={backdrop}
           onChange={(draft) => setSession((s) => (s ? { ...s, draft } : s))}
           onOk={finishSession}
           onCancel={() => {
