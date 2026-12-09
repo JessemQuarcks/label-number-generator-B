@@ -5,9 +5,10 @@
  * one into a vector mask.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DesignPath, LabelDesign, LabelElement, ShapeElement, VectorPath } from "../../types";
+import type { DesignPath, LabelDesign, LabelElement, ShapeElement, TextElement, VectorPath } from "../../types";
 import { newId } from "../units";
-import { clonePath, EMPTY_PATH, pathBounds } from "./bezier";
+import { clonePath, EMPTY_PATH, hitSegment, pathBounds } from "./bezier";
+import { offsetAlong } from "../textLayout";
 import type { AnchorKey } from "./edit";
 import type { PathEntry, PathTarget } from "./targets";
 import {
@@ -20,6 +21,7 @@ import {
   sameTarget,
   shapePatch,
   toMaskFractions,
+  typePatch,
   WORK_PATH_NAME,
   withDesignPath,
 } from "./targets";
@@ -76,16 +78,19 @@ export const usePaths = ({ design, selected, updateDesign, addElement, selectLay
   // a shape layer shows its outline; picking another layer puts it away.
   // Paths panel paths stay active whatever is selected.
   const selectedId = selected?.id ?? null;
-  const selectedIsShape = selected?.type === "shape";
+  // The path a layer owns: a shape's outline, or the path its type runs along.
+  const ownKind: "shape" | "type" | null =
+    selected?.type === "shape" ? "shape" : selected?.type === "text" && selected.textPath ? "type" : null;
   useEffect(() => {
     const cur = latest.current.active?.target ?? stored;
-    if (cur && cur.kind !== "design" && cur.id !== selectedId) {
-      setActive(selectedId && selectedIsShape ? { kind: "shape", id: selectedId } : null);
-    } else if (!cur && selectedId && selectedIsShape) {
-      setActive({ kind: "shape", id: selectedId });
+    const own: PathTarget | null = selectedId && ownKind ? { kind: ownKind, id: selectedId } : null;
+    if (cur && cur.kind !== "design" && (cur.id !== selectedId || (cur.kind !== "vmask" && cur.kind !== ownKind))) {
+      setActive(own);
+    } else if (!cur && own) {
+      setActive(own);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the selected layer changes
-  }, [selectedId, selectedIsShape, design.id]);
+  }, [selectedId, ownKind, design.id]);
 
   /* ---------- writing ---------- */
 
@@ -220,7 +225,13 @@ export const usePaths = ({ design, selected, updateDesign, addElement, selectLay
         notify("info", "A shape layer's path is its outline — delete the layer in the Layers panel to remove it.");
         return;
       }
-      if (target.kind === "vmask") {
+      if (target.kind === "type") {
+        // Deleting the path a type layer runs along sets the type free of it.
+        updateDesign(
+          (d) => ({ ...d, elements: d.elements.map((e) => (e.id === target.id ? releaseFromPath(e) : e)) }),
+          `path:type-release:${target.id}`
+        );
+      } else if (target.kind === "vmask") {
         updateDesign(
           (d) => ({ ...d, elements: d.elements.map((e) => (e.id === target.id ? withoutVectorMask(e) : e)) }),
           `path:vmask-delete:${target.id}`
@@ -339,3 +350,30 @@ const withoutVectorMask = (e: LabelElement): LabelElement => {
 };
 
 export type PathsApi = ReturnType<typeof usePaths>;
+
+/**
+ * A type layer taken off its path: it becomes point text again, starting
+ * where its path did.
+ */
+export const releaseFromPath = (e: LabelElement): LabelElement => {
+  if (e.type !== "text" || !e.textPath) return e;
+  const { textPath: _p, ...rest } = e;
+  void _p;
+  return { ...rest, textMode: "point", typography: { ...e.typography, verticalAlign: "top" } };
+};
+
+/** The component of `path` (label mm) under `at`, and how far along it, for the Type tool. */
+export const typePathAt = (path: VectorPath, at: { x: number; y: number }, tolerance: number): { path: VectorPath; offset: number } | null => {
+  const hit = hitSegment(path, at, tolerance);
+  if (!hit) return null;
+  const sp = path.subpaths[hit.sub];
+  return { path: clonePath({ subpaths: [{ ...sp, op: "combine" }] }), offset: offsetAlong(sp, hit.seg, hit.t) };
+};
+
+/** A text layer's overrides for running along `path` (label mm). */
+export const typeOnPathPatch = (base: TextElement, path: VectorPath, offset?: number): Partial<TextElement> => {
+  const { textMode: _m, ...plain } = base;
+  void _m;
+  const patch = typePatch({ ...plain, rotation: 0 } as TextElement, path);
+  return { ...patch, rotation: 0, textPath: { path: patch.textPath!.path, ...(offset === undefined ? {} : { offset }) } };
+};

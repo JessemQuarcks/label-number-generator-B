@@ -14,6 +14,7 @@ import type { LiquifyFace, LiquifyFaceAdjust, LiquifySettings } from "../../type
 import type { Pixels } from "./noise";
 import type { LiquifyField } from "./liquify";
 import { emptyField, faceAdjusted, meshSize, unpackMesh } from "./liquify";
+import { reportProgress } from "../jobs/progress";
 
 /* ---------- reading the mesh ---------- */
 
@@ -501,6 +502,7 @@ export const warpPixels = (src: Pixels, f: LiquifyField, pad = 0, out?: Pixels, 
     gf[x - x0] = g - i;
   }
   for (let y = y0; y < y1; y += 1) {
+    reportProgress((y - y0) / (y1 - y0));
     const row = y * W * 4;
     const inY = y >= pad && y < H - pad;
     const v = (y - pad + 0.5) / ih;

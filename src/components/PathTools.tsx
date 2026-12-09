@@ -248,7 +248,8 @@ export const usePathTools = ({ tool, paths, scale, pointToMm }: Props) => {
     const mode = o?.mode ?? "path";
     if (!a) return null;
     if (mode === "shape") return a.target.kind === "shape" && o?.op !== "new" ? a : null;
-    return a.target.kind === "shape" ? null : a;
+    // A type layer's path is one line: a new component starts a path of its own.
+    return a.target.kind === "shape" || a.target.kind === "type" ? null : a;
   };
 
   /** Add a component (or start a new path with it). Returns where it went. */
@@ -1075,7 +1076,8 @@ export const usePathTools = ({ tool, paths, scale, pointToMm }: Props) => {
         rubber = subpathD(preview, toPx);
       }
     }
-    if (!pathTool && a?.target.kind !== "design") return null;
+    // (A type layer's path shows too, so the line its type runs along can be seen.)
+    if (!pathTool && a?.target.kind !== "design" && a?.target.kind !== "type") return null;
     return (
       <svg
         aria-hidden="true"

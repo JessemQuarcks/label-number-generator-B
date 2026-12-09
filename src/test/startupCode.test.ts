@@ -53,7 +53,7 @@ const chainTo = (file: string) => (graph.get(resolve(SRC, file)) ?? []).map(rel)
 
 describe("what loads at startup", () => {
   it("reaches the editor itself (the walk works)", () => {
-    for (const file of ["App.tsx", "components/Canvas.tsx", "components/Label.tsx", "lib/filters/index.ts", "lib/filters/cameraRaw.ts", "lib/filters/filterGallery.ts", "lib/filters/liquify.ts", "lib/filters/vanishingPoint.ts", "lib/filters/runner.ts"]) {
+    for (const file of ["App.tsx", "components/Canvas.tsx", "components/Label.tsx", "lib/filters/index.ts", "lib/filters/cameraRaw.ts", "lib/filters/filterGallery.ts", "lib/filters/liquify.ts", "lib/filters/vanishingPoint.ts", "lib/jobs/index.ts", "lib/jobs/render.ts", "lib/jobs/pool.ts"]) {
       expect(graph.has(resolve(SRC, file)), file).toBe(true);
     }
   });
@@ -71,6 +71,8 @@ describe("what loads at startup", () => {
     "lib/filters/puppetWarpEngine.ts",
     "lib/filters/perspectiveWarpRender.ts",
     "lib/filters/stack.ts",
+    "lib/jobs/tasks.ts",
+    "lib/fill/contentAware.ts",
   ])("leaves the filter engine %s for the worker and the dialogs", (file) => {
     expect(existsSync(resolve(SRC, file))).toBe(true);
     expect(chainTo(file)).toBe("");
@@ -104,9 +106,9 @@ describe("what loads at startup", () => {
     expect(label).toMatch(/import\(["']react-dom\/server["']\)/);
   });
 
-  it("gives the filter worker the engines directly", () => {
-    const worker = startupGraph(resolve(SRC, "lib/filters/filterWorker.ts"));
-    for (const file of ["lib/filters/stack.ts", "lib/filters/cameraRawEngine.ts", "lib/filters/galleryEngine.ts", "lib/filters/liquifyEngine.ts", "lib/filters/vanishingPointRender.ts", "lib/filters/blur.ts", "lib/filters/noise.ts"]) {
+  it("gives the pixel workers the engines directly", () => {
+    const worker = startupGraph(resolve(SRC, "lib/jobs/pixelWorker.ts"));
+    for (const file of ["lib/jobs/tasks.ts", "lib/fill/contentAware.ts", "lib/filters/stack.ts", "lib/filters/cameraRawEngine.ts", "lib/filters/galleryEngine.ts", "lib/filters/liquifyEngine.ts", "lib/filters/vanishingPointRender.ts", "lib/filters/blur.ts", "lib/filters/noise.ts"]) {
       expect(worker.has(resolve(SRC, file)), file).toBe(true);
     }
   });

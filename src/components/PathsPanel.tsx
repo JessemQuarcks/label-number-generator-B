@@ -77,6 +77,7 @@ const KIND_LABEL: Record<PathEntry["kind"], string> = {
   saved: "Saved path",
   shape: "The selected shape layer's outline",
   vmask: "The selected layer's vector mask",
+  type: "The path the selected type layer runs along: edit it and the type reflows",
 };
 
 const PathsPanel = ({

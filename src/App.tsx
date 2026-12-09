@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ImageElement, LabelElement, LayerColorTag, NumberElement, TextElement } from "./types";
-import { measurePointText } from "./lib/textLayout";
+import type { ImageElement, LabelElement, LayerColorTag, NumberElement, TextElement, Typography } from "./types";
+import { isPathText, isPointText, measurePointText } from "./lib/textLayout";
+import { patchTypography } from "./lib/typography";
 import { Button, NumberInput, PrintSheet } from "./components";
 import Canvas from "./components/Canvas";
 import type { CreatableType, CropSession, PaintTarget } from "./components/Canvas";
@@ -14,11 +15,14 @@ import Toolbar from "./components/Toolbar";
 import OptionsBar from "./components/OptionsBar";
 import DocumentTabs from "./components/DocumentTabs";
 import StatusBar from "./components/StatusBar";
+import ActivityIndicator from "./components/ActivityIndicator";
 import { usePanelLayout } from "./components/usePanelLayout";
 import type { PanelChrome } from "./components/Dock";
 import { ContextMenu, MenuBar } from "./components/Menu";
 import type { ContextMenuState } from "./components/Menu";
 import { AppearanceDialog, ShortcutsDialog } from "./components/Dialogs";
+import { ManageWorkspacesDialog, SaveWorkspaceDialog, WorkspaceSwitcher } from "./components/WorkspaceDialogs";
+import { useSavedWorkspaces } from "./lib/workspaces";
 import { DistractionFreeExit } from "./components/DistractionFree";
 import { Icon } from "./components/icons";
 import FontManager from "./components/FontManager";
@@ -88,7 +92,7 @@ import {
   UNSUPPORTED_IMAGE,
 } from "./lib/imageFiles";
 import type { MenuCommands, MenuContext } from "./lib/menus";
-import { buildEffectMenu, fillOrAdjustmentItems, guideMenuItems, optionsBarMenu, rulerMenuItems, shapeItems, toolbarStripMenu } from "./lib/menus";
+import { buildEffectMenu, fillOrAdjustmentItems, guideMenuItems, optionsBarMenu, rulerMenuItems, shapeItems, toolbarStripMenu, workspaceItems } from "./lib/menus";
 import type { Guide } from "./types";
 import type { GuidePrefs } from "./lib/guides";
 import { applyLayout, guidesFromBox, makeGuide, mergeGuides } from "./lib/guides";
@@ -134,12 +138,14 @@ import { useHomePrefs, useSavedPresets } from "./lib/home";
 import type { LabelDesign } from "./types";
 import type { PathOp, VectorPath } from "./types";
 import type { MenuEntry } from "./components/Menu";
-import { usePaths } from "./lib/paths/usePaths";
+import { releaseFromPath, typeOnPathPatch, typePathAt, usePaths } from "./lib/paths/usePaths";
 import type { PathTarget } from "./lib/paths/targets";
 import { nextPathName, readTarget, sameTarget } from "./lib/paths/targets";
 import { pathToSelection, selectionToPath } from "./lib/paths/region";
 import { rasterizeVectorMask as rasterizeVectorMaskOf, strokePathPixels } from "./lib/paths/paint";
 import { useFill } from "./lib/fill/useFill";
+import { selectionCoverage } from "./lib/fill/engine";
+import type { RetouchBegin } from "./components/Retouch";
 import type { FillContents, FillSettings } from "./lib/fill/settings";
 import FillDialog, { DefinePatternDialog } from "./components/FillDialog";
 import type { EdgeMap } from "./lib/paths/edges";
@@ -147,6 +153,9 @@ import { edgeMap } from "./lib/paths/edges";
 import { arrangeComponents, componentKeys, componentsOf, deleteAnchors, deleteComponents, parseKey, setOps, toCorner, toSmooth, updatePoint } from "./lib/paths/edit";
 import type { CanvasPaths } from "./components/PathTools";
 import PathsPanel from "./components/PathsPanel";
+import CharacterPanel from "./components/CharacterPanel";
+import Navigator from "./components/Navigator";
+import { clampZoom, nextZoomStep } from "./lib/zoom";
 import HistoryPanel from "./components/HistoryPanel";
 import { MakeSelectionDialog, MakeWorkPathDialog, PathNameDialog, StrokePathDialog } from "./components/PathDialogs";
 import type { StrokePathOptions } from "./components/PathDialogs";
@@ -171,10 +180,6 @@ import {
 
 type Status = { tone: "info" | "error"; message: string } | null;
 
-const ZOOM_STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 8;
-const clampZoom = (z: number) => Math.min(Math.max(z, MIN_ZOOM), MAX_ZOOM);
 
 const isTypingTarget = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
@@ -258,8 +263,10 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   );
 
   const theme = useTheme();
-  const { prefs: ws, update: updateWs, patchPanel, revealPanel, togglePanel, movePanel, dropPanel, resetWorkspace } =
+  const { prefs: ws, update: updateWs, patchPanel, revealPanel, togglePanel, movePanel, dropPanel, dropGroup, resetWorkspace } =
     useWorkspace();
+  /** Window ▸ Workspace: the presets and saved panel arrangements. */
+  const workspaces = useSavedWorkspaces(ws, updateWs);
 
   /* ---------- Home screen ---------- */
   const home = useHomePrefs();
@@ -303,6 +310,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     | { kind: "strokePath"; target: PathTarget }
     | "makeWorkPath"
     | { kind: "pathName"; id: string; title: string; initial: string }
+    | "newWorkspace"
+    | "manageWorkspaces"
     | null
   >(null);
   /** Guides an open guide dialog is previewing on the canvas. */
@@ -483,9 +492,23 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
-  const zoomTo = useCallback((next: number, clientX?: number, clientY?: number) => {
+  /**
+   * Zoom to `next`, keeping the label point at (atX, atY) where it is.
+   * Without a point — a menu, a key, a typed percentage, the Navigator's
+   * slider — the middle of the work area stays put, so zooming never loses
+   * the spot being looked at.
+   */
+  const zoomTo = useCallback((next: number, atX?: number, atY?: number) => {
     const target = clampZoom(next);
-    const surface = viewportRef.current?.querySelector("[data-label-surface]");
+    const viewport = viewportRef.current;
+    const surface = viewport?.querySelector("[data-label-surface]");
+    let clientX = atX;
+    let clientY = atY;
+    if (viewport && (clientX === undefined || clientY === undefined)) {
+      const box = viewport.getBoundingClientRect();
+      clientX = box.left + viewport.clientLeft + (viewport.clientWidth || box.width) / 2;
+      clientY = box.top + viewport.clientTop + (viewport.clientHeight || box.height) / 2;
+    }
     if (surface && clientX !== undefined && clientY !== undefined && !zoomAnchor.current) {
       const rect = surface.getBoundingClientRect();
       const s = scaleRef.current;
@@ -513,11 +536,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
 
   const stepZoom = useCallback(
     (direction: 1 | -1, clientX?: number, clientY?: number) => {
-      const current = scaleRef.current;
-      const next =
-        direction === 1
-          ? ZOOM_STEPS.find((z) => z > current + 0.001)
-          : [...ZOOM_STEPS].reverse().find((z) => z < current - 0.001);
+      const next = nextZoomStep(scaleRef.current, direction);
       if (next) zoomTo(next, clientX, clientY);
     },
     [zoomTo]
@@ -789,8 +808,55 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     return { ...base, ...overrides, ...rect, id: "draft" } as LabelElement;
   };
 
+  /** How close, in screen px, a Type tool click must be to a path to set type on it. */
+  const TYPE_PATH_HIT_PX = 7;
+
+  /**
+   * A new type layer running along `path` (label mm), anchored `offset`
+   * percent of the way along it. The layer takes a copy of the path as its
+   * own, so the path it came from is left as it was.
+   */
+  const setTypeOnPath = (path: VectorPath, offset?: number) => {
+    const { base, overrides } = styledLayer("text");
+    const typography = { ...(overrides as Partial<TextElement>).typography!, verticalAlign: "top" as const };
+    // Left-aligned type starts where the path was clicked. Centred or
+    // right-aligned type anchored there would run off the path's end, so it
+    // keeps to the path's middle or end until Position on path says otherwise.
+    const anchored = typography.align === "left" || typography.align === "justify" ? offset : undefined;
+    const patch = typeOnPathPatch({ ...(base as TextElement), typography }, path, anchored);
+    const id = addElement("text", { typography, ...patch } as Partial<LabelElement>);
+    if (!id) {
+      notify("error", "This design has reached its layer limit.");
+      return;
+    }
+    // The layer's own path is the one on show from here on: reshape it and the type reflows.
+    paths.setActive({ kind: "type", id });
+    setCategory(resolveCategory("text"), "text");
+    revealPanel("properties");
+    setFocusContentNonce((n) => n + 1);
+  };
+
+  /**
+   * The path under a Type tool click. Only the path on show counts — the
+   * active one — so a click never lands on a path that cannot be seen. A
+   * type layer's own path is skipped: clicking that layer edits it instead.
+   */
+  const typePathUnder = (at: { x: number; y: number }) => {
+    const active = paths.active;
+    if (!active || active.target.kind === "type") return null;
+    return typePathAt(active.path, at, TYPE_PATH_HIT_PX / (PX_PER_MM * scale));
+  };
+
   /** A new layer styled from the tool defaults, at `rect` or centred on `at`. */
   const createLayer = (type: CreatableType, rect: Rect | null, at?: { x: number; y: number }) => {
+    if (type === "text" && !rect && at) {
+      // A click on a path with the Type tool sets type along it, as in Photoshop.
+      const hit = typePathUnder(at);
+      if (hit) {
+        setTypeOnPath(hit.path, hit.offset);
+        return;
+      }
+    }
     const styled = styledLayer(type);
     const { base } = styled;
     let { overrides } = styled;
@@ -1160,7 +1226,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
    * reveals, black hides, the eraser paints the background colour), the
    * selected pixel layer, or a new one.
    */
-  const beginPaint = (erase: boolean): PaintTarget | null => {
+  const beginPaint = (erase: boolean, retouch?: RetouchBegin): PaintTarget | null => {
     if (maskLayer?.mask) {
       const frame = maskFrame(maskLayer);
       const grey = toGrey(erase ? brush.secondaryColor : brush.color);
@@ -1179,6 +1245,23 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (erase) {
       notify("info", "Select a pixel layer to erase from.");
       return null;
+    }
+    if (retouch) {
+      const name = retouch.tool === "clone-stamp" ? "Clone Stamp" : "Spot Healing Brush";
+      if (selectedCount === 1 && selected && selected.type !== "raster") {
+        notify(
+          "info",
+          `The ${name} works on pixels: rasterize "${selected.name}" first (Layer ▸ Rasterize), or select an empty pixel layer and sample all layers.`
+        );
+        return null;
+      }
+      if (!retouch.sampleAll) {
+        notify(
+          "info",
+          `Select a pixel layer to retouch, or ${retouch.tool === "clone-stamp" ? "set Sample to All layers" : "turn on Sample all layers"} to retouch onto a new layer.`
+        );
+        return null;
+      }
     }
     const created = newPixelLayer(true);
     if (created) notify("info", `Painting on a new pixel layer, "${created.name}".`);
@@ -1282,7 +1365,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (!el?.mask) return;
     setSelectedId(el.id);
     setMaskTarget(el.id);
-    if (tool !== "brush" && tool !== "eraser") setTool("brush");
+    // The retouching tools work on a mask too; anything else switches to the Brush.
+    if (tool !== "brush" && tool !== "eraser" && tool !== "clone-stamp" && tool !== "spot-heal") setTool("brush");
     notify("info", `Painting on the mask of "${el.name}": white reveals, black hides. Click the layer's name to paint pixels again.`);
   };
 
@@ -1419,7 +1503,14 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
         items.push({ label: "Rename Path…", onSelect: () => setDialog({ kind: "pathName", id: t.id, title: "Rename Path", initial: entry.name }) });
       }
       items.push({ label: "Duplicate Path", onSelect: () => paths.duplicate(t) });
-      if (entry.kind !== "shape") items.push({ label: "Delete Path", danger: true, onSelect: () => paths.remove(t) });
+      if (entry.kind === "type") items.push({ label: "Release Type from Path", onSelect: () => paths.remove(t) });
+      else if (entry.kind !== "shape") items.push({ label: "Delete Path", danger: true, onSelect: () => paths.remove(t) });
+      if (entry.kind !== "type") {
+        // Along the path's first component that has a segment, from its start.
+        const start = entry.path.subpaths.find((sp) => sp.points.length > 1)?.points[0];
+        const along = start ? typePathAt(entry.path, start, 1e-6) : null;
+        items.push({ label: "Set Type on Path", disabled: !along, onSelect: () => along && setTypeOnPath(along.path) });
+      }
       items.push(
         { kind: "separator" },
         { label: "Make Selection…", shortcut: "Ctrl+Enter", onSelect: () => setDialog({ kind: "makeSelection", target: t }) },
@@ -1459,13 +1550,13 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     return items;
   };
 
-  /** Path selection tools can pick any visible shape layer's outline, topmost first. */
+  /** Path selection tools can pick any visible shape layer's outline or type layer's path, topmost first. */
   const pickablePaths = (): { target: PathTarget; path: VectorPath }[] =>
     [...activeDesign.elements]
       .reverse()
-      .filter((e) => e.type === "shape" && isLayerShown(e))
+      .filter((e) => (e.type === "shape" || isPathText(e)) && isLayerShown(e))
       .flatMap((e) => {
-        const target: PathTarget = { kind: "shape", id: e.id };
+        const target: PathTarget = { kind: e.type === "shape" ? "shape" : "type", id: e.id };
         const path = readTarget(activeDesign, target);
         return path ? [{ target, path }] : [];
       });
@@ -1780,6 +1871,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     zoomOut: () => stepZoom(-1),
     fit: () => setZoom(0),
     actualSize: () => zoomTo(1),
+    zoomTo: (percent) => zoomTo(percent / 100),
     toggleGrid: () => setShowGrid((g) => !g),
     toggleSnap: () => setSnap((s) => !s),
     toggleRulers: () => toggleGuidePref("showRulers", "Rulers"),
@@ -1806,6 +1898,11 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     setOptionsOverflow: (optionsBarOverflow) => updateWs({ optionsBarOverflow }),
     toggleAutoCompact: () => updateWs((p) => ({ autoCompact: !p.autoCompact })),
     resetWorkspace,
+    switchWorkspace: workspaces.switchTo,
+    resetLayout: workspaces.reset,
+    saveWorkspaceChanges: workspaces.saveChanges,
+    newWorkspace: () => setDialog("newWorkspace"),
+    manageWorkspaces: () => setDialog("manageWorkspaces"),
     shortcuts: () => setDialog("shortcuts"),
     memory: openMemory,
     clearHistory: purgeHistory,
@@ -1878,6 +1975,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     undoLabel,
     redoLabel,
     showGrid,
+    zoomPercent: Math.round(scale * 100),
+    zoomIsFit: zoom === 0,
     snap,
     workspace: ws,
     tool,
@@ -2112,7 +2211,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
       setToolDefaults("select", { [field]: next });
       return;
     }
-    if ((tool === "brush" || tool === "eraser") && bracket) {
+    if ((tool === "brush" || tool === "eraser" || tool === "clone-stamp" || tool === "spot-heal") && bracket) {
       const dir = bracket as 1 | -1;
       if (event.shiftKey) setBrush({ hardness: Math.min(Math.max(brush.hardness + dir * 25, 0), 100) });
       else setBrush({ size: stepBrushSize(brush.size, dir) });
@@ -2230,6 +2329,33 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   /* ---------------------------------------------------------------------
    * Panels
    * ------------------------------------------------------------------ */
+
+  /** The selected text and serial-number layers: what the Character panel edits. */
+  const typeLayers = expandSelection(selectedIds, layerState)
+    .map((eid) => activeDesign.elements.find((e) => e.id === eid))
+    .filter((e): e is TextElement | NumberElement => e?.type === "text" || e?.type === "number");
+
+  /** Character panel: restyle every selected type layer in one undo step, or the Type tool's defaults. */
+  const changeType = (patch: Partial<Typography>) => {
+    if (typeLayers.length === 0) {
+      const { verticalAlign: _v, ...defaults } = patch;
+      void _v;
+      setToolDefaults("text", defaults);
+      return;
+    }
+    patchElements(
+      Object.fromEntries(typeLayers.map((el) => [el.id, { typography: patchTypography(el.typography, patch) } as Partial<LabelElement>])),
+      `type:${Object.keys(patch).sort().join()}`,
+      "Type settings"
+    );
+  };
+
+  /** Take a type layer off its path: it becomes point text where the path began. */
+  const releaseTextPath = (eid: string) =>
+    updateDesign(
+      (d) => ({ ...d, elements: d.elements.map((e) => (e.id === eid ? releaseFromPath(e) : e)) }),
+      `path:type-release:${eid}`
+    );
 
   const fontOptions = useMemo(
     () => [
@@ -2372,6 +2498,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
                 if (el?.type === "image") patchElement(eid, clearCrop(el) as Partial<LabelElement>);
               }}
               focusContentNonce={focusContentNonce}
+              onReleaseTextPath={releaseTextPath}
               selectedGroup={selectedGroup}
               groupMemberCount={selectedGroup ? membersOf(selectedGroup.id, layerState).length : 0}
               onGroupChange={patchGroup}
@@ -2417,6 +2544,49 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
               onNew={paths.newPath}
               onDelete={paths.remove}
               onContextMenu={(event, target) => openContextMenu(event, pathMenuItems(target), "Path actions")}
+            />
+          ),
+        };
+      case "character":
+        return {
+          id,
+          collapsed: p.collapsed,
+          subtitle: typeLayers.length > 1 ? `${typeLayers.length} layers` : typeLayers[0]?.name,
+          content: (
+            <CharacterPanel
+              typography={typeLayers[0]?.typography ?? { ...DEFAULT_TYPOGRAPHY, ...ws.toolDefaults.text }}
+              target={
+                typeLayers.length
+                  ? { kind: "layers", count: typeLayers.length, name: typeLayers[0].name }
+                  : { kind: "defaults" }
+              }
+              mode={!typeLayers[0] ? "paragraph" : isPathText(typeLayers[0]) ? "path" : isPointText(typeLayers[0]) ? "point" : "paragraph"}
+              fontOptions={fontOptions}
+              onChange={changeType}
+              textPath={typeLayers.length === 1 && isPathText(typeLayers[0]) ? typeLayers[0].textPath : undefined}
+              onPathChange={(patch) => {
+                const el = typeLayers[0];
+                if (el && isPathText(el)) patchElement(el.id, { textPath: { ...el.textPath, ...patch } } as Partial<LabelElement>);
+              }}
+              onReleasePath={() => typeLayers[0] && releaseTextPath(typeLayers[0].id)}
+            />
+          ),
+        };
+      case "navigator":
+        return {
+          id,
+          collapsed: p.collapsed,
+          subtitle: `${Math.round(scale * 100)}%`,
+          content: (
+            <Navigator
+              design={canvasDesign}
+              number={state.print.startNumber}
+              scale={scale}
+              isFit={zoom === 0}
+              viewportRef={viewportRef}
+              onZoom={(z) => zoomTo(z)}
+              onStep={(d) => stepZoom(d)}
+              onFit={() => setZoom(0)}
             />
           ),
         };
@@ -2575,7 +2745,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     }
   };
 
-  const panelLayout = usePanelLayout(ws, panelBody, { update: updateWs, patchPanel, movePanel, dropPanel });
+  const panelLayout = usePanelLayout(ws, panelBody, { update: updateWs, patchPanel, movePanel, dropPanel, dropGroup });
 
   const hint = transform
     ? transform.mode === "warp"
@@ -2585,6 +2755,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     ? "Drag the handles to crop · drag inside to reposition · Enter applies · Esc cancels"
     : maskLayer && (effectiveTool === "brush" || effectiveTool === "eraser")
       ? `Painting on the mask of "${maskLayer.name}" · white (brush colour) reveals, black hides · X swaps · click the layer name to paint pixels`
+      : maskLayer && (effectiveTool === "clone-stamp" || effectiveTool === "spot-heal")
+        ? `Retouching the mask of "${maskLayer.name}" · ${effectiveTool === "clone-stamp" ? "Alt-click to set the source, then paint" : "paint over a spot to heal it"} · click the layer name to retouch its pixels`
       : effectiveTool === "move" && !moveTool.autoSelect
         ? "Auto-select is off: drag anywhere to move the selected layers · Ctrl-click picks a layer · right-click lists the layers under the pointer · Ctrl+T transforms"
         : toolById(effectiveTool).hint;
@@ -2761,6 +2933,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
             >
               {theme.prefs.mode === "dark" ? "☀" : "☾"}
             </button>
+            <WorkspaceSwitcher prefs={ws} items={workspaceItems(menuCtx)} />
             <Button variant="ghost" onClick={() => setDialog("appearance")} title="Appearance & workspace">
               Appearance
             </Button>
@@ -2798,6 +2971,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
                 : null
             }
             onShowBrushPanel={() => revealPanel("brush")}
+            onShowCharacterPanel={() => revealPanel("character")}
             toolDefaults={ws.toolDefaults}
             onToolDefaults={setToolDefaults}
             onElementChange={patchElement}
@@ -2811,6 +2985,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
               onFit: () => setZoom(0),
               onActual: () => zoomTo(1),
               onStep: (d) => stepZoom(d),
+              onZoom: (z) => zoomTo(z),
             }}
             crop={{
               session: crop,
@@ -2929,6 +3104,12 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
                 onSelectionGesture={(g) => void sel.handleGesture(g)}
                 onRemoveStroke={(points, diameterMm) => void gen.remove({ points, diameterMm })}
                 onBucket={(at) => void fills.bucket(at)}
+                retouch={{
+                  clone: ws.toolDefaults.clone,
+                  heal: ws.toolDefaults.heal,
+                  clip: (target) => (sel.hasSelection && sel.selection ? selectionCoverage(target, sel.selection) : null),
+                  notify,
+                }}
                 paths={canvasPaths}
                 guides={{
                   prefs: ws.guides,
@@ -2940,6 +3121,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
                   onRulerMenu: (e) => openContextMenu(e, rulerMenuItems(menuCtx), "Rulers"),
                 }}
               />
+              {/* What is rendering in the background, over a corner of the canvas — never over a panel. */}
+              <ActivityIndicator />
               {sel.refine && (
                 <SelectAndMaskPanel
                   session={sel.refine}
@@ -2986,7 +3169,13 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
             unit={activeDesign.unit}
             selected={selected}
             selectedCount={selectedCount}
-            scale={scale}
+            zoom={{
+              scale,
+              isFit: zoom === 0,
+              onZoom: (z) => zoomTo(z),
+              onStep: (d) => stepZoom(d),
+              onFit: () => setZoom(0),
+            }}
             previewNumber={state.print.startNumber}
             missingFonts={missingFonts.length}
             onShowFonts={() => revealPanel("fonts")}
@@ -3037,6 +3226,20 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
         )}
 
         {contextMenu && <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+
+        {dialog === "newWorkspace" && (
+          <SaveWorkspaceDialog
+            prefs={ws}
+            onSave={(name) => {
+              workspaces.saveAs(name);
+              notify("info", `Saved the panels as the workspace “${name}”. Switch back to it from Window ▸ Workspace or the menu bar.`);
+            }}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog === "manageWorkspaces" && (
+          <ManageWorkspacesDialog prefs={ws} onRename={workspaces.rename} onDelete={workspaces.remove} onClose={() => setDialog(null)} />
+        )}
 
         {dialog === "appearance" && (
           <AppearanceDialog

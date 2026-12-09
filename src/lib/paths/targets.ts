@@ -8,11 +8,13 @@
  *   into an editable path the first time they are edited, as Photoshop
  *   turns a live shape into a regular path.
  * - A vector mask is stored in fractions of the layer's mask frame.
+ * - The path a type layer runs along is stored in fractions of its box, like
+ *   a shape's outline; editing it reflows the type.
  *
  * Fractions map to the label through the layer's rotation, flips and
  * distortion, so the path is edited exactly where it is drawn.
  */
-import type { DesignPath, LabelDesign, LabelElement, ShapeElement, VectorPath } from "../../types";
+import type { DesignPath, LabelDesign, LabelElement, ShapeElement, TextElement, VectorPath } from "../../types";
 import type { Pt } from "./bezier";
 import { EMPTY_PATH, mapPath, parsePathD, pathBounds } from "./bezier";
 import { shapePath } from "../shapes";
@@ -22,7 +24,9 @@ import { apply, boxToLabel, hasDistort, hasWarp, invert } from "../transform";
 export type PathTarget =
   | { kind: "design"; id: string }
   | { kind: "shape"; id: string }
-  | { kind: "vmask"; id: string };
+  | { kind: "vmask"; id: string }
+  /** The path a type layer runs along. */
+  | { kind: "type"; id: string };
 
 export const sameTarget = (a: PathTarget | null, b: PathTarget | null) =>
   !!a && !!b && a.kind === b.kind && a.id === b.id;
@@ -64,6 +68,9 @@ export const readTarget = (design: LabelDesign, target: PathTarget): VectorPath 
     if (el.type !== "shape") return null;
     return mapPath(shapeFractions(el), boxFractionToLabel(el));
   }
+  if (target.kind === "type") {
+    return el.type === "text" && el.textPath ? mapPath(el.textPath.path, boxFractionToLabel(el)) : null;
+  }
   if (!el.vectorMask) return null;
   const frame = maskFrame(el);
   return mapPath(el.vectorMask.path, (p) => maskUvToLabel(el, frame, p.x, p.y));
@@ -82,15 +89,16 @@ export const toMaskFractions = (el: LabelElement, path: VectorPath): VectorPath 
 const MIN_BOX_MM = 0.05;
 
 /**
- * The patch that gives a shape layer `path` (label mm) as its outline. On a
- * plain (unrotated or rotated, but not distorted or warped) layer the box is
- * refitted to the outline, so handles and hit-testing follow it; the
- * position is corrected so the drawing stays exactly where it is.
+ * `path` (label mm) as fractions of `el`'s box. On a plain (unrotated or
+ * rotated, but not distorted or warped) layer the box is refitted to the
+ * path, so handles and hit-testing follow it; the position is corrected so
+ * the drawing stays exactly where it is.
  */
-export const shapePatch = (el: ShapeElement, path: VectorPath): Partial<ShapeElement> => {
-  if (hasDistort(el) || hasWarp(el)) {
-    return { shape: "path", path: mapPath(path, labelToBoxFraction(el)) };
-  }
+export const fitBoxToPath = (
+  el: LabelElement,
+  path: VectorPath
+): { path: VectorPath; box?: { x: number; y: number; width: number; height: number } } => {
+  if (hasDistort(el) || hasWarp(el)) return { path: mapPath(path, labelToBoxFraction(el)) };
   // The outline in box space (label mm as if untransformed).
   const inv = invert(boxToLabel(el));
   const boxSpace = inv ? mapPath(path, (p) => apply(inv, p)) : path;
@@ -102,7 +110,7 @@ export const shapePatch = (el: ShapeElement, path: VectorPath): Partial<ShapeEle
   // Rotation and flips turn about the box centre, which moves with the box.
   // Moving box and outline together by s = before(q) − after(q) puts every
   // point back where it was drawn: after'(q + s) = after(q) + s = before(q).
-  const moved = { ...el, x, y, width, height } as ShapeElement;
+  const moved = { ...el, x, y, width, height } as LabelElement;
   const probe = { x, y };
   const was = apply(boxToLabel(el), probe);
   const now = apply(boxToLabel(moved), probe);
@@ -110,7 +118,19 @@ export const shapePatch = (el: ShapeElement, path: VectorPath): Partial<ShapeEle
   const dy = was.y - now.y;
   const fractions = mapPath(boxSpace, (p) => ({ x: (p.x - x) / width, y: (p.y - y) / height }));
   const round = (n: number) => Math.round(n * 10000) / 10000;
-  return { shape: "path", path: fractions, x: round(x + dx), y: round(y + dy), width: round(width), height: round(height) };
+  return { path: fractions, box: { x: round(x + dx), y: round(y + dy), width: round(width), height: round(height) } };
+};
+
+/** The patch that gives a shape layer `path` (label mm) as its outline. */
+export const shapePatch = (el: ShapeElement, path: VectorPath): Partial<ShapeElement> => {
+  const fit = fitBoxToPath(el, path);
+  return { shape: "path", path: fit.path, ...fit.box };
+};
+
+/** The patch that sets a type layer along `path` (label mm), keeping its anchor and direction. */
+export const typePatch = (el: TextElement, path: VectorPath): Partial<TextElement> => {
+  const fit = fitBoxToPath(el, path);
+  return { textPath: { ...el.textPath, path: fit.path }, ...fit.box };
 };
 
 /** The element patch for writing `path` (label mm) to an element target. */
@@ -119,6 +139,7 @@ export const elementPatch = (el: LabelElement, target: PathTarget, path: VectorP
   if (target.kind === "vmask") {
     return { vectorMask: { enabled: el.vectorMask?.enabled ?? true, path: toMaskFractions(el, path) } };
   }
+  if (target.kind === "type") return el.type === "text" && el.textPath ? (typePatch(el, path) as Partial<LabelElement>) : null;
   return null;
 };
 
@@ -142,7 +163,7 @@ export const nextShapeName = (design: LabelDesign) => {
 export interface PathEntry {
   target: PathTarget;
   name: string;
-  kind: "work" | "saved" | "shape" | "vmask";
+  kind: "work" | "saved" | "shape" | "vmask" | "type";
   path: VectorPath;
 }
 
@@ -151,6 +172,10 @@ export const pathEntries = (design: LabelDesign, selected: LabelElement | null):
   if (selected?.type === "shape") {
     const path = readTarget(design, { kind: "shape", id: selected.id });
     if (path) entries.push({ target: { kind: "shape", id: selected.id }, name: `${selected.name} Shape Path`, kind: "shape", path });
+  }
+  if (selected?.type === "text" && selected.textPath) {
+    const path = readTarget(design, { kind: "type", id: selected.id });
+    if (path) entries.push({ target: { kind: "type", id: selected.id }, name: `${selected.name} Type Path`, kind: "type", path });
   }
   if (selected?.vectorMask) {
     const path = readTarget(design, { kind: "vmask", id: selected.id });

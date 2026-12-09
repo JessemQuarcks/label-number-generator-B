@@ -11,6 +11,7 @@
  * safe to run in a worker.
  */
 import type { Rgba } from "./blend";
+import { reportProgress } from "../jobs/progress";
 
 export interface ContentAwareOptions {
   colorAdaptation: boolean;
@@ -250,8 +251,12 @@ export const contentAwareFill = ({ img, hole, source, options }: ContentAwareInp
   let field: Field | null = null;
   let prevW = 0;
 
+  // Each level has four times the pixels of the one above it: that is how the work divides.
+  const levelStart = (li: number) => 1 / 4 ** (li + 1);
   for (let li = levels.length - 1; li >= 0; li -= 1) {
     const L = levels[li];
+    const p0 = li === levels.length - 1 ? 0 : levelStart(li);
+    const p1 = li === 0 ? 1 : levelStart(li - 1);
     const { w, h, px } = L;
     const n = w * h;
     const targets = targetsOf(L, r);
@@ -452,6 +457,7 @@ export const contentAwareFill = ({ img, hole, source, options }: ContentAwareInp
         const y0 = forward ? 0 : h - 1;
         const x0 = forward ? 0 : w - 1;
         for (let y = y0; y >= 0 && y < h; y += step) {
+          reportProgress(p0 + ((p1 - p0) * (em * q.pm + it + Math.abs(y - y0) / h)) / (ems * q.pm));
           for (let x = x0; x >= 0 && x < w; x += step) {
             const i = y * w + x;
             if (!targets[i]) continue;

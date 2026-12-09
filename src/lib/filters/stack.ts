@@ -31,6 +31,7 @@ import { prepareVanishingPoint, vanishingPoint } from "./vanishingPointRender";
 import { puppetWarp } from "./puppetWarpEngine";
 import { perspectiveWarp } from "./perspectiveWarpRender";
 import type { StackEntry } from "./index";
+import { progressSpan } from "../jobs/progress";
 
 export interface FilterContext {
   /** The selection or filter mask the result will be shown through (Average measures only there). */
@@ -145,6 +146,15 @@ export const applyFilter = (img: Pixels, s: FilterSettings, pxScale = 1, ctx: Fi
   }
 };
 
+const fullMask = (img: Pixels, mask: Uint8ClampedArray | null) => (mask && mask.length === img.width * img.height ? mask : null);
+
+/** One filter of a stack, blended onto the picture it was applied to. Its progress fills its share of the stack's. */
+const stackStep = (cur: Pixels, f: StackEntry, i: number, n: number, pxScale: number, ctx: FilterContext): Pixels =>
+  progressSpan(i / n, (i + 1) / n, () => {
+    const out = applyFilter(cur, f.settings, pxScale, ctx);
+    return f.blendMode === "normal" && f.opacity >= 100 ? out : blendPixels(cur, out, f.blendMode, f.opacity, i + 1);
+  });
+
 /**
  * Apply filters bottom to top. Each result is blended onto the image it
  * was applied to with that filter's blending options; the filter mask then
@@ -158,12 +168,35 @@ export const applyFilterStack = (
   pad = 0
 ): Pixels => {
   let cur = img;
-  const ctx: FilterContext = { mask: mask && mask.length === img.width * img.height ? mask : null, pad };
+  const m = fullMask(img, mask);
+  const ctx: FilterContext = { mask: m, pad };
   stack.forEach((f, i) => {
-    const out = applyFilter(cur, f.settings, pxScale, ctx);
-    cur = f.blendMode === "normal" && f.opacity >= 100 ? out : blendPixels(cur, out, f.blendMode, f.opacity, i + 1);
+    cur = stackStep(cur, f, i, stack.length, pxScale, ctx);
   });
-  return mask && mask.length === img.width * img.height ? maskMix(img, cur, mask) : cur;
+  return m ? maskMix(img, cur, m) : cur;
+};
+
+/**
+ * The same, pausing before each filter: `between` may wait (so a worker can
+ * hear that the job was cancelled) and may throw to stop the stack there.
+ * The pixels are exactly `applyFilterStack`'s.
+ */
+export const applyFilterStackSteps = async (
+  img: Pixels,
+  stack: StackEntry[],
+  mask: Uint8ClampedArray | null,
+  pxScale: number,
+  pad: number,
+  between: () => Promise<void>
+): Promise<Pixels> => {
+  let cur = img;
+  const m = fullMask(img, mask);
+  const ctx: FilterContext = { mask: m, pad };
+  for (let i = 0; i < stack.length; i += 1) {
+    if (i > 0) await between();
+    cur = stackStep(cur, stack[i], i, stack.length, pxScale, ctx);
+  }
+  return m ? maskMix(img, cur, m) : cur;
 };
 
 /**

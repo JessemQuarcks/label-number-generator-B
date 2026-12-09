@@ -35,7 +35,10 @@ import type { MenuEntry } from "./components/Menu";
 import type { Pixels } from "./lib/filters";
 import { defaultSettings, filterDef, filterLabel, newSeed } from "./lib/filters";
 import type { FilterTarget } from "./lib/filterOps";
-import { PREVIEW_SIZE, backdropAvailable, backdropPixels, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer, selectionOnPixels } from "./lib/filterOps";
+import { PREVIEW_SIZE, backdropAvailable, backdropPixels, filterLayerPixels, filterMaskFromSelection, filterTarget, newSmartFilter, pxScaleOf, rasterizeLayer, releaseLayerPixels, selectionOnPixels } from "./lib/filterOps";
+import { isCancelled } from "./lib/jobs";
+import { startActivity, withActivity } from "./lib/jobs/activity";
+import { decodePixels } from "./lib/jobs/render";
 import { fitPixels } from "./lib/filters/blur";
 import { BlurGallery, CameraRaw, ConvertForFilterDialog, FilterDialog, FilterGallery, Liquify, PerspectiveWarp, PuppetWarp, SmartFilterBlendingDialog, VanishingPoint } from "./components/lazy";
 import type { CameraRawAi } from "./lib/filters/cameraRaw";
@@ -59,7 +62,7 @@ import {
   withFilters,
 } from "./lib/smartObjects";
 import { renderSize, smartContentPixels } from "./lib/smartRender";
-import { decodeToGray, decodeToRgba } from "./lib/selection/pixels";
+import { decodeToGray } from "./lib/selection/pixels";
 import { invertPixels, maskFromPixels, solidMask } from "./lib/masks";
 import { isAdjustmentLayer } from "./lib/adjustments";
 import { measureImage, readImageFile } from "./lib/imageFiles";
@@ -202,6 +205,9 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
   const replaceTarget = useRef<string | null>(null);
 
   const elementById = (id: string) => design.elements.find((e) => e.id === id) ?? null;
+  /** The design as it is now, for work that finishes later (a filter takes a while, and the editor stays usable meanwhile). */
+  const designRef = useRef(design);
+  designRef.current = design;
   const smartById = (id: string): SmartObjectElement | null => {
     const el = elementById(id);
     return isSmartObject(el) ? el : null;
@@ -236,10 +242,20 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     if (target === "pixels" && (el.type === "raster" || el.type === "image")) {
       setBusy(true);
       try {
-        const patch = await filterLayerPixels(el, s, selection);
+        // In a worker, with its progress (and Cancel) in the indicator: the editor stays usable while it runs.
+        const patch = await withActivity(filterLabel(s), el.name, (io) => filterLayerPixels(el, s, selection, io));
         if (!patch) return notify("error", "Couldn't read this layer's pixels in this browser.");
+        // The layer may have been edited, moved or deleted meanwhile: the result is of a picture that is no longer there.
+        const now = designRef.current.elements.find((e) => e.id === el.id);
+        if (!now || (now.type !== "raster" && now.type !== "image") || now.src !== el.src || now.x !== el.x || now.y !== el.y || now.width !== el.width || now.height !== el.height) {
+          return notify("info", `"${el.name}" changed while ${filterLabel(s)} was running, so the filter was not applied.`);
+        }
         designs.patchElement(el.id, patch as Partial<LabelElement>, filterLabel(s));
+      } catch (error) {
+        if (isCancelled(error)) notify("info", `${filterLabel(s)} cancelled — "${el.name}" is as it was.`);
+        else notify("error", `${filterLabel(s)} failed: ${error instanceof Error ? error.message : "unknown error"}`);
       } finally {
+        releaseLayerPixels();
         setBusy(false);
       }
     }
@@ -426,8 +442,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       if (isSmartObject(el)) {
         px = await smartContentPixels(el, design, number);
         pxScale = renderSize(el).pxScale;
-      } else if (el.type === "raster" && el.src) px = await decodeToRgba(el.src, el.pxWidth, el.pxHeight);
-      else if (el.type === "image" && el.src) px = await decodeToRgba(el.src);
+      } else if (el.type === "raster" && el.src) px = await decodePixels(el.src, el.pxWidth, el.pxHeight);
+      else if (el.type === "image" && el.src) px = await decodePixels(el.src);
       if (px && (el.type === "raster" || el.type === "image")) pxScale = pxScaleOf(el, px.width);
       if (!live) return;
       if (!px) return setSample(null);
@@ -500,10 +516,17 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     const el = elementById(session.id);
     if (!el || (el.type !== "raster" && el.type !== "image")) return;
     let live = true;
+    // A preview of settings the sliders have left is work nobody will see: it is cancelled when they change.
+    const stop = new AbortController();
     // One preview at a time: while one runs, only the newest settings wait for it.
     const start = () => {
       if (!live) return;
-      const job = filterLayerPixels(el, session.draft, selection).then(
+      const draft = session.draft;
+      const job = withActivity(`${filterLabel(draft)} preview`, el.name, ({ signal, onProgress }) => {
+        // Cancel in the indicator stops this preview too.
+        signal.addEventListener("abort", () => stop.abort(), { once: true });
+        return filterLayerPixels(el, draft, selection, { signal: stop.signal, onProgress, priority: "interactive" });
+      }).then(
         (patch) => {
           if (live && patch) setPixelPreview({ id: el.id, patch: patch as Partial<LabelElement> });
         },
@@ -520,10 +543,16 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     }, 150);
     return () => {
       live = false;
+      stop.abort();
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id, session?.draft, session?.preview, session?.target]);
+
+  // The layer's decoded pixels are kept between previews; a closed dialog has no more use for them.
+  useEffect(() => {
+    if (!sessionKey) releaseLayerPixels();
+  }, [sessionKey]);
 
   /** A filter mask for the filter being added, if it is being added with a selection. */
   const previewMask = useMemo<LayerMask | null>(() => {
@@ -671,6 +700,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     if (el.type === "image" || el.type === "raster") return notify("info", `"${el.name}" is already pixels.`);
     if (isAdjustmentLayer(el)) return notify("info", "Adjustment layers have no pixels of their own to rasterize.");
     setBusy(true);
+    const activity = startActivity("Rasterize", { detail: el.name });
     try {
       const raster = await rasterizeLayer(el, design, number);
       if (!raster) {
@@ -681,6 +711,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       notify("info", `Rasterized "${el.name}" into a pixel layer.`);
       return raster;
     } finally {
+      activity.end();
       setBusy(false);
     }
   };

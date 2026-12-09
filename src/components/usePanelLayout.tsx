@@ -1,7 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Box, DockSide, PanelDrop, PanelGeometry, PanelId, PanelPrefs, WorkspacePrefs } from "../lib/workspace";
-import { FLOAT_MAX_WIDTH, FLOAT_MIN_WIDTH, PANEL_TITLES, collapseDock, compactLayout, compactSides, expandDock, panelDropAt, placePanel, snapFloat } from "../lib/workspace";
+import {
+  FLOAT_MAX_WIDTH,
+  FLOAT_MIN_WIDTH,
+  PANEL_TITLES,
+  activeTab,
+  collapseDock,
+  compactLayout,
+  compactSides,
+  expandDock,
+  groupKey,
+  groupOf,
+  panelDropAt,
+  patchGroup,
+  placeGroup,
+  placePanel,
+  resolveGroups,
+  separateTab,
+  snapFloat,
+} from "../lib/workspace";
 import { Dock, FloatingPanel, PanelHeader } from "./Dock";
 import type { PanelChrome } from "./Dock";
 import { Icon } from "./icons";
@@ -17,6 +35,8 @@ const PANEL_ICONS: Record<PanelId, IconName> = {
   ai: "sparkle",
   paths: "paths",
   history: "history",
+  character: "character",
+  navigator: "navigator",
 };
 
 const boxOf = (el: Element): Box => {
@@ -45,11 +65,20 @@ const measure = (): PanelGeometry => {
       area.right = Math.max(area.right, box.right);
     }
   }
+  // Title bars another panel can be dropped on, to stack with it as a tab.
+  geo.headers = Array.from(document.querySelectorAll("[data-panel-header]")).map((el) => ({
+    id: el.getAttribute("data-panel-header") as PanelId,
+    members: (el.getAttribute("data-panel-members") ?? "").split(",").filter(Boolean) as PanelId[],
+    box: boxOf(el),
+    tabs: Array.from(el.querySelectorAll("[data-tab]")).map((t) => ({ id: t.getAttribute("data-tab") as PanelId, box: boxOf(t) })),
+  }));
   return geo;
 };
 
 interface PanelDrag {
   id: PanelId;
+  /** The whole tab group is moving (dragged by its title bar), not just this panel (dragged by its tab). */
+  group: boolean;
   x: number;
   y: number;
   width: number;
@@ -61,15 +90,16 @@ interface PanelDrag {
  * Dragging a panel by its title bar. Nothing moves until the pointer has
  * travelled a few px, so a plain click on the title still folds the panel.
  */
-const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop) => void) => {
+const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop, group: boolean) => void) => {
   const [drag, setDrag] = useState<PanelDrag | null>(null);
   const latest = useRef<PanelDrag | null>(null);
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
 
   const begin = useCallback(
-    (id: PanelId, event: React.PointerEvent, from?: HTMLElement | null) => {
+    (id: PanelId, event: React.PointerEvent, from?: HTMLElement | null, group = false) => {
       if (event.button !== 0) return;
+      const moving = group ? groupOf(ws, id) : [id];
       stop.current?.();
       const prefs = ws.panels[id];
       const rect = from?.getBoundingClientRect();
@@ -89,7 +119,7 @@ const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop)
         let x = e.clientX - offX;
         let y = Math.max(0, e.clientY - offY);
         const geo = measure();
-        const hit = panelDropAt(e.clientX, e.clientY, geo, id);
+        const hit = panelDropAt(e.clientX, e.clientY, geo, moving);
         if (!hit) {
           // Floating: cling to the editor's edges and to other floating panels.
           const self = document.querySelector(`[data-floating-panel="${id}"]`);
@@ -101,7 +131,7 @@ const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop)
           x = snapped.x;
           y = Math.max(0, snapped.y);
         }
-        latest.current = { id, x, y, width, drop: hit?.drop ?? null, line: hit?.line ?? null };
+        latest.current = { id, group, x, y, width, drop: hit?.drop ?? null, line: hit?.line ?? null };
         setDrag(latest.current);
       };
       const finish = (apply: boolean) => {
@@ -122,7 +152,7 @@ const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop)
         };
         window.addEventListener("click", swallow, { capture: true, once: true });
         window.setTimeout(() => window.removeEventListener("click", swallow, true), 0);
-        if (apply && d) commit(id, d.drop ?? { kind: "float", x: d.x, y: d.y, width: d.width });
+        if (apply && d) commit(id, d.drop ?? { kind: "float", x: d.x, y: d.y, width: d.width }, group);
       };
       const up = () => finish(true);
       const cancel = () => finish(false);
@@ -137,7 +167,7 @@ const usePanelDrag = (ws: WorkspacePrefs, commit: (id: PanelId, drop: PanelDrop)
       window.addEventListener("keydown", key, true);
       stop.current = () => finish(false);
     },
-    [ws.panels, commit]
+    [ws, commit]
   );
 
   return { drag, begin };
@@ -160,6 +190,15 @@ export interface PanelLayoutActions {
   patchPanel: (id: PanelId, patch: Partial<PanelPrefs>) => void;
   movePanel: (id: PanelId, direction: -1 | 1) => void;
   dropPanel: (id: PanelId, drop: PanelDrop) => void;
+  /** Move a panel's whole tab group. */
+  dropGroup: (id: PanelId, drop: PanelDrop) => void;
+}
+
+/** Panels drawn as one: a tab group (or a panel alone), with the tab in front. */
+interface Unit {
+  key: string;
+  members: PanelId[];
+  active: PanelId;
 }
 
 /**
@@ -169,21 +208,28 @@ export interface PanelLayoutActions {
 export const usePanelLayout = (
   stored: WorkspacePrefs,
   body: (id: PanelId) => PanelChrome,
-  { update, patchPanel, movePanel, dropPanel }: PanelLayoutActions
+  { update, patchPanel, movePanel, dropPanel, dropGroup }: PanelLayoutActions
 ): { left: ReactNode; right: ReactNode; floating: ReactNode; compact: DockSide[] } => {
-  const { drag, begin } = usePanelDrag(stored, dropPanel);
-  /** Floating panels, back to front. */
-  const [stack, setStack] = useState<PanelId[]>([]);
+  const commit = useCallback(
+    (id: PanelId, drop: PanelDrop, group: boolean) => (group ? dropGroup(id, drop) : dropPanel(id, drop)),
+    [dropGroup, dropPanel]
+  );
+  const { drag, begin } = usePanelDrag(stored, commit);
+  /** Floating panels (by tab group), back to front. */
+  const [stack, setStack] = useState<string[]>([]);
   const windowWidth = useWindowWidth();
 
-  // While a panel is dragged it is drawn floating under the pointer.
-  const placed = drag ? placePanel(stored, drag.id, { kind: "float", x: drag.x, y: drag.y, width: drag.width }) : stored;
+  // While a panel (or a tab group) is dragged it is drawn floating under the pointer.
+  const lifted = drag ? (drag.group ? placeGroup : placePanel)(stored, drag.id, { kind: "float", x: drag.x, y: drag.y, width: drag.width }) : stored;
+  // Tab groups sit where their first open member does.
+  const placed = resolveGroups(lifted);
   // A window too narrow for its docks shows them as icons; the stored layout is untouched.
   const compact = compactSides(placed, windowWidth);
   const ws = compactLayout(placed, compact);
 
   // A panel flown out of a folded dock is docked again once there is room: forget the flyout.
-  const staleFlyout = !!stored.flyout && stored.panels[stored.flyout].placement !== "icon" && !compact.includes(stored.panels[stored.flyout].dock);
+  const flown = stored.flyout ? resolveGroups(stored).panels[stored.flyout] : null;
+  const staleFlyout = !!flown && flown.placement !== "icon" && !compact.includes(flown.dock);
   useEffect(() => {
     if (staleFlyout) update(() => ({ flyout: null }));
   }, [staleFlyout, update]);
@@ -196,15 +242,39 @@ export const usePanelLayout = (
       return p.visible && p.placement === placement && (!side || p.dock === side);
     });
 
-  const menuFor = (id: PanelId, where: "dock" | "float" | "flyout", siblings: PanelId[]): MenuEntry[] => {
+  /** Panels in tab groups, in the order the groups first appear. */
+  const unitsOf = (ids: PanelId[]): Unit[] => {
+    const out: Unit[] = [];
+    for (const id of ids) {
+      const key = groupKey(ws, id);
+      const unit = out.find((u) => u.key === key);
+      if (unit) unit.members.push(id);
+      else out.push({ key, members: [id], active: id });
+    }
+    for (const u of out) u.active = u.members.length > 1 ? activeTab(ws, u.members[0]) : u.members[0];
+    return out;
+  };
+
+  // Folding, closing a whole group and the like change every tab at once.
+  const groupPatch = (id: PanelId, patch: Partial<PanelPrefs>) => update((p) => patchGroup(p, id, patch));
+  const showTab = (id: PanelId) =>
+    update((p) => {
+      const next = patchGroup(p, id, { collapsed: false });
+      return { panels: next.panels, activeTabs: { ...p.activeTabs, [groupKey(p, id)]: id } };
+    });
+
+  const menuFor = (unit: Unit, where: "dock" | "float" | "flyout", siblings: Unit[]): MenuEntry[] => {
+    const id = unit.active;
     const p = ws.panels[id];
-    const at = siblings.indexOf(id);
+    const tabbed = unit.members.length > 1;
+    const at = siblings.findIndex((u) => u.key === unit.key);
+    // Moves from the menu take the whole tab group along, as a drag of its title bar does.
     const dockOn = (side: DockSide): MenuEntry => ({
       label: `Dock on the ${side}`,
-      onSelect: () => dropPanel(id, { kind: "dock", side }),
+      onSelect: () => dropGroup(id, { kind: "dock", side }),
     });
     return [
-      ...(where === "flyout" ? [] : [{ label: p.collapsed ? "Expand" : "Collapse", onSelect: () => patchPanel(id, { collapsed: !p.collapsed }) }]),
+      ...(where === "flyout" ? [] : [{ label: p.collapsed ? "Expand" : "Collapse", onSelect: () => groupPatch(id, { collapsed: !p.collapsed }) }]),
       ...(where === "dock"
         ? [
             { label: "Move up", onSelect: () => movePanel(id, -1), disabled: at <= 0 },
@@ -212,15 +282,41 @@ export const usePanelLayout = (
             dockOn(p.dock === "left" ? "right" : "left"),
           ]
         : [dockOn("left"), dockOn("right")]),
-      ...(where === "float" ? [] : [{ label: "Float", onSelect: () => dropPanel(id, { kind: "float", x: p.float.x, y: p.float.y }) }]),
-      ...(where === "flyout" ? [] : [{ label: "Collapse to icon", onSelect: () => dropPanel(id, { kind: "icon", side: p.dock }) }]),
+      ...(where === "float" ? [] : [{ label: "Float", onSelect: () => dropGroup(id, { kind: "float", x: p.float.x, y: p.float.y }) }]),
+      ...(where === "flyout" ? [] : [{ label: "Collapse to icon", onSelect: () => dropGroup(id, { kind: "icon", side: p.dock }) }]),
+      ...(tabbed ? [{ label: `Separate ${PANEL_TITLES[id]} from tabs`, onSelect: () => update((q) => separateTab(q, id)) }] : []),
       { kind: "separator" },
-      { label: "Close panel", onSelect: () => patchPanel(id, { visible: false }) },
+      { label: tabbed ? `Close ${PANEL_TITLES[id]}` : "Close panel", onSelect: () => patchPanel(id, { visible: false }) },
+      ...(tabbed ? [{ label: "Close tab group", onSelect: () => groupPatch(id, { visible: false }) }] : []),
     ];
   };
 
+  /** A tab group's (or a lone panel's) title bar. */
+  const headerFor = (unit: Unit, panel: PanelChrome, where: "dock" | "float", siblings: Unit[], menuAlign: "left" | "right") => {
+    const title = PANEL_TITLES[unit.active];
+    return (
+      <PanelHeader
+        panel={panel}
+        expanded={!panel.collapsed}
+        rounded={where === "float"}
+        toggleLabel={`${panel.collapsed ? "Expand" : "Collapse"} ${title} panel`}
+        onToggle={() => groupPatch(unit.active, { collapsed: !panel.collapsed })}
+        menu={menuFor(unit, where, siblings)}
+        menuAlign={menuAlign}
+        onClose={() => (unit.members.length > 1 ? groupPatch(unit.active, { visible: false }) : patchPanel(unit.active, { visible: false }))}
+        onGrab={(e, el) => begin(unit.active, e, el, true)}
+        tabs={unit.members.length > 1 ? unit.members.map((m) => ({ id: m, active: m === unit.active })) : undefined}
+        onTab={showTab}
+        onTabGrab={(m, e, el) => begin(m, e, el, false)}
+      />
+    );
+  };
+
+  /** The panel in front, folded as its group is. */
+  const chromeOf = (unit: Unit): PanelChrome => ({ ...body(unit.active), collapsed: ws.panels[unit.active].collapsed });
+
   const renderSide = (side: DockSide): ReactNode => {
-    const docked = shown("dock", side);
+    const docked = unitsOf(shown("dock", side));
     const icons = shown("icon", side);
     const flyout = ws.flyout && icons.includes(ws.flyout) ? ws.flyout : null;
 
@@ -230,32 +326,29 @@ export const usePanelLayout = (
         side={side}
         width={ws.dockWidth[side]}
         onResize={(width) => update((p) => ({ dockWidth: { ...p.dockWidth, [side]: width } }))}
-        onCollapse={() => update((p) => collapseDock(p, side))}
+        onCollapse={() => update((p) => collapseDock(resolveGroups(p), side))}
       >
-        {docked.map((id) => {
-          const panel = body(id);
-          const title = PANEL_TITLES[id];
+        {docked.map((unit) => {
+          const panel = chromeOf(unit);
+          const title = PANEL_TITLES[unit.active];
           return (
             <section
-              key={id}
+              key={unit.key}
               aria-label={`${title} panel`}
-              data-panel={id}
-              data-dock-panel={id}
+              data-panel={unit.active}
+              // The group's place in the column is its first member's.
+              data-dock-panel={unit.members[0]}
+              data-tab-group={unit.members.length > 1 ? unit.members.join(",") : undefined}
               // shrink-0: panels keep their natural height and the dock scrolls,
               // rather than squashing one panel on top of the next.
               className="flex shrink-0 flex-col border-b border-[var(--border)]"
             >
-              <PanelHeader
-                panel={panel}
-                expanded={!panel.collapsed}
-                toggleLabel={`${panel.collapsed ? "Expand" : "Collapse"} ${title} panel`}
-                onToggle={() => patchPanel(id, { collapsed: !panel.collapsed })}
-                menu={menuFor(id, "dock", docked)}
-                menuAlign={side}
-                onClose={() => patchPanel(id, { visible: false })}
-                onGrab={(e, el) => begin(id, e, el)}
-              />
-              {!panel.collapsed && <div className="flex flex-col">{panel.content}</div>}
+              {headerFor(unit, panel, "dock", docked, side)}
+              {!panel.collapsed && (
+                <div className="flex flex-col" role={unit.members.length > 1 ? "tabpanel" : undefined} aria-label={unit.members.length > 1 ? title : undefined}>
+                  {panel.content}
+                </div>
+              )}
             </section>
           );
         })}
@@ -285,7 +378,7 @@ export const usePanelLayout = (
               type="button"
               aria-label={`Expand ${side} panel icons into a dock`}
               title="Expand panels"
-              onClick={() => update((p) => expandDock(p, side))}
+              onClick={() => update((p) => expandDock(resolveGroups(p), side))}
               className="flex h-4 w-7 items-center justify-center rounded-[3px] text-[var(--text-faint)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
             >
               <span className={side === "left" ? "" : "rotate-180"}>
@@ -293,8 +386,10 @@ export const usePanelLayout = (
               </span>
             </button>
           )}
-          {icons.map((id) => {
+          {icons.map((id, i) => {
             const open = flyout === id;
+            // Tabs of one group sit together; a gap marks where the next group starts.
+            const newGroup = i > 0 && groupKey(ws, icons[i - 1]) !== groupKey(ws, id);
             return (
               <button
                 key={id}
@@ -305,7 +400,7 @@ export const usePanelLayout = (
                 title={`${PANEL_TITLES[id]} · click to ${open ? "hide" : "show"} · drag out to float or dock`}
                 onClick={() => update(() => ({ flyout: open ? null : id }))}
                 onPointerDown={(e) => begin(id, e, null)}
-                className={`flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors ${
+                className={`flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors ${newGroup ? "mt-1.5" : ""} ${
                   open
                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "text-[var(--text-dim)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
@@ -320,6 +415,7 @@ export const usePanelLayout = (
           (() => {
             const panel = { ...body(flyout), collapsed: false };
             const title = PANEL_TITLES[flyout];
+            const unit: Unit = { key: flyout, members: [flyout], active: flyout };
             return (
               <section
                 aria-label={`${title} panel`}
@@ -333,9 +429,10 @@ export const usePanelLayout = (
                   panel={panel}
                   expanded
                   rounded
+                  dropTarget={false}
                   toggleLabel={`Hide ${title} panel`}
                   onToggle={() => update(() => ({ flyout: null }))}
-                  menu={menuFor(flyout, "flyout", icons)}
+                  menu={menuFor(unit, "flyout", [])}
                   menuAlign={side}
                   onClose={() => patchPanel(flyout, { visible: false })}
                   onGrab={(e, el) => begin(flyout, e, el)}
@@ -351,43 +448,30 @@ export const usePanelLayout = (
     return side === "left" ? [dock, strip] : [strip, dock];
   };
 
-  const floats = shown("float");
-  const ordered = [...floats].sort((a, b) => stack.indexOf(a) - stack.indexOf(b));
+  const floats = unitsOf(shown("float"));
+  const ordered = [...floats].sort((a, b) => stack.indexOf(a.key) - stack.indexOf(b.key));
   const floating = (
     <>
-      {floats.map((id) => {
-        const panel = body(id);
-        const p = ws.panels[id];
-        const title = PANEL_TITLES[id];
+      {floats.map((unit) => {
+        const panel = chromeOf(unit);
+        const p = ws.panels[unit.active];
         return (
           <FloatingPanel
-            key={id}
+            key={unit.key}
             panel={panel}
             prefs={p}
-            z={30 + ordered.indexOf(id)}
-            dragging={drag?.id === id}
-            onFront={() => setStack((s) => (s.at(-1) === id ? s : [...s.filter((x) => x !== id), id]))}
-            onResize={(width, height) => patchPanel(id, { float: { ...p.float, width, height } })}
-            header={
-              <PanelHeader
-                panel={panel}
-                expanded={!panel.collapsed}
-                rounded
-                toggleLabel={`${panel.collapsed ? "Expand" : "Collapse"} ${title} panel`}
-                onToggle={() => patchPanel(id, { collapsed: !panel.collapsed })}
-                menu={menuFor(id, "float", floats)}
-                menuAlign={p.float.x + p.float.width / 2 > window.innerWidth / 2 ? "right" : "left"}
-                onClose={() => patchPanel(id, { visible: false })}
-                onGrab={(e, el) => begin(id, e, el)}
-              />
-            }
+            z={30 + ordered.indexOf(unit)}
+            dragging={!!drag && (drag.group ? unit.members.includes(drag.id) : unit.members.length === 1 && drag.id === unit.active)}
+            onFront={() => setStack((s) => (s.at(-1) === unit.key ? s : [...s.filter((x) => x !== unit.key), unit.key]))}
+            onResize={(width, height) => groupPatch(unit.active, { float: { ...p.float, width, height } })}
+            header={headerFor(unit, panel, "float", floats, p.float.x + p.float.width / 2 > window.innerWidth / 2 ? "right" : "left")}
           />
         );
       })}
       {drag?.line && (
         <div
           aria-hidden="true"
-          className="panel-drop-line"
+          className={`panel-drop-line ${drag.drop?.kind === "tab" ? "panel-drop-tab" : ""}`}
           style={{
             left: drag.line.left,
             top: drag.line.top,

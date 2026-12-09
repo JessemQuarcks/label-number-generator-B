@@ -14,6 +14,7 @@
 import type { DisplaceMapImage, DisplaceMapMode, DisplacePreset, DistortEdge, PolarMode, RippleSize, SpherizeMode, WaveType, ZigZagStyle } from "../../types";
 import type { Pixels } from "./noise";
 import { prng } from "./noise";
+import { reportProgress } from "../jobs/progress";
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const mod = (v: number, n: number) => ((v % n) + n) % n;
@@ -55,6 +56,7 @@ const remap = (img: Pixels, pad: number, map: Mapper, edgeX: Edge, edgeY: Edge =
   const at = new Float64Array(2);
   const m = whole ? p : 0;
   for (let y = -m; y < h + m; y += 1) {
+    reportProgress((y + m) / (h + 2 * m));
     for (let x = -m; x < w + m; x += 1) {
       const o = ((y + p) * W + x + p) * 4;
       map(x + 0.5, y + 0.5, at);

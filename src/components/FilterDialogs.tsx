@@ -4,7 +4,7 @@ import type { BlendMode, DisplacePreset, DistortEdge, FilterSettings, ReduceNois
 import { Modal } from "./Dialogs";
 import { Button, ColorInput, inputClass, NumberInput, SegmentedControl, Select, Slider } from "./controls";
 import type { Pixels } from "../lib/filters";
-import { applyFilterStack } from "../lib/filters/stack";
+import { runFilters } from "../lib/filters/runner";
 import {
   BLUR_LIMITS,
   defaultSettings,
@@ -68,18 +68,32 @@ const PreviewSquare = ({
     const canvas = ref.current;
     if (!canvas || !sample) return;
     setBusy(true);
+    // In a worker, ahead of anything in the background — and dropped the moment the settings move on.
+    const stop = new AbortController();
     const timer = window.setTimeout(() => {
-      const ctx = context2d(canvas);
-      if (!ctx) return setBusy(false);
       const stack = [...(below ?? []), settings].map((s) => ({ settings: s, blendMode: "normal" as BlendMode, opacity: 100 }));
-      const out = applyFilterStack(sample, stack, null, scale);
-      const data = ctx.createImageData(out.width, out.height);
-      data.data.set(out.data);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.putImageData(data, 0, 0);
-      setBusy(false);
+      runFilters({ img: sample, stack, mask: null, pxScale: scale }, { priority: "interactive", signal: stop.signal }).then(
+        (out) => {
+          if (stop.signal.aborted) return;
+          const ctx = context2d(canvas);
+          if (ctx) {
+            const data = ctx.createImageData(out.width, out.height);
+            data.data.set(out.data);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.putImageData(data, 0, 0);
+          }
+          setBusy(false);
+        },
+        () => {
+          // Cancelled for newer settings (their run clears the note), or the filter failed: leave the last picture up.
+          if (!stop.signal.aborted) setBusy(false);
+        }
+      );
     }, 30);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      stop.abort();
+    };
   }, [sample, settings, below, scale]);
   return (
     <figure className="flex flex-col items-center gap-1">

@@ -14,6 +14,7 @@ import type { VanishingPointSettings, VpFloatOp, VpImage, VpOp, VpPasteOp, VpRec
 import type { Pixels } from "./noise";
 import type { Plane3, Pt, VpScene } from "./vpGeometry";
 import { buildScene, groupBounds, measureOf, project, refSize, surfaceScale } from "./vpGeometry";
+import { progressSpan } from "../jobs/progress";
 
 /* -------------------------------------------------------------------------
  * Pasted pictures
@@ -735,7 +736,9 @@ export const vanishingPoint = (img: Pixels, s: VanishingPointSettings, pxScale =
   if (!s.ops.length && !grids && !measures) return img;
   const out: Pixels = { width: img.width, height: img.height, data: new Uint8ClampedArray(img.data) };
   const t = vpTarget(out, s, pxScale, pad);
-  for (const op of s.ops) applyVpOp(t, op, s.images);
+  s.ops.forEach((op, i) => {
+    progressSpan(i / s.ops.length, (i + 1) / s.ops.length, () => applyVpOp(t, op, s.images));
+  });
   if (grids) drawVpGrids(t, s.gridSize);
   if (measures) drawVpMeasures(t, s);
   return out;

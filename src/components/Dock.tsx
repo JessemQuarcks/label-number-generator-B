@@ -9,9 +9,10 @@ import type { MenuEntry } from "./Menu";
 /**
  * Panels, the way Photoshop arranges them: each one sits in a dock column
  * beside the canvas, floats free over the editor, or is tucked away as an
- * icon in a narrow strip that flies it out on a click. Drag a panel by its
- * title bar to move it between the three; closed panels come back from the
- * Window menu. The pieces are here; `usePanelLayout` puts them together.
+ * icon in a narrow strip that flies it out on a click — alone, or stacked
+ * with others as tabs. Drag a panel by its title bar to move it between
+ * them; closed panels come back from the Window menu. The pieces are here;
+ * `usePanelLayout` puts them together.
  */
 
 export interface PanelChrome {
@@ -24,10 +25,21 @@ export interface PanelChrome {
   content: ReactNode;
 }
 
+/** A tab in a title bar: one of the panels stacked in a tab group. */
+export interface PanelTab {
+  id: PanelId;
+  active: boolean;
+}
+
 const headerButton =
   "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--text-faint)] opacity-60 transition hover:bg-[var(--surface-3)] hover:text-[var(--text)] hover:opacity-100 group-hover:opacity-100";
 
-/** A panel's title bar: drag it to move the panel, click the title to fold it. */
+/**
+ * A panel's title bar: drag it to move the panel, click the title to fold it.
+ * With `tabs` it is a tab group's: each tab shows its panel when clicked and
+ * moves just that panel when dragged; dragging the bar elsewhere moves them all.
+ * Another panel dropped on it joins it as a tab.
+ */
 export const PanelHeader = ({
   panel,
   expanded,
@@ -39,6 +51,10 @@ export const PanelHeader = ({
   onGrab,
   rounded,
   extra,
+  tabs,
+  onTab,
+  onTabGrab,
+  dropTarget = true,
 }: {
   panel: PanelChrome;
   expanded: boolean;
@@ -50,31 +66,98 @@ export const PanelHeader = ({
   onGrab: (event: React.PointerEvent, panelEl: HTMLElement | null) => void;
   rounded?: boolean;
   extra?: ReactNode;
+  /** The panels stacked here, two or more; absent for a panel on its own. */
+  tabs?: PanelTab[];
+  onTab?: (id: PanelId) => void;
+  onTabGrab?: (id: PanelId, event: React.PointerEvent, panelEl: HTMLElement | null) => void;
+  /** Can another panel be dropped here to join it as a tab? (Not a flown-out icon's.) */
+  dropTarget?: boolean;
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const title = PANEL_TITLES[panel.id];
+  const tabbed = !!tabs && tabs.length > 1;
+  const members = tabbed ? tabs.map((t) => t.id) : [panel.id];
   return (
     <header
       className={`panel-grab group flex h-8 shrink-0 items-center gap-1 bg-[var(--surface-2)] pl-1.5 pr-1 ${rounded ? "rounded-t-[var(--radius)]" : ""}`}
-      title="Drag to move this panel: float it, dock it at a side, or drop it on the icon strip"
+      title={
+        tabbed
+          ? "Drag here to move these tabs together · drag a tab to move just that panel"
+          : "Drag to move this panel: float it, dock it at a side, drop it on the icon strip or on another panel's title bar to stack them as tabs"
+      }
+      data-panel-header={dropTarget ? members[0] : undefined}
+      data-panel-members={dropTarget ? members.join(",") : undefined}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest("[data-no-grab]")) return;
         onGrab(e, (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-panel]"));
       }}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        aria-label={toggleLabel}
-        className="flex min-w-0 flex-1 cursor-[inherit] items-center gap-1.5 text-left"
-      >
-        <span aria-hidden="true" className={`text-[var(--text-faint)] transition-transform ${expanded ? "rotate-90" : ""}`}>
-          <Icon name="chevron" size={11} />
-        </span>
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{title}</span>
-        {panel.subtitle && <span className="truncate text-[11px] text-[var(--text-faint)]">· {panel.subtitle}</span>}
-      </button>
+      {tabbed ? (
+        <>
+          {/* Tabs can fill the whole bar: this always moves the group, whatever is left to grab. */}
+          <span
+            data-group-grip
+            aria-hidden="true"
+            title="Drag to move these tabs together"
+            className="flex h-6 w-3 shrink-0 items-center justify-center text-[var(--text-faint)] opacity-70 hover:text-[var(--text)] hover:opacity-100"
+          >
+            <Icon name="grip" size={12} />
+          </span>
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={expanded}
+            aria-label={toggleLabel}
+            className="flex h-6 w-4 shrink-0 cursor-[inherit] items-center justify-center text-[var(--text-faint)]"
+          >
+            <span aria-hidden="true" className={`transition-transform ${expanded ? "rotate-90" : ""}`}>
+              <Icon name="chevron" size={11} />
+            </span>
+          </button>
+          <div role="tablist" aria-label="Stacked panels" className="flex min-w-0 flex-1 items-end gap-0.5 self-stretch overflow-hidden pt-1">
+            {tabs.map((t) => {
+              const name = PANEL_TITLES[t.id];
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  data-no-grab
+                  data-tab={t.id}
+                  aria-selected={t.active}
+                  title={`${name} · click to show${t.active ? " or fold" : ""} · drag to move just this panel`}
+                  onPointerDown={(e) => onTabGrab?.(t.id, e, (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-panel]"))}
+                  onClick={() => (t.active ? onToggle() : onTab?.(t.id))}
+                  // The tab in front keeps its whole name; the others give up room first.
+                  className={`panel-grab truncate rounded-t-[5px] px-2 pb-1 pt-0.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] ${
+                    t.active ? "shrink-0" : "min-w-[2.75rem] shrink"
+                  } ${
+                    t.active && expanded
+                      ? "bg-[var(--surface)] text-[var(--text)]"
+                      : "text-[var(--text-faint)] hover:bg-[var(--surface-3)] hover:text-[var(--text-dim)]"
+                  }`}
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label={toggleLabel}
+          className="flex min-w-0 flex-1 cursor-[inherit] items-center gap-1.5 text-left"
+        >
+          <span aria-hidden="true" className={`text-[var(--text-faint)] transition-transform ${expanded ? "rotate-90" : ""}`}>
+            <Icon name="chevron" size={11} />
+          </span>
+          <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{title}</span>
+          {panel.subtitle && <span className="truncate text-[11px] text-[var(--text-faint)]">· {panel.subtitle}</span>}
+        </button>
+      )}
       {expanded && panel.actions && <span data-no-grab>{panel.actions}</span>}
       <div className="relative" data-no-grab>
         <button

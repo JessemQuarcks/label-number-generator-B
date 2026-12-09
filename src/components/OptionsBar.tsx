@@ -14,6 +14,8 @@ import type { ToolId } from "../lib/tools";
 import { toolById } from "../lib/tools";
 import type { MoveToolPrefs, OptionsBarOverflow, SelectToolDefaults, ToolDefaults } from "../lib/workspace";
 import { OverflowStrip } from "./OverflowStrip";
+import ZoomField from "./ZoomField";
+import { ZOOM_PRESETS } from "../lib/zoom";
 import TransformOptions from "./TransformOptions";
 import type { TransformOptionsProps } from "./TransformOptions";
 import type { SelectionMode } from "../lib/selection/mask";
@@ -40,6 +42,7 @@ import type { BrushSettings } from "../lib/brush";
 import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_PRESETS } from "../lib/brush";
 import { MenuList } from "./Menu";
 import PathOptions from "./PathOptions";
+import { CloneOptions, HealOptions } from "./RetouchOptions";
 import type { PathOptionsProps } from "./PathOptions";
 import type { FillSettings } from "../lib/fill/settings";
 import { FILL_BLEND_MODES, PATTERN_SCRIPTS } from "../lib/fill/settings";
@@ -65,6 +68,8 @@ export interface OptionsBarProps {
     onFit: () => void;
     onActual: () => void;
     onStep: (direction: 1 | -1) => void;
+    /** Zoom to an exact scale (1 = 100%). */
+    onZoom: (scale: number) => void;
   };
   crop: {
     session: CropSession | null;
@@ -83,6 +88,8 @@ export interface OptionsBarProps {
   /** While Free Transform runs, the bar shows its options instead. */
   transform: TransformOptionsProps | null;
   onShowBrushPanel: () => void;
+  /** Open the Character panel (character and paragraph settings). */
+  onShowCharacterPanel: () => void;
   select: {
     hasSelection: boolean;
     busy: string | null;
@@ -153,8 +160,16 @@ const Target = ({ name }: { name: string | null }) => (
   </span>
 );
 
-const MoreButton = ({ onClick, label = "More…" }: { onClick: () => void; label?: string }) => (
-  <Button variant="ghost" onClick={onClick} title="Open every setting in the Properties panel">
+const MoreButton = ({
+  onClick,
+  label = "More…",
+  title = "Open every setting in the Properties panel",
+}: {
+  onClick: () => void;
+  label?: string;
+  title?: string;
+}) => (
+  <Button variant="ghost" onClick={onClick} title={title}>
     <Icon name="sliders" size={12} /> {label}
   </Button>
 );
@@ -181,6 +196,7 @@ const OptionsBar = ({
   onFreeTransform,
   transform,
   onShowBrushPanel,
+  onShowCharacterPanel,
   select,
   paths,
   fill,
@@ -325,18 +341,33 @@ const OptionsBar = ({
             <ToolButton size="sm" title="Zoom out (−)" onClick={() => zoom.onStep(-1)}>
               <Icon name="zoomOut" />
             </ToolButton>
-            <span className="min-w-[3rem] text-center text-[11px] tabular-nums text-[var(--text-dim)]">
-              {Math.round(zoom.scale * 100)}%
-            </span>
+            <ZoomField
+              scale={zoom.scale}
+              onZoom={zoom.onZoom}
+              onStep={zoom.onStep}
+              label="Zoom percentage"
+              className="!h-6 border-[var(--border)] bg-[var(--surface-2)]"
+            />
             <ToolButton size="sm" title="Zoom in (+)" onClick={() => zoom.onStep(1)}>
               <Icon name="zoom" />
             </ToolButton>
-            <Button variant={zoom.isFit ? "primary" : "default"} onClick={zoom.onFit} title="Fit on screen (0)">
-              Fit
+            <BarDivider />
+            <Button variant={zoom.isFit ? "primary" : "default"} onClick={zoom.onFit} title="Fit on screen (Ctrl+0)">
+              Fit screen
             </Button>
-            <Button onClick={zoom.onActual} title="Actual size (Ctrl+1)">
-              100%
-            </Button>
+            {ZOOM_PRESETS.map((pct) => {
+              const on = !zoom.isFit && Math.round(zoom.scale * 100) === pct;
+              return (
+                <Button
+                  key={pct}
+                  variant={on ? "primary" : "default"}
+                  onClick={pct === 100 ? zoom.onActual : () => zoom.onZoom(pct / 100)}
+                  title={pct === 100 ? "Actual size (Ctrl+1)" : `Zoom to ${pct}%`}
+                >
+                  {pct}%
+                </Button>
+              );
+            })}
           </>
         );
       }
@@ -348,6 +379,7 @@ const OptionsBar = ({
           el
             ? onElementChange(el.id, { typography: { ...el.typography, ...patch } } as Partial<LabelElement>)
             : onToolDefaults("text", patch as Partial<ToolDefaults["text"]>);
+        // Tool defaults may leave the less-used settings unset.
         return (
           <>
             <Target name={el?.name ?? null} />
@@ -393,12 +425,12 @@ const OptionsBar = ({
                 <Icon name={b.icon} />
               </ToolButton>
             ))}
-            {el && (
-              <>
-                <BarDivider />
-                <MoreButton onClick={() => onOpenProperties("character")} />
-              </>
-            )}
+            <BarDivider />
+            <MoreButton
+              label="Character…"
+              title="Open the Character panel: spacing, styles, colour and paragraph settings"
+              onClick={onShowCharacterPanel}
+            />
           </>
         );
       }
@@ -591,7 +623,10 @@ const OptionsBar = ({
       }
 
       case "brush":
-      case "eraser": {
+      case "eraser":
+      case "clone-stamp":
+      case "spot-heal": {
+        const retouching = tool === "clone-stamp" || tool === "spot-heal";
         return (
           <>
             <span className="relative">
@@ -602,7 +637,7 @@ const OptionsBar = ({
                   style={{
                     width: 12,
                     height: 12 * (brush.roundness / 100),
-                    background: `radial-gradient(circle, ${tool === "eraser" ? "#888" : brush.color} ${brush.hardness * 0.7}%, transparent 72%)`,
+                    background: `radial-gradient(circle, ${tool === "brush" ? brush.color : "#888"} ${brush.hardness * 0.7}%, transparent 72%)`,
                   }}
                 />
                 Presets ▾
@@ -632,6 +667,17 @@ const OptionsBar = ({
                 onChange={(blendMode) => setBrush({ blendMode })}
               />
             )}
+            {tool === "spot-heal" && <HealOptions heal={toolDefaults.heal} onChange={(patch) => onToolDefaults("heal", patch)} />}
+            {tool === "clone-stamp" && (
+              <InlineSelect
+                label="Mode"
+                width="7rem"
+                value={toolDefaults.clone.mode}
+                options={BLEND_MODES}
+                onChange={(mode) => onToolDefaults("clone", { mode })}
+              />
+            )}
+            {tool === "spot-heal" && <BarDivider />}
             <InlineNumber label="Opacity" suffix="%" value={brush.opacity} min={1} max={100} integer onChange={(opacity) => setBrush({ opacity })} />
             <InlineNumber label="Flow" suffix="%" value={brush.flow} min={1} max={100} integer onChange={(flow) => setBrush({ flow })} />
             <ToolButton size="sm" title="Airbrush build-up" pressed={brush.airbrush} onClick={() => setBrush({ airbrush: !brush.airbrush })}>
@@ -647,8 +693,14 @@ const OptionsBar = ({
               <Icon name="brush" size={13} />
             </ToolButton>
             {tool === "brush" && <InlineColor label="Colour" value={brush.color} onChange={(color) => setBrush({ color })} />}
+            {tool === "clone-stamp" && (
+              <>
+                <BarDivider />
+                <CloneOptions clone={toolDefaults.clone} onChange={(patch) => onToolDefaults("clone", patch)} />
+              </>
+            )}
             <BarDivider />
-            <MoreButton label="Brush settings…" onClick={onShowBrushPanel} />
+            <MoreButton label={retouching ? "Brush tip…" : "Brush settings…"} onClick={onShowBrushPanel} />
           </>
         );
       }

@@ -69,6 +69,8 @@ export type IconName =
   | "fx"
   | "brush"
   | "eraser"
+  | "cloneStamp"
+  | "spotHeal"
   | "pixels"
   | "swap"
   | "ellipse"
@@ -111,12 +113,20 @@ export type IconName =
   | "directSelect"
   | "paths"
   | "history"
+  | "character"
+  | "navigator"
+  | "textLeft"
+  | "textCenter"
+  | "textRight"
+  | "textJustify"
+  | "typeOnPath"
   | "fillPath"
   | "strokePath"
   | "pathToSelection"
   | "selectionToPath"
   | "vectorMask"
   | "chevrons"
+  | "workspace"
   | "printer"
   | "float"
   | "resize";
@@ -176,6 +186,8 @@ const PATHS: Record<IconName, ReactNode> = {
   chevron: <path d="M6 4l4 4-4 4" />,
   // Collapse a dock to icons, or open it back out (points right; rotate for left).
   chevrons: <path d="M3.5 4l4 4-4 4 M8.5 4l4 4-4 4" />,
+  // A window: the canvas, and a dock of panels down its right side.
+  workspace: <path d="M2 3h12v10H2z M10 3v10 M10 6.5h4 M10 9.5h4" />,
   printer: <path d="M4.5 6V2.5h7V6 M4.5 11.5h-2V6h11v5.5h-2 M4.5 9.5h7v4h-7z" />,
   // A window lifted off its dock.
   float: <path d="M5.5 5.5V2.5h8v7h-3 M2.5 5.5h8v8h-8z" />,
@@ -230,6 +242,15 @@ const PATHS: Record<IconName, ReactNode> = {
     <path d="M13.5 2.5L7.2 8.8 M8.6 10.2l5-5.3-2.6-2.4-5.2 5.1z M7.2 8.8C5 8.3 3.6 9.6 3.4 11.4c-.2 1.3-.9 1.8-1.9 2.1 3 .9 5.6.3 6.6-1.4.5-.9.4-1.9-.1-2.6" />
   ),
   eraser: <path d="M6 13.5h7.5 M2.7 9.6l6.6-6.6a1 1 0 011.4 0l2.6 2.6a1 1 0 010 1.4L7.2 13.1a1 1 0 01-.7.4H5a1 1 0 01-.7-.3L2.7 11a1 1 0 010-1.4z M5.5 6.8l4 4" />,
+  cloneStamp: (
+    <path d="M8 1.8a2.1 2.1 0 110 4.2 2.1 2.1 0 010-4.2z M6.9 6v2.7 M9.1 6v2.7 M3.6 8.7h8.8a1 1 0 011 1v1.6H2.6V9.7a1 1 0 011-1z M3 13.8h10" />
+  ),
+  spotHeal: (
+    <>
+      <path d="M2.9 9.7l6.8-6.8a2.4 2.4 0 013.4 3.4l-6.8 6.8a2.4 2.4 0 01-3.4-3.4z M6.2 6.4l3.4 3.4" />
+      <path d="M7.5 7.6v.1 M8.4 8.5v.1 M2.2 2.2l.9.9 M2.2 4.6h1.2 M4.6 2.2v1.2" />
+    </>
+  ),
   pixels: (
     <>
       <rect x="2" y="2" width="12" height="12" rx="1" />
@@ -390,6 +411,18 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   pathSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" fill="currentColor" />,
   directSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" />,
+  character: <path d="M2.5 12.5L6 3.5l3.5 9 M3.8 9.5h4.4 M11.5 3.5v9 M10 3.5h3 M10 12.5h3" />,
+  navigator: (
+    <>
+      <rect x="2" y="3" width="12" height="10" rx="1" />
+      <rect x="5" y="5.5" width="5" height="4" />
+    </>
+  ),
+  textLeft: <path d="M2.5 3.5h11 M2.5 6.5h7 M2.5 9.5h11 M2.5 12.5h6" />,
+  textCenter: <path d="M2.5 3.5h11 M4.5 6.5h7 M2.5 9.5h11 M5 12.5h6" />,
+  textRight: <path d="M2.5 3.5h11 M6.5 6.5h7 M2.5 9.5h11 M7.5 12.5h6" />,
+  textJustify: <path d="M2.5 3.5h11 M2.5 6.5h11 M2.5 9.5h11 M2.5 12.5h11" />,
+  typeOnPath: <path d="M1.5 12.5c2-6 4.5-8 6.5-8s4.5 2 6.5 8 M6.6 8.2h2.8 M8 8.2v3.6" />,
   history: (
     <>
       <path d="M2.6 8A5.4 5.4 0 108 2.6c-1.9 0-3.5 1-4.5 2.4" />

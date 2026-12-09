@@ -38,7 +38,7 @@ describe("workspace preferences", () => {
   it("keeps every panel in the order list, even if the stored one is partial", () => {
     const ws = normalizeWorkspace({ panelOrder: ["print", "bogus"] });
     expect(ws.panelOrder[0]).toBe("print");
-    expect([...ws.panelOrder].sort()).toEqual(["ai", "brush", "fonts", "history", "layers", "paths", "print", "properties"]);
+    expect([...ws.panelOrder].sort()).toEqual(["ai", "brush", "character", "fonts", "history", "layers", "navigator", "paths", "print", "properties"]);
   });
 
   it("rejects tool defaults that are not plain colours or sane sizes", () => {

@@ -29,9 +29,12 @@ import type { CategoryId } from "../lib/properties";
 import { categoriesFor, kindOf } from "../lib/properties";
 import AlignControls from "./AlignControls";
 import type { AlignControlsProps } from "./AlignControls";
-import { FONT_OPTIONS, FONT_WEIGHTS } from "../lib/fonts";
+import { FONT_OPTIONS } from "../lib/fonts";
 import { fromMm, round, stepFor, toMm } from "../lib/units";
 import { isFamilyAvailable, splitStack } from "../lib/fontAvailability";
+import { isPathText, isPointText } from "../lib/textLayout";
+import { patchTypography as mergeTypography } from "../lib/typography";
+import { CharacterFields, ParagraphFields, PathTypeFields } from "./TypeFields";
 import { MAX_SIZE_MM } from "../lib/storage";
 import { linkedSize } from "../lib/geometry";
 import { isCropped } from "../lib/imageEdit";
@@ -136,127 +139,6 @@ const BorderEditor = ({
   </>
 );
 
-const CharacterFields = ({
-  typography,
-  fontOptions,
-  onChange,
-}: {
-  typography: Typography;
-  fontOptions: { label: string; value: string }[];
-  onChange: (patch: Partial<Typography>) => void;
-}) => (
-  <>
-    <Select
-      label="Font"
-      value={typography.fontFamily}
-      options={
-        fontOptions.some((o) => o.value === typography.fontFamily)
-          ? fontOptions
-          : [{ label: splitStack(typography.fontFamily)[0] ?? "Custom", value: typography.fontFamily }, ...fontOptions]
-      }
-      onChange={(fontFamily) => onChange({ fontFamily })}
-    />
-    <div className="grid grid-cols-2 gap-2">
-      <NumberInput
-        label="Size"
-        suffix="pt"
-        value={typography.fontSize}
-        min={0}
-        max={400}
-        step={0.5}
-        onChange={(fontSize) => onChange({ fontSize })}
-      />
-      <Select
-        label="Weight"
-        value={typography.fontWeight}
-        options={FONT_WEIGHTS}
-        onChange={(fontWeight) => onChange({ fontWeight })}
-      />
-    </div>
-    <ColorInput
-      label="Text colour"
-      value={typography.color}
-      onChange={(color) => onChange({ color })}
-    />
-    <div className="flex gap-5">
-      <Toggle
-        label="Italic"
-        checked={typography.italic}
-        onChange={(italic) => onChange({ italic })}
-      />
-      <Toggle
-        label="Underline"
-        checked={typography.underline}
-        onChange={(underline) => onChange({ underline })}
-      />
-    </div>
-    <Disclosure>
-      <NumberInput
-        label="Tracking"
-        suffix="pt"
-        value={typography.letterSpacing}
-        min={-50}
-        max={100}
-        step={0.1}
-        allowMin
-        onChange={(letterSpacing) => onChange({ letterSpacing })}
-      />
-      <Select
-        label="Capitalisation"
-        value={typography.textTransform}
-        options={[
-          { label: "As typed", value: "none" as const },
-          { label: "UPPERCASE", value: "uppercase" as const },
-          { label: "lowercase", value: "lowercase" as const },
-          { label: "Capitalise", value: "capitalize" as const },
-        ]}
-        onChange={(textTransform) => onChange({ textTransform })}
-      />
-    </Disclosure>
-  </>
-);
-
-const ParagraphFields = ({
-  typography,
-  onChange,
-}: {
-  typography: Typography;
-  onChange: (patch: Partial<Typography>) => void;
-}) => (
-  <>
-    <SegmentedControl
-      label="Align"
-      value={typography.align}
-      options={[
-        { label: "Left", value: "left" as const, title: "Align left" },
-        { label: "Centre", value: "center" as const, title: "Centre" },
-        { label: "Right", value: "right" as const, title: "Align right" },
-        { label: "Justify", value: "justify" as const, title: "Justify" },
-      ]}
-      onChange={(align) => onChange({ align })}
-    />
-    <SegmentedControl
-      label="Vertical align"
-      value={typography.verticalAlign}
-      options={[
-        { label: "Top", value: "top" as const },
-        { label: "Middle", value: "middle" as const },
-        { label: "Bottom", value: "bottom" as const },
-      ]}
-      onChange={(verticalAlign) => onChange({ verticalAlign })}
-    />
-    <NumberInput
-      label="Line height"
-      suffix="×"
-      value={typography.lineHeight}
-      min={0}
-      max={10}
-      step={0.05}
-      onChange={(lineHeight) => onChange({ lineHeight })}
-    />
-  </>
-);
-
 /* -------------------------------------------------------------------------
  * Panel
  * ---------------------------------------------------------------------- */
@@ -280,6 +162,8 @@ export interface PropertiesProps {
   onClearCrop: (id: string) => void;
   /** Bumped to focus the text content field, e.g. after placing new text. */
   focusContentNonce?: number;
+  /** Take a type-on-path layer off its path. */
+  onReleaseTextPath?: (id: string) => void;
   /** The selected group, when the primary selection is a group. */
   selectedGroup: LayerGroup | null;
   groupMemberCount: number;
@@ -345,6 +229,7 @@ const Properties = ({
   onStartCrop,
   onClearCrop,
   focusContentNonce,
+  onReleaseTextPath,
   selectedGroup,
   groupMemberCount,
   onGroupChange,
@@ -401,7 +286,7 @@ const Properties = ({
   const patchTypography = (patch: Partial<Typography>) => {
     if (!selected || (selected.type !== "text" && selected.type !== "number")) return;
     onElementChange(selected.id, {
-      typography: { ...selected.typography, ...patch },
+      typography: mergeTypography(selected.typography, patch),
     } as Partial<LabelElement>);
   };
 
@@ -645,7 +530,13 @@ const Properties = ({
         );
       }
       if (category === "paragraph") {
-        return <ParagraphFields typography={selected.typography} onChange={patchTypography} />;
+        return (
+          <ParagraphFields
+            typography={selected.typography}
+            mode={isPathText(selected) ? "path" : isPointText(selected) ? "point" : "paragraph"}
+            onChange={patchTypography}
+          />
+        );
       }
     }
 
@@ -658,6 +549,16 @@ const Properties = ({
             hint="Line breaks are preserved."
             onChange={(text) => onElementChange(selected.id, { text })}
           />
+          {selected.textPath ? (
+            <Group title="Type on path">
+              <PathTypeFields
+                textPath={selected.textPath}
+                align={selected.typography.align}
+                onChange={(patch) => onElementChange(selected.id, { textPath: { ...selected.textPath, ...patch } } as Partial<LabelElement>)}
+                onRelease={() => onReleaseTextPath?.(selected.id)}
+              />
+            </Group>
+          ) : (
           <SegmentedControl
             label="Text box"
             value={selected.textMode === "point" ? ("point" as const) : ("paragraph" as const)}
@@ -669,6 +570,7 @@ const Properties = ({
               onElementChange(selected.id, { textMode: mode === "point" ? "point" : undefined } as Partial<LabelElement>)
             }
           />
+          )}
         </div>
       );
     }

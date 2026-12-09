@@ -92,6 +92,12 @@ describe("selection tools", () => {
     await userEvent.keyboard("{Shift>}W{/Shift}");
     expect(toolButton("Magic wand")).toHaveAttribute("aria-pressed", "true");
 
+    // J is the healing slot: Spot Healing first, Shift+J cycles to Remove and back.
+    await userEvent.keyboard("j");
+    expect(toolButton("Spot healing brush")).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{Shift>}J{/Shift}");
+    expect(toolButton("Remove")).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("v");
     await userEvent.keyboard("j");
     expect(toolButton("Remove")).toHaveAttribute("aria-pressed", "true");
   });

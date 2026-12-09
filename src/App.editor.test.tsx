@@ -244,10 +244,10 @@ describe("categorised properties", () => {
     await userEvent.click(screen.getByRole("tab", { name: "Character" }));
     expect(screen.getByLabelText("Font")).toBeInTheDocument();
     expect(screen.queryByLabelText("Content")).toBeNull();
-    // Rarely used settings stay folded until asked for.
-    expect(screen.queryByText("Tracking")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "More options" }));
-    expect(screen.getByText("Tracking")).toBeInTheDocument();
+    // Every character setting is there without unfolding anything.
+    expect(screen.getByLabelText(/^Tracking/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Line height/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Strikethrough" })).toBeInTheDocument();
   });
 
   it("opens a category from the right-click menu", async () => {
@@ -419,7 +419,7 @@ describe("cropping and editing images", () => {
 describe("zoom", () => {
   const zoomReadout = () => {
     const footer = document.querySelector("footer") as HTMLElement;
-    return within(footer).getByText(/^\d+%$/).textContent;
+    return (within(footer).getByRole("textbox", { name: "Zoom" }) as HTMLInputElement).value;
   };
 
   it("zooms with Alt + scroll, and not with a plain scroll", async () => {

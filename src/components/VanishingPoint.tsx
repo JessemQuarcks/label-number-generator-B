@@ -301,12 +301,14 @@ export const VanishingPoint = ({ settings: initial, target, sample, sampleScale 
     if (!sample) return;
     let live2 = true;
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
-    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }).then(
+    const stop = new AbortController();
+    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, { priority: "interactive", signal: stop.signal }).then(
       (px) => live2 && setBase(px),
       () => live2 && setBase(sample)
     );
     return () => {
       live2 = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
 

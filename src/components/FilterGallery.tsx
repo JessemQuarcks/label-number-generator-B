@@ -146,6 +146,9 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
   const [showBrowser, setShowBrowser] = useState(true);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  /** How far along the render in the worker is, in whole percent — null until it says. */
+  const [progress, setProgress] = useState<number | null>(null);
+  const onProgress = useCallback((fraction: number) => setProgress(Math.round(fraction * 100)), []);
   const sel = s.effects.find((e) => e.id === selId) ?? s.effects.at(-1) ?? null;
   const [open, setOpen] = useState<Set<GalleryCategory>>(() => new Set([galleryFilterDef(sel?.filter ?? "coloredPencil").category]));
   /** Last settings per filter in this session, as Photoshop brings them back when you pick a filter again. */
@@ -259,11 +262,14 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
     setBases(null);
     if (!sample) return;
     let live = true;
+    // Ahead of background work in the worker pool, and dropped if the workspace closes first.
+    const stop = new AbortController();
+    const lane = { priority: "interactive" as const, signal: stop.signal };
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
     const small = fitPixels(sample, DRAFT_MAX);
     void Promise.all([
-      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }),
-      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }) : null,
+      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, lane),
+      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }, lane) : null,
     ]).then(
       ([full, draft]) => {
         if (!live) return;
@@ -273,6 +279,7 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
 
@@ -314,12 +321,18 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
       return;
     }
     let live = true;
+    // A render of settings that have since changed is work nobody will see: it is cancelled with them.
+    const stop = new AbortController();
     const settings = s;
     const render = (base: Base, full: boolean) => async () => {
       if (!live) return;
       setBusy(true);
+      setProgress(null);
       try {
-        const out = await runFilters({ img: base.px, stack: [{ settings, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale });
+        const out = await runFilters(
+          { img: base.px, stack: [{ settings, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale },
+          { priority: "interactive", signal: stop.signal, onProgress: full ? onProgress : undefined }
+        );
         // A draft never covers the full preview of the same settings.
         if (live && (full || shownFull.current !== settings)) {
           drawTo(afterRef.current, out);
@@ -336,9 +349,10 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
     const timer = window.setTimeout(() => schedule(render(bases.full, true)), hasDraft ? 260 : 30);
     return () => {
       live = false;
+      stop.abort();
       window.clearTimeout(timer);
     };
-  }, [bases, s, preview, schedule]);
+  }, [bases, s, preview, schedule, onProgress]);
 
   /* ---------- thumbnails ---------- */
 
@@ -366,6 +380,7 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
   useEffect(() => {
     if (!thumbBase) return;
     let live = true;
+    const stop = new AbortController();
     const todo = wanted.filter((id) => !thumbs.has(thumbKey(id)));
     if (!todo.length) return;
     const fg = s.foreground;
@@ -375,7 +390,8 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
         if (!live) return;
         const one: FilterGallerySettings = { kind: "filterGallery", effects: [{ ...newGalleryEffect(id), id: "thumb" }], foreground: fg, background: bg, seed: 7 };
         try {
-          const px = await runFilters({ img: thumbBase, stack: [{ settings: one, blendMode: "normal", opacity: 100 }], mask: null, pxScale: THUMB_SCALE });
+          // After the preview itself, before anything in the background.
+          const px = await runFilters({ img: thumbBase, stack: [{ settings: one, blendMode: "normal", opacity: 100 }], mask: null, pxScale: THUMB_SCALE }, { priority: "user", signal: stop.signal });
           if (!live) return;
           setThumbs((m) => new Map(m).set(`${id}|${fg}|${bg}`, px));
         } catch {
@@ -385,6 +401,7 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
     })();
     return () => {
       live = false;
+      stop.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thumbBase, wanted, s.foreground, s.background]);
@@ -584,7 +601,7 @@ export const FilterGallery = ({ settings: initial, target, sample, sampleScale =
             )}
           </div>
           <div className="pointer-events-none sticky bottom-2 left-3 self-end text-[10.5px] text-[var(--text-faint)]">
-            {sample && !bases ? "Preparing the layer…" : busy ? "Rendering…" : preview ? "" : "Preview off"}
+            {sample && !bases ? "Preparing the layer…" : busy ? (progress !== null && progress > 0 ? `Rendering… ${progress} %` : "Rendering…") : preview ? "" : "Preview off"}
           </div>
         </div>
 

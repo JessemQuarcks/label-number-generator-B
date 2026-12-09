@@ -69,6 +69,7 @@ export const WarpStageView = ({
                 />
               )}
               <canvas
+                key={stage.canvasKey}
                 ref={stage.canvasRef}
                 aria-hidden="true"
                 style={{ position: "absolute", inset: 0, width: layout.frameWidth, height: layout.frameHeight, pointerEvents: "none", imageRendering: layout.scale > 1.5 ? "pixelated" : undefined }}

@@ -36,6 +36,7 @@ import type {
 import type { Pixels } from "./noise";
 import { prng } from "./noise";
 import { gaussianPlane, kernelOp } from "./blur";
+import { progressSpan } from "../jobs/progress";
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const smooth = (t: number) => {
@@ -1097,19 +1098,19 @@ export const blurGalleryWithMask = (img: Pixels, s: BlurGallerySettings, pxScale
   let p = toPlanes(img);
   let touched = false;
   if (s.enabled.path && s.paths.some((q) => q.points.length >= 2) && s.path.speed > 0) {
-    p = applyPathBlur(p, W, H, s, f, mask);
+    p = progressSpan(0, 0.3, () => applyPathBlur(p, W, H, s, f, mask));
     touched = true;
   }
   if (s.enabled.spin) {
-    for (const pin of s.spin) {
-      p = applySpin(p, W, H, pin, s, f, mask);
+    s.spin.forEach((pin, i) => {
+      p = progressSpan(0.3 + (0.2 * i) / s.spin.length, 0.3 + (0.2 * (i + 1)) / s.spin.length, () => applySpin(p, W, H, pin, s, f, mask));
       touched = true;
-    }
+    });
   }
   const map = lensMap(s, f, W, H);
   if (map && map.max >= 0.5) {
     const before = map.distort ? p : null;
-    p = applyLensBlur(p, W, H, map, s, mask);
+    p = progressSpan(0.5, 0.9, () => applyLensBlur(p, W, H, map, s, mask));
     if (before) p = applyDistortion(p, before, W, H, map, s.highQuality);
     touched = true;
   }

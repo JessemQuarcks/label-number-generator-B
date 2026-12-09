@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageCrop, ImageElement, LabelDesign, LabelElement, RasterElement } from "../types";
 import Label from "./Label";
 import { PX_PER_MM, round } from "../lib/units";
-import { isPointText } from "../lib/textLayout";
+import { isPathText, isPointText, MM_PER_PT } from "../lib/textLayout";
 import type { ToolId } from "../lib/tools";
 import type { SelectMode } from "../lib/useDesigns";
 import type { CanvasBackdrop } from "../lib/workspace";
@@ -45,6 +45,9 @@ import RulersAndGuides, { RULER_PX } from "./RulersAndGuides";
 import type { CanvasPaths } from "./PathTools";
 import { usePathTools } from "./PathTools";
 import { isPathTool, PATH_TOOLS } from "../lib/tools";
+import type { CanvasRetouch, RetouchBegin } from "./Retouch";
+import { useRetouch } from "./Retouch";
+import { maskStyle } from "../lib/masks";
 
 export interface CropSession {
   id: string;
@@ -134,8 +137,8 @@ interface CanvasProps {
   /** Right-click during Free Transform: the transform menu. */
   onTransformMenu: (event: React.MouseEvent) => void;
   brush: BrushSettings;
-  /** Find (or create) what a stroke paints on; null cancels. */
-  onBeginPaint: (erase: boolean) => PaintTarget | null;
+  /** Find (or create) what a stroke paints on; null cancels. `retouch` says which retouching tool is asking. */
+  onBeginPaint: (erase: boolean, retouch?: RetouchBegin) => PaintTarget | null;
   /** A finished stroke: the new PNG for the layer or mask. */
   /** Write a finished stroke, as one undo step called `label`. */
   onCommitPaint: (target: PaintTarget, src: string, label?: string) => void;
@@ -150,9 +153,11 @@ interface CanvasProps {
   guides?: CanvasGuides;
   /** The Pen tools and path selection tools. Optional: without it they do nothing. */
   paths?: CanvasPaths;
+  /** The Clone Stamp and Spot Healing Brush. Optional: without it they do nothing. */
+  retouch?: CanvasRetouch;
 }
 
-interface PaintSession {
+export interface PaintSession {
   id: string;
   rect: Rect;
   pxWidth: number;
@@ -189,9 +194,9 @@ const snapTo = (value: number, on: boolean) =>
 
 const PAINT_TOOLS: ToolId[] = ["brush", "eraser"];
 /** Tools that work anywhere on the label, never on a layer's box (pixels, and the path tools). */
-const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "paint-bucket", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand", ...PATH_TOOLS];
+const PIXEL_TOOLS: ToolId[] = ["brush", "eraser", "clone-stamp", "spot-heal", "paint-bucket", "remove", "marquee-rect", "marquee-ellipse", "lasso", "lasso-poly", "object-select", "quick-select", "magic-wand", ...PATH_TOOLS];
 /** Tools with a round brush cursor. */
-const ROUND_CURSOR: ToolId[] = ["brush", "eraser", "remove", "quick-select"];
+const ROUND_CURSOR: ToolId[] = ["brush", "eraser", "clone-stamp", "spot-heal", "remove", "quick-select"];
 
 /** Screen px within which a polygonal lasso click closes on its start. */
 const CLOSE_PX = 8;
@@ -200,6 +205,8 @@ const DOUBLE_CLICK_MS = 350;
 const TOOL_CURSOR: Partial<Record<ToolId, string>> = {
   brush: "none",
   eraser: "none",
+  "clone-stamp": "none",
+  "spot-heal": "none",
   remove: "none",
   "quick-select": "none",
   "marquee-rect": "crosshair",
@@ -267,6 +274,7 @@ const Canvas = ({
   onBucket,
   guides,
   paths,
+  retouch,
 }: CanvasProps) => {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -318,6 +326,26 @@ const Canvas = ({
   );
 
   const pathTools = usePathTools({ tool, paths, scale, pointToMm });
+
+  const selectedRaster =
+    expandedIds.length === 1
+      ? (design.elements.find((e): e is RasterElement => e.type === "raster" && e.id === expandedIds[0]) ?? null)
+      : null;
+  const retouchTools = useRetouch({
+    tool,
+    design,
+    previewNumber,
+    scale,
+    brush,
+    retouch,
+    selectedRaster,
+    pointToMm,
+    paintCanvasRef,
+    lastPaintPoint,
+    onBeginPaint,
+    onCommitPaint,
+    setPaint,
+  });
 
   /* ---------- wheel: Alt (or Ctrl / pinch) zooms about the cursor ---------- */
   useEffect(() => {
@@ -864,6 +892,11 @@ const Canvas = ({
   const moveBrushCursor = (event: React.PointerEvent) => {
     const node = brushCursorRef.current;
     if (!node) return;
+    // Alt with the Clone Stamp shows a target for the source instead.
+    if (tool === "clone-stamp" && event.altKey) {
+      node.style.display = "none";
+      return;
+    }
     const surface = surfaceRef.current?.getBoundingClientRect();
     if (!surface) return;
     // Quick selection and Remove size their brush in mm; the paint brush in layer px.
@@ -1002,6 +1035,7 @@ const Canvas = ({
       void startPaint(event, tool === "eraser");
       return;
     }
+    if (retouchTools.onPointerDown(event)) return;
     if (tool === "paint-bucket") {
       event.preventDefault();
       onBucket?.(pointToMm(event.clientX, event.clientY));
@@ -1190,6 +1224,8 @@ const Canvas = ({
       ? frameHover === "outside" && rotatesOutside(transform)
         ? ROTATE_CURSOR
         : "default"
+      : retouchTools.cursor
+        ? retouchTools.cursor
       : selection.busy && isSelectionTool(tool)
         ? "progress"
         : isPathTool(tool)
@@ -1230,6 +1266,7 @@ const Canvas = ({
         const at = pointToMm(e.clientX, e.clientY);
         setPointerMm(at);
         if (ROUND_CURSOR.includes(tool)) moveBrushCursor(e);
+        retouchTools.onPointerMove(e);
         const p = poly.current;
         if (p) setSelDraft({ kind: "poly", points: p.points.slice(), hover: at });
         pathTools.onPointerMove(e);
@@ -1241,6 +1278,7 @@ const Canvas = ({
       onPointerLeave={() => {
         setPointerMm(null);
         pathTools.onPointerLeave();
+        retouchTools.onPointerLeave();
         if (brushCursorRef.current) brushCursorRef.current.style.display = "none";
       }}
       onContextMenu={handleViewportContextMenu}
@@ -1309,7 +1347,10 @@ const Canvas = ({
               const boxHandles =
                 tool === "move"
                   ? showChrome
-                  : tool === "text" && element.type === "text" && !isPointText(element) && !transform;
+                  : tool === "text" && element.type === "text" && !isPointText(element) && !isPathText(element) && !transform;
+              // Type on a path stands off its path, outside the layer's box: the
+              // hit area reaches out by the type's height so the letters can be clicked.
+              const reach = isPathText(element) ? -px(element.typography.fontSize * MM_PER_PT * 1.2) : 0;
               // Pixel layers are hit-tested by their painted pixels instead,
               // so a full-label layer never blocks the layers beneath it.
               const passThrough =
@@ -1356,6 +1397,7 @@ const Canvas = ({
                       hoverHighlight ? "layer-hit-hover" : ""
                     }`}
                     style={{
+                      ...(reach ? { inset: reach } : {}),
                       pointerEvents: passThrough ? "none" : "auto",
                       // The Move tool keeps the ordinary arrow, over a layer or not.
                       cursor:
@@ -1471,6 +1513,8 @@ const Canvas = ({
                   ...(paint.mask
                     ? { mixBlendMode: "multiply" as const, opacity: 0.6 }
                     : {
+                        // The layer's mask keeps hiding what it hides while it is painted.
+                        ...(paintElement ? maskStyle(paintElement.mask, paintElement.vectorMask) : {}),
                         opacity: paintElement?.opacity !== undefined ? paintElement.opacity / 100 : undefined,
                         filter:
                           paintElement && "effects" in paintElement ? effectsToCss(paintElement.effects) : undefined,
@@ -1480,6 +1524,8 @@ const Canvas = ({
             )}
 
             {pathTools.overlay(px)}
+
+            {retouchTools.overlay(px)}
 
             <SelectionOverlay
               width={px(design.width)}

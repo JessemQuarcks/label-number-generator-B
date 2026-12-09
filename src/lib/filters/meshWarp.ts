@@ -10,6 +10,7 @@
  * them, never both), so a mesh of see-through pixels has no seams.
  */
 import type { Pixels } from "./noise";
+import { reportProgress } from "../jobs/progress";
 
 export interface WarpMesh {
   /** Vertex positions on the source picture, in its pixels: x0, y0, x1, y1… */
@@ -34,6 +35,8 @@ export const drawMesh = (src: Pixels, mesh: WarpMesh, out: Pixels, keep = false)
   const { rest, pos, tris } = mesh;
   const count = Math.floor(tris.length / 3);
   for (let t = 0; t < count; t += 1) {
+    // Every so often (the triangles are small): how far through the mesh.
+    if ((t & 63) === 0) reportProgress(t / count);
     let ia = tris[t * 3];
     let ib = tris[t * 3 + 1];
     const ic = tris[t * 3 + 2];

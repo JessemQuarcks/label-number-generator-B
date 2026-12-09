@@ -1,16 +1,33 @@
 import type { LabelElement, Unit } from "../types";
 import { usePointerMm } from "../lib/pointerStore";
 import { fromMm, round } from "../lib/units";
+import { MAX_ZOOM, MIN_ZOOM } from "../lib/zoom";
+import { Icon } from "./icons";
+import type { IconName } from "./icons";
+import ZoomField from "./ZoomField";
 
 const fmt = (mm: number, unit: Unit) => `${round(fromMm(mm, unit), unit === "cm" ? 2 : 1)}`;
 
-/** Cursor position, selection size and zoom — read-outs, never controls. */
+const ZoomButton = ({ label, title, icon, disabled, onClick }: { label: string; title: string; icon: IconName; disabled?: boolean; onClick: () => void }) => (
+  <button
+    type="button"
+    aria-label={label}
+    title={title}
+    disabled={disabled}
+    onClick={onClick}
+    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] hover:bg-[var(--surface-3)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-30"
+  >
+    <Icon name={icon} size={12} />
+  </button>
+);
+
+/** Cursor position and selection size as read-outs, and the zoom: step it, type a percentage, or fit the label. */
 const StatusBar = ({
   hint,
   unit,
   selected,
   selectedCount,
-  scale,
+  zoom,
   previewNumber,
   missingFonts,
   onShowFonts,
@@ -23,7 +40,14 @@ const StatusBar = ({
   unit: Unit;
   selected: LabelElement | null;
   selectedCount: number;
-  scale: number;
+  zoom: {
+    scale: number;
+    /** The zoom is following the window: the whole label, as large as it fits. */
+    isFit: boolean;
+    onZoom: (scale: number) => void;
+    onStep: (direction: 1 | -1) => void;
+    onFit: () => void;
+  };
   previewNumber: number;
   missingFonts: number;
   onShowFonts: () => void;
@@ -80,7 +104,22 @@ const StatusBar = ({
       >
         {memory ? `Memory ${memory}` : "Memory"}
       </button>
-      <span className="w-10 shrink-0 text-right tabular-nums">{Math.round(scale * 100)}%</span>
+      <div role="group" aria-label="Zoom" className="flex shrink-0 items-center gap-0.5">
+        <ZoomButton label="Zoom out" title="Zoom out (−)" icon="zoomOut" disabled={zoom.scale <= MIN_ZOOM + 0.001} onClick={() => zoom.onStep(-1)} />
+        <ZoomField scale={zoom.scale} onZoom={zoom.onZoom} onStep={zoom.onStep} />
+        <ZoomButton label="Zoom in" title="Zoom in (+)" icon="zoom" disabled={zoom.scale >= MAX_ZOOM - 0.001} onClick={() => zoom.onStep(1)} />
+        <button
+          type="button"
+          aria-pressed={zoom.isFit}
+          title="Fit on screen (Ctrl+0)"
+          onClick={zoom.onFit}
+          className={`ml-0.5 h-[18px] shrink-0 rounded-[4px] px-1.5 ${
+            zoom.isFit ? "bg-[var(--accent-soft)] text-[var(--text)]" : "hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+          }`}
+        >
+          Fit
+        </button>
+      </div>
     </footer>
   );
 };

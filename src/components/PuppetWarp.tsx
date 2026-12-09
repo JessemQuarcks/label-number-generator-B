@@ -20,7 +20,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PuppetDensity, PuppetMode, PuppetPin, PuppetWarpSettings } from "../types";
 import type { Pixels } from "../lib/filters";
-import { drawMesh } from "../lib/filters/meshWarp";
 import { PUPPET_DENSITIES, PUPPET_LIMITS, PUPPET_MODES, packPuppetMesh, puppetId, puppetSteps, unpackPuppetMesh } from "../lib/filters/puppetWarp";
 import type { MeshPoint } from "../lib/filters/puppetWarpEngine";
 import { PuppetSolver, buildPuppetMesh, meshPointAt, meshPointPosition, orderByDepth, transferWarp } from "../lib/filters/puppetWarpEngine";
@@ -138,19 +137,18 @@ export const PuppetWarp = ({ settings: initial, target, sample, sampleScale = 1,
     const b = st.base;
     const g = geoRef.current;
     if (!b) return;
-    st.paint((out, margin) => {
-      if (!g || !pinsRef.current.some(pinMoved)) {
-        // Nothing warped: the picture as it is.
-        out.data.fill(0);
-        for (let y = 0; y < b.height; y += 1) out.data.set(b.data.subarray(y * b.width * 4, (y + 1) * b.width * 4), ((y + margin) * out.width + margin) * 4);
-        return;
-      }
+    if (!g || !pinsRef.current.some(pinMoved)) {
+      // Nothing warped: the picture as it is.
+      st.paintMesh(null);
+    } else {
+      const margin = st.margin;
       const n = g.solver.pos.length;
       if (!posBuf.current || posBuf.current.length !== n) posBuf.current = new Float32Array(n);
       const pos = posBuf.current;
       for (let i = 0; i < n; i += 1) pos[i] = g.solver.pos[i] + margin;
-      drawMesh(b, { rest: g.restPx, pos, tris: g.tris }, out);
-    });
+      // Drawn in a worker where the browser can (see useWarpStage): the pins never wait for the picture.
+      st.paintMesh({ rest: g.restPx, pos, tris: g.tris });
+    }
     const canvas = meshCanvas.current;
     const ctx = canvas ? context2d(canvas) : null;
     const lay = st.layout;

@@ -4,13 +4,15 @@ import type { Border, LabelDesign, LabelElement, SmartObjectElement } from "../t
 import { PX_PER_MM } from "../lib/units";
 import { contentDesign, findSource } from "../lib/smartObjects";
 import { registerDomRasterizer, useSmartRender } from "../lib/smartRender";
+import { displayUrl } from "../lib/displayUrl";
 import { context2d, loadImage, makeCanvas } from "../lib/selection/pixels";
 import { formatNumber } from "../lib/numbering";
 import { imageContentStyle } from "../lib/imageEdit";
 import { effectsToCss } from "../lib/effects";
 import { maskStyle } from "../lib/masks";
 import { ancestorChain, isEffectivelyVisible } from "../lib/layers";
-import { isPointText, typographyToCss } from "../lib/textLayout";
+import { isPathText, isPointText, pathTextLayout, textBlocks, typographyToCss } from "../lib/textLayout";
+import type { TextElement, TextPath } from "../types";
 import { dashFor, isOpenShape, isPathShape, shapePath } from "../lib/shapes";
 import { pathD } from "../lib/paths/bezier";
 import { isSimpleRegion, regionMarkup } from "../lib/paths/region";
@@ -188,6 +190,35 @@ const PathShapeSvg = ({ el }: { el: ShapeElement }) => {
   );
 };
 
+/**
+ * Type on a path, as SVG text laid along the layer's own path. The SVG's
+ * user unit is the millimetre, so the type is the size it is anywhere else.
+ */
+const PathTextSvg = ({ el }: { el: TextElement & { textPath: TextPath } }) => {
+  const id = `tp-${safeId(useId())}`;
+  const layout = pathTextLayout(el);
+  if (!layout) return null;
+  const w = Math.max(el.width, 1e-6);
+  const h = Math.max(el.height, 1e-6);
+  return (
+    <svg
+      data-type-on-path=""
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible" }}
+    >
+      <defs>
+        <path id={id} d={layout.d} />
+      </defs>
+      <text style={layout.style} textAnchor={layout.anchor} dy={layout.dy || undefined}>
+        <textPath href={`#${id}`} startOffset={`${layout.startOffset}%`}>
+          {layout.text}
+        </textPath>
+      </text>
+    </svg>
+  );
+};
+
 interface ElementViewProps {
   element: LabelElement;
   /** The serial number for the label this element is being drawn on. */
@@ -213,7 +244,9 @@ interface ElementViewProps {
  * only ever set for the duration of one render).
  */
 let inlineSources: Map<string, string> | null = null;
-const imageSrc = (src: string) => inlineSources?.get(src) ?? src;
+// Rasterising needs every picture inline; on screen a large embedded one is shown through a short blob: URL,
+// so mounting an <img> doesn't make the browser parse megabytes of data: URL each time (see displayUrl).
+const imageSrc = (src: string) => (inlineSources ? inlineSources.get(src) ?? src : displayUrl(src));
 
 /**
  * A smart object: its contents drawn live inside the box (so any transform
@@ -246,7 +279,7 @@ const SmartObjectView = ({
       // A blur spreads past the box: the picture carries that margin, and shows it.
       <div {...fx} style={bleed.x || bleed.y ? { ...frame, overflow: "visible" } : frame} data-smart-object="filtered">
         <img
-          src={url}
+          src={imageSrc(url)}
           alt={fx["aria-hidden"] ? "" : element.name}
           draggable={false}
           style={
@@ -333,6 +366,13 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
         element.type === "text"
           ? element.text
           : formatNumber(number, element);
+      if (isPathText(element)) {
+        return (
+          <div {...fx} style={{ ...frame, overflow: "visible" }}>
+            <PathTextSvg el={element} />
+          </div>
+        );
+      }
       return (
         <div
           {...fx}
@@ -347,7 +387,11 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
               : { whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }),
           }}
         >
-          <span>{text}</span>
+          {textBlocks(text, element.typography).map((block, i) => (
+            <span key={i} style={block.style}>
+              {block.text}
+            </span>
+          ))}
         </div>
       );
     }
@@ -412,7 +456,7 @@ const ElementView = memo(function ElementView({ element, number, hidePlaceholder
       return (
         <div {...fx} style={frame}>
           <img
-            src={element.src}
+            src={imageSrc(element.src)}
             alt={effect ? "" : element.name}
             draggable={false}
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", ...maskStyle(element.mask, element.vectorMask) }}

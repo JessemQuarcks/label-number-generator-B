@@ -7,6 +7,7 @@ import type { BlendMode, FilterGallerySettings, GalleryEffect, GalleryFilterId, 
 import type { Pixels } from "./noise";
 import { blendPixels } from "./blend";
 import { hash2, hexRgb, runGalleryFilter } from "./galleryEngine";
+import { progressSpan } from "../jobs/progress";
 
 /** A seed of the layer's own, so reordering layers doesn't change their grain. */
 const effectSeed = (s: FilterGallerySettings, e: GalleryEffect) => {
@@ -33,10 +34,16 @@ export const filterGallery = (img: Pixels, s: FilterGallerySettings, pxScale = 1
   let cur = img;
   const fg = hexRgb(s.foreground);
   const bg = hexRgb(s.background);
+  // Each effect layer that runs is an equal share of the gallery's progress.
+  const total = s.effects.filter((e) => e.visible && e.opacity > 0).length;
+  let done = 0;
   s.effects.forEach((e, i) => {
     if (!e.visible || e.opacity <= 0) return;
-    const out = runGalleryFilter(cur, e.filter, e.params, { k: pxScale, pad, seed: effectSeed(s, e), fg, bg });
-    cur = e.blendMode === "normal" && e.opacity >= 100 ? out : blendPixels(cur, out, e.blendMode as BlendMode, e.opacity, s.seed + i + 1);
+    cur = progressSpan(done / total, (done + 1) / total, () => {
+      const out = runGalleryFilter(cur, e.filter, e.params, { k: pxScale, pad, seed: effectSeed(s, e), fg, bg });
+      return e.blendMode === "normal" && e.opacity >= 100 ? out : blendPixels(cur, out, e.blendMode as BlendMode, e.opacity, s.seed + i + 1);
+    });
+    done += 1;
   });
   return cur;
 };

@@ -37,6 +37,8 @@ import {
 } from "./engine";
 import type { Bounds, Grid } from "./engine";
 import { runContentAware } from "./contentAwareRunner";
+import { isCancelled } from "../jobs";
+import { withActivity } from "../jobs/activity";
 
 export interface FillDeps {
   design: LabelDesign;
@@ -176,7 +178,8 @@ export const useFill = (deps: FillDeps) => {
       plan = planContentAware(base, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, region, grid, cov, ca, Date.now() & 0xffff);
     }
     if (!plan) return null;
-    const result = await runContentAware(plan.input);
+    // In a worker, with its progress — and Cancel — in the indicator.
+    const result = await withActivity("Content-Aware Fill", undefined, (io) => runContentAware(plan.input, io));
     return contentAwareToFill(result, plan, grid, cov);
   };
 
@@ -254,7 +257,8 @@ export const useFill = (deps: FillDeps) => {
         d.commitPaint(target, src, s.contents === "content-aware" ? "Content-Aware Fill" : label);
         return true;
       } catch (e) {
-        d.notify("error", e instanceof Error ? e.message : "The fill failed.");
+        if (isCancelled(e)) d.notify("info", "Content-Aware Fill cancelled.");
+        else d.notify("error", e instanceof Error ? e.message : "The fill failed.");
         return false;
       } finally {
         setBusy(null);

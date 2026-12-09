@@ -28,6 +28,7 @@ import type {
 } from "../../types";
 import type { Pixels } from "./noise";
 import { addNoise } from "./noise";
+import { progressSpan, reportProgress } from "../jobs/progress";
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -144,14 +145,16 @@ const linear = (img: Pixels, op: PlaneOp, gain?: Float32Array | null): Pixels =>
   if (!opaque) {
     const a = new Float32Array(n);
     for (let i = 0; i < n; i += 1) a[i] = d[i * 4 + 3];
-    alpha = op(a, W, H);
+    alpha = progressSpan(0, 0.25, () => op(a, W, H));
   }
+  // Each plane is a share of the filter's progress.
+  const first = alpha ? 0.25 : 0;
   for (let c = 0; c < 3; c += 1) {
     const plane = new Float32Array(n);
     if (opaque) for (let i = 0; i < n; i += 1) plane[i] = d[i * 4 + c];
     else for (let i = 0; i < n; i += 1) plane[i] = (d[i * 4 + c] * d[i * 4 + 3]) / 255;
     if (gain) for (let i = 0; i < n; i += 1) plane[i] *= gain[i];
-    const res = op(plane, W, H);
+    const res = progressSpan(first + ((1 - first) * c) / 3, first + ((1 - first) * (c + 1)) / 3, () => op(plane, W, H));
     if (!alpha) {
       for (let i = 0; i < n; i += 1) out[i * 4 + c] = res[i];
     } else {
@@ -908,6 +911,7 @@ const convolveKernel = (p: Float32Array, W: number, H: number, K: Kernel): Float
   const acc = new Float64Array(W);
   const norm = 1 / K.sum;
   for (let y = 0; y < H; y += 1) {
+    reportProgress(y / H);
     acc.fill(0);
     for (const kr of K.rows) {
       const yy = clamp(y + kr.dy, 0, H - 1);
@@ -1148,6 +1152,7 @@ const rangeBlur = (img: Pixels, radius: number, weight: Float32Array, reach: num
     hist[512 + d[i + 2]] += sign;
   };
   for (let y = 0; y < H; y += 1) {
+    reportProgress(y / H);
     hist.fill(0);
     const y0 = Math.max(0, y - r);
     const y1 = Math.min(H - 1, y + r);

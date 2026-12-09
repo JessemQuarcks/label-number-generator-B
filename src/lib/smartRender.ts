@@ -16,11 +16,12 @@ import { useEffect, useReducer } from "react";
 import type { LabelDesign, SmartObjectElement, SmartObjectSource } from "../types";
 import type { Pixels } from "./filters";
 import { activeFilters, stackBleed } from "./filters";
-import { padGray, padPixels } from "./filters/blur";
-import { runFilters } from "./filters/runner";
+import { withActivity } from "./jobs/activity";
+import { isCancelled } from "./jobs";
+import { renderPixels } from "./jobs/render";
 import { RASTER_DPI, RASTER_MAX_PX } from "./raster";
 import { composeCanvas } from "./selection/compose";
-import { context2d, decodeToGray, encodeRgbaPng, makeCanvas } from "./selection/pixels";
+import { context2d, makeCanvas } from "./selection/pixels";
 import { contentDesign, findSource, hasActiveFilters, isSmartObject, usesNumber } from "./smartObjects";
 import { isEffectivelyVisible } from "./layers";
 
@@ -257,20 +258,29 @@ export const renderSmartObject = (el: SmartObjectElement, design: LabelDesign, n
   const running = inflight.get(key);
   if (running) return running;
   const job = (async (): Promise<string | null> => {
-    const { width, height, pxScale } = renderSize(el);
+    const { pxScale } = renderSize(el);
     const px = await smartContentPixels(el, design, number, depth);
     if (!px) return null;
-    const mask = el.filterMask?.enabled ? await decodeToGray(el.filterMask.src, width, height) : null;
     // Room around the box for blurs to spread into; the mask's edge carries on outwards.
     const pad = smartBleed(el).px;
-    const out = await runFilters({
-      img: padPixels(px, pad),
-      stack: activeFilters(el.filters, el.filtersEnabled !== false),
-      mask: mask ? padGray(mask, width, height, pad) : null,
-      pxScale,
-      pad,
-    });
-    return encodeRgbaPng(out);
+    const stack = activeFilters(el.filters, el.filtersEnabled !== false);
+    // Everything from here happens in a worker: the room, the mask, the filters and the PNG. It waits its
+    // turn behind whatever the user is doing right now, and shows in the progress indicator while it runs.
+    const out = await withActivity("Smart filters", el.name, ({ signal, onProgress }) =>
+      renderPixels(
+        {
+          // The contents stay in the cache: the worker gets a copy.
+          img: px,
+          grow: pad,
+          stack,
+          maskSrc: el.filterMask?.enabled ? el.filterMask.src : undefined,
+          pxScale,
+          encode: true,
+        },
+        { priority: "background", signal, onProgress }
+      )
+    );
+    return out.url ?? null;
   })().then(
     (url) => {
       inflight.delete(key);
@@ -281,9 +291,10 @@ export const renderSmartObject = (el: SmartObjectElement, design: LabelDesign, n
       }
       return url;
     },
-    () => {
+    (error: unknown) => {
       inflight.delete(key);
-      remember(results, key, null, RESULT_LIMIT);
+      // Cancelled from the progress indicator: not a failure to remember — it renders again when next asked for.
+      if (!isCancelled(error)) remember(results, key, null, RESULT_LIMIT);
       return null;
     }
   );

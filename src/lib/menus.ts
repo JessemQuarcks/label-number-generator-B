@@ -10,6 +10,8 @@ import { TOOLS } from "./tools";
 import type { CategoryId } from "./properties";
 import type { DockSide, OptionsBarOverflow, PanelId, WorkspacePrefs } from "./workspace";
 import { PANEL_TITLES } from "./workspace";
+import { allWorkspaces, workspaceModified } from "./workspaces";
+import { ZOOM_PRESETS } from "./zoom";
 import { isCropped } from "./imageEdit";
 import { EFFECT_DEFS, EFFECT_PRESETS, supportsEffects } from "./effects";
 import type { ShapeKind } from "../types";
@@ -112,6 +114,8 @@ export interface MenuCommands {
   zoomOut: () => void;
   fit: () => void;
   actualSize: () => void;
+  /** Zoom to a percentage, about the middle of the view. */
+  zoomTo: (percent: number) => void;
   toggleGrid: () => void;
   toggleSnap: () => void;
 
@@ -147,6 +151,16 @@ export interface MenuCommands {
   /** Fold docks to icons while the window is too narrow for them. */
   toggleAutoCompact: () => void;
   resetWorkspace: () => void;
+  /** Window ▸ Workspace: show a preset's or a saved workspace's arrangement. */
+  switchWorkspace: (id: string) => void;
+  /** Put the workspace in use back as it was saved. */
+  resetLayout: () => void;
+  /** Save the arrangement on screen over the saved workspace in use. */
+  saveWorkspaceChanges: () => void;
+  /** Ask for a name and save the arrangement on screen under it. */
+  newWorkspace: () => void;
+  /** Rename and delete saved workspaces. */
+  manageWorkspaces: () => void;
   shortcuts: () => void;
   /** Memory & scratch disks, on one of its pages. */
   memory: (tab: MemoryTab) => void;
@@ -265,6 +279,9 @@ export interface MenuContext {
   undoLabel?: string;
   redoLabel?: string;
   showGrid: boolean;
+  /** The canvas zoom, as a whole percentage, and whether it is following Fit on screen. */
+  zoomPercent: number;
+  zoomIsFit: boolean;
   snap: boolean;
   workspace: WorkspacePrefs;
   tool: ToolId;
@@ -858,6 +875,29 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
   ];
 };
 
+/**
+ * Window ▸ Workspace, and the menu bar's workspace switcher: the presets and
+ * the saved workspaces to switch between, and what can be done with the one in use.
+ */
+export const workspaceItems = (ctx: Pick<MenuContext, "workspace" | "cmd">): MenuEntry[] => {
+  const ws = ctx.workspace;
+  const list = allWorkspaces(ws);
+  const active = list.find((w) => w.id === ws.activeWorkspace) ?? list[0];
+  const saved = list.filter((w) => !w.preset);
+  const changed = workspaceModified(ws);
+  return [
+    ...list
+      .filter((w) => w.preset)
+      .map((w) => ({ label: w.name, checked: w.id === active.id, onSelect: () => ctx.cmd.switchWorkspace(w.id) })),
+    ...(saved.length ? [sep, ...saved.map((w) => ({ label: w.name, checked: w.id === active.id, onSelect: () => ctx.cmd.switchWorkspace(w.id) }))] : []),
+    sep,
+    { label: `Reset “${active.name}”`, disabled: !changed, onSelect: ctx.cmd.resetLayout },
+    ...(active.preset ? [] : [{ label: `Save changes to “${active.name}”`, disabled: !changed, onSelect: ctx.cmd.saveWorkspaceChanges }]),
+    { label: "New workspace…", onSelect: ctx.cmd.newWorkspace },
+    { label: "Manage workspaces…", disabled: !saved.length, onSelect: ctx.cmd.manageWorkspaces },
+  ];
+};
+
 /** Which edge the tool strip docks on (Window ▸ Layout ▸ Tools, and right-click on the strip). */
 export const toolbarSideItems = (ctx: MenuContext): MenuEntry[] =>
   (["left", "right"] as const).map((side) => ({
@@ -1031,8 +1071,22 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
       items: [
         { label: "Zoom in", shortcut: "+", onSelect: cmd.zoomIn },
         { label: "Zoom out", shortcut: "−", onSelect: cmd.zoomOut },
-        { label: "Fit on screen", shortcut: "0", onSelect: cmd.fit },
+        { label: "Fit on screen", shortcut: `${MOD}0`, checked: ctx.zoomIsFit, onSelect: cmd.fit },
         { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
+        {
+          kind: "submenu",
+          label: "Zoom to",
+          items: ZOOM_PRESETS.map((pct) => ({
+            label: `${pct}%`,
+            checked: !ctx.zoomIsFit && ctx.zoomPercent === pct,
+            onSelect: () => cmd.zoomTo(pct),
+          })),
+        },
+        {
+          label: "Navigator",
+          checked: ws.panels.navigator.visible && !ws.focusMode,
+          onSelect: () => cmd.togglePanel("navigator"),
+        },
         sep,
         { label: "Grid", shortcut: `${MOD}'`, checked: ctx.showGrid, onSelect: cmd.toggleGrid },
         { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
@@ -1054,6 +1108,8 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
     {
       label: "Window",
       items: [
+        { kind: "submenu", label: "Workspace", items: workspaceItems(ctx) },
+        sep,
         { kind: "heading", label: "Panels" },
         ...(Object.keys(PANEL_TITLES) as PanelId[]).map((id) => ({
           label: PANEL_TITLES[id],
@@ -1077,8 +1133,8 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         },
         { label: "Distraction-free mode", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
         sep,
+        // Resetting the panels is Workspace ▸ Reset “…” (above); the full reset, appearance and all, is in this dialog.
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
-        { label: "Reset workspace", onSelect: cmd.resetWorkspace },
       ],
     },
     {
@@ -1272,7 +1328,7 @@ export const buildCanvasMenu = (ctx: MenuContext): MenuEntry[] => {
     { label: "Select all layers", shortcut: `${MOD}A`, onSelect: cmd.selectAll },
     { label: "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },
     sep,
-    { label: "Fit on screen", shortcut: "0", onSelect: cmd.fit },
+    { label: "Fit on screen", shortcut: `${MOD}0`, onSelect: cmd.fit },
     { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
     { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
     { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },

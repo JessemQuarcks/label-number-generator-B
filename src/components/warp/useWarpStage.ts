@@ -11,8 +11,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FilterSettings } from "../../types";
 import type { Pixels } from "../../lib/filters";
+import { drawMesh } from "../../lib/filters/meshWarp";
+import type { WarpMesh } from "../../lib/filters/meshWarp";
 import { runFilters } from "../../lib/filters/runner";
 import { context2d } from "../../lib/selection/pixels";
+import type { StageSurface } from "./stageSurface";
+import { createStageSurface, offscreenStageAvailable } from "./stageSurface";
 
 export interface WarpBackdrop {
   /** The design's other layers, drawn over the layer's own box ("all"). */
@@ -64,12 +68,14 @@ export const useWarpStage = ({ sample, sampleScale = 1, below, backdrop, showBac
     if (!sample) return;
     let live = true;
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
-    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }).then(
+    const stop = new AbortController();
+    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, { priority: "interactive", signal: stop.signal }).then(
       (px) => live && setBase(px),
       () => live && setBase(sample)
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
 
@@ -158,7 +164,7 @@ export const useWarpStage = ({ sample, sampleScale = 1, below, backdrop, showBac
 
   const out = useRef<{ px: Pixels; image: ImageData } | null>(null);
   /**
-   * Draw the picture: `draw` fills a buffer the size of the layer plus
+   * Draw the picture on the main thread: `draw` fills a buffer the size of the layer plus
    * `margin` px of room on every side. Does nothing where there is no canvas to show it on.
    */
   const paint = useCallback(
@@ -179,6 +185,92 @@ export const useWarpStage = ({ sample, sampleScale = 1, below, backdrop, showBac
     },
     [sample, margin]
   );
+
+  /* ---------- the picture, drawn off the main thread ---------- */
+
+  // Where the browser can, the canvas is handed to a worker (OffscreenCanvas) and the mesh is drawn there:
+  // a few megapixels per pointer move would otherwise hold up the pins being dragged.
+  const surfaces = useRef(new Map<HTMLCanvasElement, { surface: StageSurface; base: Pixels | null; margin: number }>());
+  /** Canvases that are drawn on here, for good (a canvas with a context can't be handed over, nor one handed over drawn on). */
+  const local = useRef(new WeakSet<HTMLCanvasElement>());
+  /** Bumped when a worker fails: a canvas it took is lost, so a fresh one is mounted in its place. */
+  const [canvasKey, setCanvasKey] = useState(0);
+  const lastMesh = useRef<{ mesh: WarpMesh | null } | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const all = surfaces.current;
+    return () => {
+      mounted.current = false;
+      // Not at once: in development React unmounts and remounts effects, and the canvas (already handed over) lives on.
+      window.setTimeout(() => {
+        if (mounted.current) return;
+        for (const s of all.values()) s.surface.dispose();
+        all.clear();
+      }, 500);
+    };
+  }, []);
+
+  /**
+   * Draw the picture through `mesh` — vertex positions in the canvas's own
+   * pixels, the room around the layer (`margin`) included — or, for null, as
+   * it is. Does nothing where there is no canvas to show it on.
+   */
+  const paintMesh = useCallback(
+    (mesh: WarpMesh | null) => {
+      lastMesh.current = { mesh };
+      const canvas = canvasRef.current;
+      const b = base;
+      if (!canvas || !b) return;
+      let entry = surfaces.current.get(canvas);
+      if (!entry && !local.current.has(canvas)) {
+        const surface = offscreenStageAvailable(canvas)
+          ? createStageSurface(canvas, () => {
+              surfaces.current.delete(canvas);
+              setCanvasKey((k) => k + 1);
+            })
+          : null;
+        if (surface) {
+          // A canvas that has left the page took its worker's purpose with it.
+          for (const [c, old] of surfaces.current) {
+            if (c.isConnected) continue;
+            old.surface.dispose();
+            surfaces.current.delete(c);
+          }
+          entry = { surface, base: null, margin: -1 };
+          surfaces.current.set(canvas, entry);
+        } else local.current.add(canvas);
+      }
+      if (entry) {
+        if (entry.base !== b || entry.margin !== margin) {
+          entry.surface.setBase(b, margin);
+          entry.base = b;
+          entry.margin = margin;
+        }
+        entry.surface.draw(mesh);
+        return;
+      }
+      paint((out, m) => {
+        if (mesh) {
+          drawMesh(b, mesh, out);
+          return;
+        }
+        // Nothing warped: the picture as it is.
+        out.data.fill(0);
+        for (let y = 0; y < b.height; y += 1) out.data.set(b.data.subarray(y * b.width * 4, (y + 1) * b.width * 4), ((y + m) * out.width + m) * 4);
+      });
+    },
+    [base, margin, paint]
+  );
+  // A fresh canvas after a worker failed: show what was last drawn.
+  const paintMeshRef = useRef(paintMesh);
+  paintMeshRef.current = paintMesh;
+  useLayoutEffect(() => {
+    if (canvasKey > 0 && lastMesh.current) {
+      out.current = null;
+      paintMeshRef.current(lastMesh.current.mesh);
+    }
+  }, [canvasKey]);
 
   /** A pointer position as fractions of the layer (0…1 across it, less or more in the room around). */
   const toPoint = useCallback(
@@ -232,7 +324,8 @@ export const useWarpStage = ({ sample, sampleScale = 1, below, backdrop, showBac
     zoomBy,
     backdropShown: showBackdrop && !!backdrop && backdropOk,
     hasBackdrop: !!backdrop,
-    paint,
+    paintMesh,
+    canvasKey,
     toPoint,
     toScreen,
     spaceDown,

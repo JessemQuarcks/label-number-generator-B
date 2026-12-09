@@ -24,15 +24,15 @@ import type {
 } from "../types";
 import type { Pixels } from "./filters";
 import { filterReach } from "./filters";
-import { padPixels, touchesEdge } from "./filters/blur";
-import { runFilters } from "./filters/runner";
+import { touchesEdge } from "./filters/blur";
+import type { JobOptions } from "./jobs";
+import { decodePixels, encodePng, renderPixels } from "./jobs/render";
 import { fullFrame, isCropped } from "./imageEdit";
 import { maskFromPixels, maskFrame, maskPixelSize, selectionToMaskPixels } from "./masks";
 import { NO_BORDER } from "./defaults";
 import { RASTER_MAX_PX, rasterPixelSize } from "./raster";
 import type { Selection } from "./selection/mask";
 import { isEmptySelection, sampleGray } from "./selection/mask";
-import { cropRgba, decodeToRgba, encodeRgbaPng } from "./selection/pixels";
 import { isAdjustmentLayer } from "./adjustments";
 import { ensureSmartRenders, DOC_PX_PER_MM, rasterizeDesign, smartBleed } from "./smartRender";
 import { newId } from "./units";
@@ -128,30 +128,21 @@ const growthFor = (el: RasterElement | ImageElement, img: { width: number; heigh
   return Math.max(0, Math.min(reach, room));
 };
 
-/**
- * A picture that was given `pad` px of room on every side, cut back to the
- * layer's own box plus whatever of the room is drawn on.
- */
-const trimGrowth = (out: Pixels, pad: number) => {
-  const { width: W, height: H, data } = out;
-  let x0 = pad;
-  let y0 = pad;
-  let x1 = W - pad;
-  let y1 = H - pad;
-  for (let y = 0; y < H; y += 1) {
-    const inside = y >= y0 && y < y1;
-    for (let x = 0; x < W; x += 1) {
-      // Inside the box found so far there is nothing to learn.
-      if (inside && x === x0) x = x1;
-      if (x >= W) break;
-      if (data[(y * W + x) * 4 + 3] === 0) continue;
-      if (x < x0) x0 = x;
-      if (x >= x1) x1 = x + 1;
-      if (y < y0) y0 = y;
-      if (y >= y1) y1 = y + 1;
-    }
-  }
-  return { img: x0 === 0 && y0 === 0 && x1 === W && y1 === H ? out : cropRgba(out, x0, y0, x1, y1), left: pad - x0, top: pad - y0, right: x1 - (W - pad), bottom: y1 - (H - pad) };
+/** The layer's bitmap as last decoded: a dialog previews the same layer over and over as its sliders move. */
+let decoded: { src: string; width: number; height: number; img: Pixels } | null = null;
+
+const layerPixels = async (el: RasterElement | ImageElement, opts?: JobOptions): Promise<Pixels | null> => {
+  if (!el.src) return null;
+  const sized = el.type === "raster";
+  if (decoded && decoded.src === el.src && (!sized || (decoded.width === el.pxWidth && decoded.height === el.pxHeight))) return decoded.img;
+  const img = sized ? await decodePixels(el.src, el.pxWidth, el.pxHeight, opts) : await decodePixels(el.src, undefined, undefined, opts);
+  if (img) decoded = { src: el.src, width: img.width, height: img.height, img };
+  return img;
+};
+
+/** Let go of the decoded bitmap kept for previews (a dialog closed). */
+export const releaseLayerPixels = () => {
+  decoded = null;
 };
 
 /**
@@ -159,37 +150,48 @@ const trimGrowth = (out: Pixels, pad: number) => {
  * layer — the new picture (a PNG) and, where a blur spread past the edge
  * of a pixel layer, its larger box — or null when its pixels can't be
  * read here.
+ *
+ * The decoding, the filter, the trimming and the PNG all happen in a worker
+ * (see lib/jobs); `opts` cancels the run and hears its progress. A cancelled
+ * run rejects with an AbortError.
  */
 export const filterLayerPixels = async (
   el: RasterElement | ImageElement,
   settings: FilterSettings,
-  sel: Selection | null
+  sel: Selection | null,
+  opts: JobOptions = {}
 ): Promise<Partial<RasterElement> | null> => {
   if (!el.src) return null;
-  const img = el.type === "raster" ? await decodeToRgba(el.src, el.pxWidth, el.pxHeight) : await decodeToRgba(el.src);
+  const img = await layerPixels(el, opts);
   if (!img) return null;
   const mask = sel && !isEmptySelection(sel) ? selectionOnPixels(el, sel, img.width, img.height) : null;
   const pxScale = pxScaleOf(el, img.width);
   // Inside a selection the result stays inside it; otherwise a blur may need room.
   const pad = mask ? 0 : growthFor(el, img, settings, pxScale);
-  const out = await runFilters({
-    img: padPixels(img, pad),
-    stack: [{ settings, blendMode: "normal", opacity: 100 }],
-    mask,
-    pxScale,
-    pad,
-  });
-  if (!pad) return { src: encodeRgbaPng(out) };
-  // A warp asks for as much room on every side as it needs on its furthest: keep only what it used.
-  const grown = isMeshWarp(settings) ? trimGrowth(out, pad) : { img: out, left: pad, top: pad, right: pad, bottom: pad };
-  const src = encodeRgbaPng(grown.img);
+  const out = await renderPixels(
+    {
+      img,
+      grow: pad,
+      stack: [{ settings, blendMode: "normal", opacity: 100 }],
+      mask,
+      pxScale,
+      // A warp asks for as much room on every side as it needs on its furthest: keep only what it used.
+      trim: isMeshWarp(settings),
+      encode: true,
+    },
+    opts
+  );
+  if (!out.url) return null;
+  const src = out.url;
+  if (!pad) return { src };
+  const grown = out.margins;
   // Millimetres per pixel: a pixel layer and a stretched image fill their box; an image fitted inside its frame keeps its shape.
   const fitted = el.type === "image" && el.fit !== "fill" ? Math.min(el.width / img.width, el.height / img.height) : 0;
   const mmX = fitted || el.width / img.width;
   const mmY = fitted || el.height / img.height;
   const box = { x: el.x - grown.left * mmX, y: el.y - grown.top * mmY, width: el.width + (grown.left + grown.right) * mmX, height: el.height + (grown.top + grown.bottom) * mmY };
   if (el.type !== "raster") return { src, ...box };
-  return { src, ...box, pxWidth: grown.img.width, pxHeight: grown.img.height };
+  return { src, ...box, pxWidth: out.width, pxHeight: out.height };
 };
 
 /* -------------------------------------------------------------------------
@@ -293,7 +295,8 @@ export const rasterizeLayer = async (el: LabelElement, design: LabelDesign, numb
     visible: el.visible,
     ...keep,
     type: "raster",
-    src: encodeRgbaPng(px),
+    // Compressing a print-resolution picture takes a moment: a worker does it.
+    src: await encodePng(px),
     pxWidth,
     pxHeight,
   } as RasterElement;

@@ -14,6 +14,8 @@ export type ToolId =
   | "shape"
   | "brush"
   | "eraser"
+  | "clone-stamp"
+  | "spot-heal"
   | "paint-bucket"
   | "remove"
   | "crop"
@@ -101,7 +103,7 @@ export const TOOLS: ToolDef[] = [
     id: "text",
     label: "Text",
     shortcut: "T",
-    hint: "Click to place text, or drag to draw a text box · click existing text to edit it",
+    hint: "Click to place text, or drag to draw a text box · click a path to set type along it · click existing text to edit it",
   },
   {
     id: "number",
@@ -182,6 +184,18 @@ export const TOOLS: ToolDef[] = [
     hint: "Erase pixels from the selected pixel layer with the current brush · [ ] size",
   },
   {
+    id: "clone-stamp",
+    label: "Clone stamp",
+    shortcut: "S",
+    hint: "Alt-click to set the source, then paint to copy it · Aligned keeps the offset between strokes · Sample: current layer, current & below, or all layers · [ ] size · Shift+[ ] hardness",
+  },
+  {
+    id: "spot-heal",
+    label: "Spot healing brush",
+    shortcut: "J",
+    hint: "Paint over a blemish or spot to heal it from its surroundings · Type: content-aware, create texture or proximity match · Sample all layers heals onto an empty layer · [ ] size · Shift+J for Remove",
+  },
+  {
     id: "paint-bucket",
     label: "Paint bucket",
     shortcut: "G",
@@ -230,7 +244,13 @@ export const TOOL_FAMILIES: ToolFamily[] = [
     cycle: ["pen", "freeform-pen", "content-aware-trace", "curvature-pen"],
   },
   { id: "pathSelect", label: "Path selection tools", tools: ["path-select", "direct-select"] },
+  { id: "heal", label: "Healing tools", tools: ["spot-heal", "remove"] },
 ];
+
+/** The retouching tools: they paint with the brush tip but take their pixels from the picture. */
+export const RETOUCH_TOOLS: ToolId[] = ["clone-stamp", "spot-heal"];
+
+export const isRetouchTool = (tool: ToolId) => RETOUCH_TOOLS.includes(tool);
 
 export const familyOf = (tool: ToolId): ToolFamily | undefined => TOOL_FAMILIES.find((f) => f.tools.includes(tool));
 

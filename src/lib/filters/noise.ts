@@ -10,6 +10,7 @@
  * the edges of what is drawn.
  */
 import type { NoiseDistribution, ReduceNoiseChannel } from "../../types";
+import { reportProgress } from "../jobs/progress";
 
 export interface Pixels {
   width: number;
@@ -165,6 +166,7 @@ export const medianFilter = (img: Pixels, radius: number): Pixels => {
   };
 
   for (let y = 0; y < H; y += 1) {
+    reportProgress(y / H);
     fine.fill(0);
     coarse.fill(0);
     nColor = 0;

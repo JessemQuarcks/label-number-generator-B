@@ -47,6 +47,22 @@ export interface Typography {
   /** unitless multiplier */
   lineHeight: number;
   textTransform: TextTransform;
+  /* Everything below is optional: older saves predate it, and unset means off / 0. */
+  strikethrough?: boolean;
+  /** Lowercase letters drawn as small capitals. */
+  smallCaps?: boolean;
+  /** pt — lifts the type above its baseline (negative lowers it). */
+  baselineShift?: number;
+  /** pt — space kept clear at the left edge of every paragraph. */
+  indentLeft?: number;
+  /** pt — space kept clear at the right edge of every paragraph. */
+  indentRight?: number;
+  /** pt — extra indent of each paragraph's first line (negative hangs it). */
+  indentFirst?: number;
+  /** pt — space above each paragraph. */
+  spaceBefore?: number;
+  /** pt — space below each paragraph. */
+  spaceAfter?: number;
 }
 
 /** A colour label on a layer or group, as in Photoshop's Layers panel. */
@@ -776,6 +792,30 @@ export interface TextElement extends ElementBase {
    * box, which can be resized at any time.
    */
   textMode?: "point";
+  /**
+   * Type on a path: the text runs along this path instead of filling a box.
+   * Optional: unset means ordinary point or paragraph text.
+   */
+  textPath?: TextPath;
+}
+
+/**
+ * The path a type layer runs along. Like a shape layer's outline it belongs
+ * to the layer and is stored in FRACTIONS of the layer's box, so it moves,
+ * scales and rotates with the layer; the path tools edit it in place and the
+ * type reflows. Only the first component that has a segment carries type.
+ */
+export interface TextPath {
+  path: VectorPath;
+  /**
+   * Where along the path the type is anchored, 0–100 percent of its length.
+   * Left-aligned type starts there, centred type is centred on it and
+   * right-aligned type ends there. Optional: unset means the alignment's own
+   * end of the path (0, 50 or 100).
+   */
+  offset?: number;
+  /** Run the type the other way along the path, on its other side. */
+  flip?: boolean;
 }
 
 /** The serial number that increments once per printed label. */

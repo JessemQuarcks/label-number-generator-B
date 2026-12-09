@@ -420,6 +420,12 @@ body.panel-dragging * {
   box-shadow: 0 0 0 1px var(--accent), 0 0 12px var(--accent);
   pointer-events: none;
 }
+/* Dropping on a title bar stacks the panel there as a tab: the bar is outlined, not underlined. */
+.panel-drop-line.panel-drop-tab {
+  background: var(--accent-soft);
+  border-radius: var(--radius) var(--radius) 0 0;
+  box-shadow: inset 0 0 0 2px var(--accent), 0 0 12px var(--accent-soft);
+}
 
 /* ---------- Brush cursor ---------- */
 .brush-cursor {
@@ -428,6 +434,31 @@ body.panel-dragging * {
   border: 1px solid rgba(255, 255, 255, 0.95);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
   border-radius: 50%;
+}
+
+/* The Clone Stamp's source: a crosshair where the brush is sampling. */
+.clone-source-marker {
+  width: 0;
+  height: 0;
+}
+.clone-source-marker::before,
+.clone-source-marker::after {
+  content: "";
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+.clone-source-marker::before {
+  left: -7px;
+  top: -0.5px;
+  width: 14px;
+  height: 1px;
+}
+.clone-source-marker::after {
+  left: -0.5px;
+  top: -7px;
+  width: 1px;
+  height: 14px;
 }
 
 /* ---------- Pixel selection ---------- */

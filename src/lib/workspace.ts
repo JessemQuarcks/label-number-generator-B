@@ -4,8 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import type { Border, BorderStyle, PathOp, ShapeKind, Typography } from "../types";
 import type { BrushSettings } from "./brush";
 import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_TIPS, DEFAULT_BRUSH } from "./brush";
+import type { CloneSettings, HealSettings } from "./retouch/settings";
+import { DEFAULT_CLONE, DEFAULT_HEAL, normalizeClone, normalizeHeal } from "./retouch/settings";
 import { DEFAULT_INNER_RADIUS, DEFAULT_SIDES, SHAPE_KINDS } from "./shapes";
 import { asBoolean, asEnum, asNumber, asString, isRecord } from "./sanitize";
+import { TEXT_TRANSFORMS, TYPE_LIMITS, typographyExtras } from "./typography";
 import type { SelectionMode } from "./selection/mask";
 import type { Capability } from "./ai/types";
 import { CAPABILITIES } from "./ai/types";
@@ -21,7 +24,7 @@ import { DEFAULT_GUIDE_PREFS, normalizeGuidePrefs } from "./guides";
  */
 export const WORKSPACE_KEY = "label-number-generator:workspace:v1";
 
-export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths" | "history";
+export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths" | "history" | "character" | "navigator";
 export type DockSide = "left" | "right";
 
 export const PANEL_TITLES: Record<PanelId, string> = {
@@ -33,6 +36,8 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   ai: "Generative AI",
   paths: "Paths",
   history: "History",
+  character: "Character",
+  navigator: "Navigator",
 };
 
 /**
@@ -57,6 +62,13 @@ export interface PanelPrefs {
   placement: PanelPlacement;
   /** Where it floats; remembered while it is docked. */
   float: FloatRect;
+  /**
+   * The tab group it is stacked in, or null on its own. Panels sharing a group
+   * are drawn as one panel with a tab each, wherever the group's first open
+   * member is (see `resolveGroups`). Kept while the panel is closed, so it
+   * comes back as a tab.
+   */
+  group: string | null;
 }
 
 export const FLOAT_MIN_WIDTH = 200;
@@ -92,8 +104,15 @@ export const DEFAULT_LAYERS_PANEL: LayersPanelPrefs = {
 export type CanvasBackdrop = "default" | "light" | "dark" | "checker";
 export type Corners = "sharp" | "default" | "round";
 
+/**
+ * How the Type tool styles new text. The first five are always set; the rest
+ * are whatever the Character panel was left on with no type layer selected.
+ */
+export type TextToolDefaults = Pick<Typography, "fontFamily" | "fontSize" | "fontWeight" | "color" | "align"> &
+  Partial<Omit<Typography, "verticalAlign">>;
+
 export interface ToolDefaults {
-  text: Pick<Typography, "fontFamily" | "fontSize" | "fontWeight" | "color" | "align">;
+  text: TextToolDefaults;
   number: { prefix: string; padTo: number; fontSize: number; color: string };
   shape: {
     kind: ShapeKind;
@@ -103,6 +122,10 @@ export interface ToolDefaults {
     border: Pick<Border, "style" | "width" | "color" | "radius">;
   };
   brush: BrushSettings;
+  /** Clone Stamp: its own mode, Aligned, Sample and the Clone Source options. Size, hardness, opacity and flow are the brush's. */
+  clone: CloneSettings;
+  /** Spot Healing Brush: mode, type, Sample All Layers, Diffusion. The tip is the brush's. */
+  heal: HealSettings;
   select: SelectToolDefaults;
   pen: PenToolDefaults;
   /** Edit ▸ Fill, the quick-fill keys, Fill Path and the Paint Bucket share these. */
@@ -236,6 +259,8 @@ export interface WorkspacePrefs {
   panels: Record<PanelId, PanelPrefs>;
   /** Top-to-bottom order of panels within whichever dock they sit in. */
   panelOrder: PanelId[];
+  /** The tab shown in each tab group (by group id). Missing: its first open member. */
+  activeTabs: Record<string, PanelId>;
   /** The icon-strip panel that is flown out, if any. */
   flyout: PanelId | null;
   layersPanel: LayersPanelPrefs;
@@ -276,7 +301,34 @@ export interface WorkspacePrefs {
   autosave: AutosavePrefs;
   /** Rulers and guides: visibility, lock, snapping and look. */
   guides: GuidePrefs;
+  /** Panel arrangements saved under a name (Window ▸ Workspace). The presets are built in, not stored. */
+  workspaces: SavedWorkspace[];
+  /** The workspace last picked or saved: a preset's id or a saved one's. */
+  activeWorkspace: string;
 }
+
+/**
+ * What a workspace remembers: where every panel is and how the bars are
+ * set — not tool settings, preferences or anything about the designs.
+ */
+export type PanelLayout = Pick<
+  WorkspacePrefs,
+  "panels" | "panelOrder" | "activeTabs" | "dockWidth" | "showToolbar" | "showOptionsBar" | "showTabs" | "showStatusBar" | "toolbarSide"
+>;
+
+export const LAYOUT_KEYS = ["panels", "panelOrder", "activeTabs", "dockWidth", "showToolbar", "showOptionsBar", "showTabs", "showStatusBar", "toolbarSide"] as const;
+
+export interface SavedWorkspace {
+  id: string;
+  name: string;
+  layout: PanelLayout;
+}
+
+/** Saved workspaces, at most. */
+export const MAX_WORKSPACES = 30;
+export const WORKSPACE_NAME_MAX = 40;
+/** The preset the editor starts in. */
+export const DEFAULT_WORKSPACE_ID = "essentials";
 
 export type OptionsBarOverflow = "wrap" | "scroll";
 
@@ -300,6 +352,8 @@ export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
     border: { style: "none", width: 0.3, color: "#000000", radius: 0 },
   },
   brush: { ...DEFAULT_BRUSH },
+  clone: { ...DEFAULT_CLONE },
+  heal: { ...DEFAULT_HEAL },
   select: {
     mode: "new",
     feather: 0,
@@ -334,7 +388,7 @@ export const DEFAULT_AI: AiPrefs = {
   negativePrompt: "",
 };
 
-const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths", "history"];
+export const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths", "history", "character", "navigator"];
 
 /** Where a panel first floats: each a step down and right of the last, so none hides another. */
 const defaultFloat = (id: PanelId): FloatRect => {
@@ -348,6 +402,7 @@ const docked = (id: PanelId, dock: DockSide, visible = true, collapsed = false):
   dock,
   placement: "dock",
   float: defaultFloat(id),
+  group: null,
 });
 
 export const defaultWorkspace = (): WorkspacePrefs => ({
@@ -363,8 +418,14 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
     paths: docked("paths", "left", false),
     // Window ▸ History: every undo step; click one to go back to it.
     history: docked("history", "right", true, true),
+    // Window ▸ Character: character and paragraph settings for type layers
+    // (and, with none selected, for the next one the Type tool makes).
+    character: docked("character", "right", true, true),
+    // Window ▸ Navigator: the whole label in miniature, to pan and zoom from.
+    navigator: docked("navigator", "right"),
   },
-  panelOrder: ["layers", "paths", "fonts", "history", "properties", "ai", "brush", "print"],
+  panelOrder: ["layers", "paths", "fonts", "navigator", "history", "properties", "character", "ai", "brush", "print"],
+  activeTabs: {},
   flyout: null,
   layersPanel: { ...DEFAULT_LAYERS_PANEL },
   dockWidth: { left: 272, right: 304 },
@@ -387,6 +448,8 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   scratch: structuredCloneSafe(DEFAULT_SCRATCH),
   autosave: { ...DEFAULT_AUTOSAVE },
   guides: { ...DEFAULT_GUIDE_PREFS },
+  workspaces: [],
+  activeWorkspace: DEFAULT_WORKSPACE_ID,
 });
 
 function structuredCloneSafe<T>(value: T): T {
@@ -403,20 +466,35 @@ const BORDER_STYLES: BorderStyle[] = [
   "ridge",
 ];
 
-/** Read stored prefs defensively: any unknown or broken field falls back. */
-export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
-  const base = defaultWorkspace();
-  if (!isRecord(value)) return base;
+/** The optional Type tool defaults that were stored, checked and clamped. */
+const textStyleDefaults = (text: Record<string, unknown>): Partial<Typography> => {
+  const out: Partial<Typography> = {};
+  if (typeof text.italic === "boolean") out.italic = text.italic;
+  if (typeof text.underline === "boolean") out.underline = text.underline;
+  if (typeof text.letterSpacing === "number" && Number.isFinite(text.letterSpacing)) {
+    out.letterSpacing = Math.min(Math.max(text.letterSpacing, TYPE_LIMITS.letterSpacing[0]), TYPE_LIMITS.letterSpacing[1]);
+  }
+  if (typeof text.lineHeight === "number" && text.lineHeight > 0) out.lineHeight = Math.min(text.lineHeight, TYPE_LIMITS.lineHeight[1]);
+  if (TEXT_TRANSFORMS.includes(text.textTransform as (typeof TEXT_TRANSFORMS)[number])) {
+    out.textTransform = text.textTransform as Typography["textTransform"];
+  }
+  return { ...out, ...typographyExtras(text) };
+};
 
+const GROUP_ID = /^[\w-]{1,40}$/;
+
+/** A stored panel arrangement, checked field by field: anything unknown or broken falls back to `base`'s. */
+export const normalizeLayout = (value: unknown, base: PanelLayout = layoutOf(defaultWorkspace())): PanelLayout => {
+  const v = isRecord(value) ? value : {};
   const panels = { ...base.panels };
-  if (isRecord(value.panels)) {
+  if (isRecord(v.panels)) {
     for (const id of PANEL_IDS) {
-      const p = value.panels[id];
+      const p = v.panels[id];
       if (!isRecord(p)) continue;
       const f = isRecord(p.float) ? p.float : {};
       const d = base.panels[id].float;
-      const size = (v: unknown, fallback: number, min: number, max: number) =>
-        Math.round(Math.min(Math.max(asNumber(v, fallback), min), max));
+      const size = (n: unknown, fallback: number, min: number, max: number) =>
+        Math.round(Math.min(Math.max(asNumber(n, fallback), min), max));
       const height = size(f.height, d.height, 0, 4000);
       panels[id] = {
         visible: asBoolean(p.visible, base.panels[id].visible),
@@ -429,19 +507,66 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
           width: size(f.width, d.width, FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH),
           height: height === 0 ? 0 : Math.max(height, FLOAT_MIN_HEIGHT),
         },
+        group: typeof p.group === "string" && GROUP_ID.test(p.group) ? p.group : null,
       };
     }
   }
 
-  const order = Array.isArray(value.panelOrder)
-    ? value.panelOrder.filter((id): id is PanelId => PANEL_IDS.includes(id as PanelId))
-    : [];
+  const order = Array.isArray(v.panelOrder) ? v.panelOrder.filter((id): id is PanelId => PANEL_IDS.includes(id as PanelId)) : [];
   const panelOrder = [...new Set([...order, ...base.panelOrder])];
 
   const width = (side: DockSide) => {
-    const raw = isRecord(value.dockWidth) ? value.dockWidth[side] : undefined;
+    const raw = isRecord(v.dockWidth) ? v.dockWidth[side] : undefined;
     return Math.min(Math.max(asNumber(raw, base.dockWidth[side]), DOCK_MIN), DOCK_MAX);
   };
+
+  const activeTabs: Record<string, PanelId> = {};
+  if (isRecord(v.activeTabs)) {
+    for (const [g, id] of Object.entries(v.activeTabs)) {
+      if (GROUP_ID.test(g) && PANEL_IDS.includes(id as PanelId)) activeTabs[g] = id as PanelId;
+    }
+  }
+
+  return tidyGroups({
+    panels,
+    panelOrder,
+    activeTabs,
+    dockWidth: { left: width("left"), right: width("right") },
+    showToolbar: asBoolean(v.showToolbar, base.showToolbar),
+    showOptionsBar: asBoolean(v.showOptionsBar, base.showOptionsBar),
+    showTabs: asBoolean(v.showTabs, base.showTabs),
+    showStatusBar: asBoolean(v.showStatusBar, base.showStatusBar),
+    toolbarSide: asEnum(v.toolbarSide, ["left", "right"] as const, base.toolbarSide),
+  });
+};
+
+/** The panel arrangement part of the prefs. */
+export const layoutOf = (p: PanelLayout): PanelLayout => {
+  const out = {} as Record<string, unknown>;
+  for (const k of LAYOUT_KEYS) out[k] = p[k];
+  return structuredCloneSafe(out as unknown as PanelLayout);
+};
+
+const normalizeSavedWorkspaces = (value: unknown, base: PanelLayout): SavedWorkspace[] => {
+  if (!Array.isArray(value)) return [];
+  const out: SavedWorkspace[] = [];
+  for (const w of value) {
+    if (!isRecord(w) || typeof w.id !== "string" || !/^user:[\w-]{1,40}$/.test(w.id)) continue;
+    const name = asString(w.name, "", WORKSPACE_NAME_MAX).trim();
+    if (!name || out.some((o) => o.id === w.id)) continue;
+    out.push({ id: w.id, name, layout: normalizeLayout(w.layout, base) });
+    if (out.length >= MAX_WORKSPACES) break;
+  }
+  return out;
+};
+
+/** Read stored prefs defensively: any unknown or broken field falls back. */
+export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
+  const base = defaultWorkspace();
+  if (!isRecord(value)) return base;
+
+  const layout = normalizeLayout(value, layoutOf(base));
+  const { panels } = layout;
 
   const td = isRecord(value.toolDefaults) ? value.toolDefaults : {};
   const text = isRecord(td.text) ? td.text : {};
@@ -465,8 +590,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
   const lp = isRecord(value.layersPanel) ? value.layersPanel : {};
 
   return {
-    panels,
-    panelOrder,
+    ...layout,
     flyout: flyout && panels[flyout].visible && panels[flyout].placement === "icon" ? flyout : null,
     layersPanel: {
       thumbSize: asEnum(lp.thumbSize, ["none", "small", "medium", "large"] as const, DEFAULT_LAYERS_PANEL.thumbSize),
@@ -475,12 +599,6 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
       thumbColor: typeof lp.thumbColor === "string" && /^#[0-9a-f]{6}$/i.test(lp.thumbColor) ? lp.thumbColor : DEFAULT_LAYERS_PANEL.thumbColor,
       showBlending: asBoolean(lp.showBlending, DEFAULT_LAYERS_PANEL.showBlending),
     },
-    dockWidth: { left: width("left"), right: width("right") },
-    showToolbar: asBoolean(value.showToolbar, base.showToolbar),
-    showOptionsBar: asBoolean(value.showOptionsBar, base.showOptionsBar),
-    showTabs: asBoolean(value.showTabs, base.showTabs),
-    showStatusBar: asBoolean(value.showStatusBar, base.showStatusBar),
-    toolbarSide: asEnum(value.toolbarSide, ["left", "right"] as const, base.toolbarSide),
     optionsBarOverflow: asEnum(value.optionsBarOverflow, ["wrap", "scroll"] as const, base.optionsBarOverflow),
     autoCompact: asBoolean(value.autoCompact, base.autoCompact),
     focusMode: false,
@@ -502,6 +620,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
         fontWeight: between(text.fontWeight, d.text.fontWeight, 100, 900),
         color: hex(text.color, d.text.color),
         align: asEnum(text.align, ["left", "center", "right", "justify"] as const, d.text.align),
+        ...textStyleDefaults(text),
       },
       number: {
         prefix: asString(number.prefix, d.number.prefix, 40),
@@ -522,6 +641,8 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
         },
       },
       brush: normalizeBrush(td.brush),
+      clone: normalizeClone(td.clone),
+      heal: normalizeHeal(td.heal),
       select: normalizeSelect(td.select),
       pen: normalizePen(td.pen),
       fill: normalizeFill(td.fill),
@@ -531,6 +652,8 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     scratch: normalizeScratch(value.scratch),
     autosave: normalizeAutosave(value.autosave),
     guides: normalizeGuidePrefs(value.guides),
+    workspaces: normalizeSavedWorkspaces(value.workspaces, layoutOf(base)),
+    activeWorkspace: typeof value.activeWorkspace === "string" && /^(user:)?[\w-]{1,40}$/.test(value.activeWorkspace) ? value.activeWorkspace : DEFAULT_WORKSPACE_ID,
   };
 };
 
@@ -684,21 +807,120 @@ export type PanelDrop =
   /** As an icon in a side strip, above `before` (or at the bottom). */
   | { kind: "icon"; side: DockSide; before?: PanelId | null }
   /** Floating, top-left corner at x, y. */
-  | { kind: "float"; x: number; y: number; width?: number };
+  | { kind: "float"; x: number; y: number; width?: number }
+  /** A tab in `onto`'s panel (stacked with it), left of the tab `before` (or last). */
+  | { kind: "tab"; onto: PanelId; before?: PanelId | null };
 
-/** Put a panel somewhere. It is shown if it was closed. */
-export const placePanel = (p: WorkspacePrefs, id: PanelId, drop: PanelDrop): WorkspacePrefs => {
-  const cur = p.panels[id];
+/* ---------- tab groups ---------- */
+
+/** The key a panel's tab group goes by: its group's id, or its own when it stands alone. */
+export const groupKey = (p: Pick<PanelLayout, "panels">, id: PanelId): string => p.panels[id].group ?? id;
+
+/** Every member of a panel's tab group, open or closed, in panel order (just the panel, alone). */
+export const groupOf = (p: Pick<PanelLayout, "panels" | "panelOrder">, id: PanelId): PanelId[] => {
+  const g = p.panels[id].group;
+  return g ? p.panelOrder.filter((x) => p.panels[x].group === g) : [id];
+};
+
+/** The tab a group shows: the one picked last if it is open, else its first open member. */
+export const activeTab = (p: Pick<PanelLayout, "panels" | "panelOrder" | "activeTabs">, id: PanelId): PanelId => {
+  const open = groupOf(p, id).filter((x) => p.panels[x].visible);
+  const picked = p.activeTabs[groupKey(p, id)];
+  return picked && open.includes(picked) ? picked : open[0] ?? id;
+};
+
+/**
+ * Groups of one are no groups: their panel stands alone. Active tabs of
+ * groups that are gone are forgotten. Call after anything that moves panels
+ * between groups.
+ */
+export const tidyGroups = <T extends PanelLayout>(p: T): T => {
+  const count = new Map<string, number>();
+  for (const id of PANEL_IDS) {
+    const g = p.panels[id].group;
+    if (g) count.set(g, (count.get(g) ?? 0) + 1);
+  }
+  let panels = p.panels;
+  for (const id of PANEL_IDS) {
+    const g = panels[id].group;
+    if (g && (count.get(g) ?? 0) < 2) panels = { ...panels, [id]: { ...panels[id], group: null } };
+  }
+  const activeTabs: Record<string, PanelId> = {};
+  for (const [g, id] of Object.entries(p.activeTabs)) if ((count.get(g) ?? 0) >= 2 && panels[id].group === g) activeTabs[g] = id;
+  return { ...p, panels, activeTabs };
+};
+
+/**
+ * The layout as drawn: every open member of a tab group sits where the
+ * group's first open member does — same column, icon strip or float, folded
+ * or not. (A closed member keeps its own stale place until it is reopened,
+ * when it joins its group again.) Never stored.
+ */
+export const resolveGroups = <T extends PanelLayout>(p: T): T => {
+  let panels = p.panels;
+  const done = new Set<string>();
+  for (const id of p.panelOrder) {
+    const g = p.panels[id].group;
+    if (!g || done.has(g) || !p.panels[id].visible) continue;
+    done.add(g);
+    const lead = p.panels[id];
+    for (const m of groupOf(p, id)) {
+      if (m === id || !p.panels[m].visible) continue;
+      panels = { ...panels, [m]: { ...panels[m], placement: lead.placement, dock: lead.dock, float: lead.float, collapsed: lead.collapsed } };
+    }
+  }
+  return panels === p.panels ? p : { ...p, panels };
+};
+
+let groupCounter = 0;
+const newGroupId = (p: PanelLayout): string => {
+  const used = new Set(PANEL_IDS.map((id) => p.panels[id].group));
+  let g: string;
+  do {
+    groupCounter += 1;
+    g = `tabs-${groupCounter.toString(36)}`;
+  } while (used.has(g));
+  return g;
+};
+
+/**
+ * Stack `id` as a tab in `onto`'s panel, left of the tab `before` (or last),
+ * and show it. It takes on the group's place; its old group carries on
+ * without it. Dropped on its own group, it just changes places among the tabs.
+ */
+export const tabPanel = (p: WorkspacePrefs, id: PanelId, onto: PanelId, before: PanelId | null = null): WorkspacePrefs => {
+  if (id === onto && !before) return p;
+  const resolved = resolveGroups(p);
+  const target = groupOf(p, onto);
+  const g = p.panels[onto].group ?? newGroupId(p);
+  // Where the group is now: the first open member's place.
+  const lead = resolved.panels[target.find((x) => p.panels[x].visible) ?? onto];
+  const panels = { ...p.panels };
+  for (const m of target) panels[m] = { ...panels[m], group: g };
+  panels[id] = { ...panels[id], visible: true, placement: lead.placement, dock: lead.dock, float: lead.float, group: g };
+  // The group unfolds to show the tab that arrived.
+  for (const m of [...target, id]) if (panels[m].visible) panels[m] = { ...panels[m], collapsed: false };
+  const order = p.panelOrder.filter((x) => x !== id);
+  const members = order.filter((x) => panels[x].group === g);
+  const at = before && before !== id && members.includes(before) ? order.indexOf(before) : order.indexOf(members[members.length - 1]) + 1;
+  order.splice(at, 0, id);
+  return tidyGroups({ ...p, panels, panelOrder: order, activeTabs: { ...p.activeTabs, [g]: id }, flyout: p.flyout === id ? null : p.flyout });
+};
+
+/** Put a panel somewhere. It is shown if it was closed, and leaves any tab group it was in. */
+export const placePanel = (p: WorkspacePrefs, id: PanelId, drop: PanelDrop, keepGroup = false): WorkspacePrefs => {
+  if (drop.kind === "tab") return tabPanel(p, id, drop.onto, drop.before ?? null);
+  const cur = { ...p.panels[id], group: keepGroup ? p.panels[id].group : null };
   if (drop.kind === "float") {
     const width = Math.round(Math.min(Math.max(drop.width ?? cur.float.width, FLOAT_MIN_WIDTH), FLOAT_MAX_WIDTH));
-    return {
+    return tidyGroups({
       ...p,
       flyout: p.flyout === id ? null : p.flyout,
       panels: {
         ...p.panels,
         [id]: { ...cur, visible: true, placement: "float", float: { ...cur.float, x: Math.round(drop.x), y: Math.max(0, Math.round(drop.y)), width } },
       },
-    };
+    });
   }
   const panels = { ...p.panels, [id]: { ...cur, visible: true, placement: drop.kind, dock: drop.side } };
   const order = p.panelOrder.filter((x) => x !== id);
@@ -712,7 +934,84 @@ export const placePanel = (p: WorkspacePrefs, id: PanelId, drop: PanelDrop): Wor
     });
     order.splice(last >= 0 ? last + 1 : order.length, 0, id);
   }
-  return { ...p, panels, panelOrder: order, flyout: p.flyout === id ? null : p.flyout };
+  return tidyGroups({ ...p, panels, panelOrder: order, flyout: p.flyout === id ? null : p.flyout });
+};
+
+/**
+ * Move a whole tab group (a panel alone, if it isn't in one), its tabs in
+ * the same order. Dropped on another panel's tabs, every tab joins that
+ * group, and the one that was showing still is.
+ */
+export const placeGroup = (p: WorkspacePrefs, id: PanelId, drop: PanelDrop): WorkspacePrefs => {
+  const members = groupOf(p, id);
+  if (members.length < 2) return placePanel(p, id, drop);
+  if (drop.kind === "tab") {
+    if (members.includes(drop.onto)) return p;
+    const shown = activeTab(p, id);
+    let next = p;
+    for (const m of members) if (p.panels[m].visible) next = tabPanel(next, m, drop.onto, drop.before ?? null);
+    const g = next.panels[drop.onto].group;
+    return g ? { ...next, activeTabs: { ...next.activeTabs, [g]: shown } } : next;
+  }
+  const before = drop.kind !== "float" && drop.before && members.includes(drop.before) ? null : drop.kind !== "float" ? drop.before : undefined;
+  const target: PanelDrop = drop.kind === "float" ? drop : { ...drop, before };
+  // Closed members go along, so they come back in the right place.
+  let next = p;
+  for (const m of members) {
+    const wasVisible = p.panels[m].visible;
+    next = placePanel(next, m, target, true);
+    if (!wasVisible) next = { ...next, panels: { ...next.panels, [m]: { ...next.panels[m], visible: false } } };
+  }
+  return next;
+};
+
+/** Change something about every member of a panel's tab group (folding, say): they are drawn as one. */
+export const patchGroup = (p: WorkspacePrefs, id: PanelId, patch: Partial<PanelPrefs>): WorkspacePrefs => {
+  const panels = { ...p.panels };
+  for (const m of groupOf(p, id)) panels[m] = { ...panels[m], ...patch };
+  return { ...p, panels };
+};
+
+/** Take a panel out of its tab group, to stand alone just below (or beside) it. */
+export const separateTab = (p: WorkspacePrefs, id: PanelId): WorkspacePrefs => {
+  const members = groupOf(p, id);
+  if (members.length < 2) return p;
+  const here = resolveGroups(p).panels[id];
+  if (here.placement === "float") {
+    return placePanel(p, id, { kind: "float", x: here.float.x + 28, y: here.float.y + 28, width: here.float.width });
+  }
+  // Before the first panel after the group that shares its column.
+  const last = Math.max(...members.map((m) => p.panelOrder.indexOf(m)));
+  const next = p.panelOrder.slice(last + 1).find((x) => p.panels[x].visible && p.panels[x].placement === here.placement && p.panels[x].dock === here.dock);
+  return placePanel(p, id, { kind: here.placement, side: here.dock, before: next ?? null });
+};
+
+/**
+ * Move a panel — with its tab group — one place up or down among what
+ * shares its column. Groups move whole and come out with their tabs together.
+ */
+export const movePanelBy = (p: WorkspacePrefs, id: PanelId, direction: -1 | 1): WorkspacePrefs => {
+  const r = resolveGroups(p);
+  const units: { key: string; members: PanelId[] }[] = [];
+  for (const x of p.panelOrder) {
+    const key = groupKey(p, x);
+    const unit = units.find((u) => u.key === key);
+    if (unit) unit.members.push(x);
+    else units.push({ key, members: [x] });
+  }
+  const where = r.panels[id];
+  const lead = (u: { members: PanelId[] }) => u.members.find((m) => r.panels[m].visible);
+  const siblings = units.filter((u) => {
+    const l = lead(u);
+    return !!l && r.panels[l].placement === where.placement && r.panels[l].dock === where.dock;
+  });
+  const at = siblings.findIndex((u) => u.key === groupKey(p, id));
+  const other = siblings[at + direction];
+  if (at < 0 || !other) return p;
+  const i = units.indexOf(siblings[at]);
+  const j = units.indexOf(other);
+  [units[i], units[j]] = [units[j], units[i]];
+  return { ...p, panelOrder: units.flatMap((u) => u.members) };
 };
 
 /** Collapse a whole dock column to icons, as Photoshop's « button does. */
@@ -786,6 +1085,8 @@ export interface PanelGeometry {
   area: Box;
   docks: Partial<Record<DockSide, { box: Box; panels: { id: PanelId; box: Box }[] }>>;
   strips: Partial<Record<DockSide, { box: Box; panels: { id: PanelId; box: Box }[] }>>;
+  /** Title bars a panel can be dropped on to become a tab: whose they are, and each tab's box. */
+  headers?: { id: PanelId; members: PanelId[]; box: Box; tabs: { id: PanelId; box: Box }[] }[];
 }
 
 /** How close to a side of the editor a drag must come to dock there. */
@@ -803,13 +1104,24 @@ export const panelDropAt = (
   x: number,
   y: number,
   geo: PanelGeometry,
-  dragging: PanelId
+  dragging: PanelId | PanelId[]
 ): { drop: PanelDrop; line: Box } | null => {
+  const moving = Array.isArray(dragging) ? dragging : [dragging];
+  // Over another panel's title bar: stack it there as a tab. A lone tab over its own group's
+  // title bar changes places among its tabs; a whole group over its own title bar stays put.
+  for (const h of geo.headers ?? []) {
+    if (!inside(h.box, x, y)) continue;
+    const own = moving.some((m) => h.members.includes(m));
+    if (own && (moving.length > 1 || h.members.length < 2)) break;
+    const tabs = h.tabs.filter((t) => !moving.includes(t.id));
+    const before = tabs.find((t) => x < (t.box.left + t.box.right) / 2);
+    return { drop: { kind: "tab", onto: h.id, before: before?.id ?? null }, line: h.box };
+  }
   for (const kind of ["icon", "dock"] as const) {
     for (const side of ["left", "right"] as const) {
       const col = (kind === "icon" ? geo.strips : geo.docks)[side];
       if (!col || !inside(col.box, x, y)) continue;
-      const others = col.panels.filter((q) => q.id !== dragging);
+      const others = col.panels.filter((q) => !moving.includes(q.id));
       const before = others.find((q) => y < (q.box.top + q.box.bottom) / 2);
       const at = before ? before.box.top : others.length ? others[others.length - 1].box.bottom : col.box.top;
       return {
@@ -910,59 +1222,44 @@ export const useWorkspace = () => {
 
   const patchPanel = useCallback(
     (id: PanelId, patch: Partial<PanelPrefs>) =>
-      setPrefs((p) => ({ ...p, panels: { ...p.panels, [id]: { ...p.panels[id], ...patch } } })),
+      setPrefs((p) => tidyGroups({ ...p, panels: { ...p.panels, [id]: { ...p.panels[id], ...patch } } })),
     []
   );
 
-  /** Bring a panel into view: shown, expanded, and out of focus mode. */
-  const revealPanel = useCallback(
-    (id: PanelId) =>
-      setPrefs((p) => ({
-        ...p,
-        focusMode: false,
-        // A panel kept as an icon flies out rather than leaving its strip.
-        flyout: p.panels[id].placement === "icon" ? id : p.flyout,
-        panels: { ...p.panels, [id]: { ...p.panels[id], visible: true, collapsed: false } },
-      })),
-    []
-  );
+  /**
+   * Open a panel (and, in a tab group, bring its tab to the front). It
+   * comes back where its group is now, which may not be where it was.
+   */
+  const opened = (p: WorkspacePrefs, id: PanelId): WorkspacePrefs => {
+    const r = resolveGroups({ ...p, panels: { ...p.panels, [id]: { ...p.panels[id], visible: true } } });
+    const here = r.panels[id];
+    const g = p.panels[id].group;
+    const next = patchGroup(p, id, { collapsed: false });
+    return {
+      ...next,
+      focusMode: false,
+      // A panel kept as an icon flies out rather than leaving its strip.
+      flyout: here.placement === "icon" ? id : p.flyout,
+      activeTabs: g ? { ...p.activeTabs, [g]: id } : p.activeTabs,
+      panels: { ...next.panels, [id]: { ...here, visible: true, collapsed: false } },
+    };
+  };
+
+  /** Bring a panel into view: shown, expanded, its tab in front, and out of focus mode. */
+  const revealPanel = useCallback((id: PanelId) => setPrefs((p) => opened(p, id)), []);
 
   const togglePanel = useCallback(
     (id: PanelId) =>
       setPrefs((p) => {
         const shown = p.panels[id].visible && !p.focusMode;
-        return {
-          ...p,
-          focusMode: false,
-          flyout: shown ? (p.flyout === id ? null : p.flyout) : p.panels[id].placement === "icon" ? id : p.flyout,
-          panels: {
-            ...p.panels,
-            [id]: { ...p.panels[id], visible: !shown, collapsed: shown ? p.panels[id].collapsed : false },
-          },
-        };
+        if (!shown) return opened(p, id);
+        return { ...p, flyout: p.flyout === id ? null : p.flyout, panels: { ...p.panels, [id]: { ...p.panels[id], visible: false } } };
       }),
     []
   );
 
-  /** Move a panel one slot up or down among its dock neighbours. */
-  const movePanel = useCallback(
-    (id: PanelId, direction: -1 | 1) =>
-      setPrefs((p) => {
-        const { dock, placement } = p.panels[id];
-        const siblings = p.panelOrder.filter(
-          (x) => p.panels[x].dock === dock && p.panels[x].placement === placement && p.panels[x].visible
-        );
-        const at = siblings.indexOf(id);
-        const swapWith = siblings[at + direction];
-        if (!swapWith) return p;
-        const order = [...p.panelOrder];
-        const i = order.indexOf(id);
-        const j = order.indexOf(swapWith);
-        [order[i], order[j]] = [order[j], order[i]];
-        return { ...p, panelOrder: order };
-      }),
-    []
-  );
+  /** Move a panel (with its tab group) one slot up or down among its dock neighbours. */
+  const movePanel = useCallback((id: PanelId, direction: -1 | 1) => setPrefs((p) => movePanelBy(p, id, direction)), []);
 
   const resetWorkspace = useCallback(
     () =>
@@ -977,11 +1274,15 @@ export const useWorkspace = () => {
         // Resetting the layout must never switch off what protects the work.
         autosave: p.autosave,
         layersPanel: p.layersPanel,
+        // Saved workspaces are the user's own work too.
+        workspaces: p.workspaces,
       })),
     []
   );
 
   const dropPanel = useCallback((id: PanelId, drop: PanelDrop) => setPrefs((p) => placePanel(p, id, drop)), []);
+  const dropGroup = useCallback((id: PanelId, drop: PanelDrop) => setPrefs((p) => placeGroup(p, id, drop)), []);
+  const patchPanelGroup = useCallback((id: PanelId, patch: Partial<PanelPrefs>) => setPrefs((p) => patchGroup(p, id, patch)), []);
 
-  return { prefs, update, patchPanel, revealPanel, togglePanel, movePanel, dropPanel, resetWorkspace };
+  return { prefs, update, patchPanel, patchGroup: patchPanelGroup, revealPanel, togglePanel, movePanel, dropPanel, dropGroup, resetWorkspace };
 };

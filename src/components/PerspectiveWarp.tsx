@@ -37,7 +37,6 @@ import {
   straighten,
 } from "../lib/filters/perspectiveWarp";
 import { perspectiveGrid } from "../lib/filters/perspectiveWarpRender";
-import { drawMesh } from "../lib/filters/meshWarp";
 import { apply, pointInPolygon, squareToQuad } from "../lib/transform";
 import { BarDivider, Button } from "./controls";
 import { BarCheck, WarpStageView, ZoomSelect } from "./warp/stage";
@@ -109,25 +108,24 @@ export const PerspectiveWarp = ({ settings: initial, target, sample, sampleScale
     const b = st.base;
     if (!b) return;
     const cur = sRef.current;
-    st.paint((out, margin) => {
-      if (phaseRef.current !== "warp" || !perspectiveActive(cur)) {
-        // Layout shows the picture as it is.
-        out.data.fill(0);
-        for (let y = 0; y < b.height; y += 1) out.data.set(b.data.subarray(y * b.width * 4, (y + 1) * b.width * 4), ((y + margin) * out.width + margin) * 4);
-        return;
-      }
-      // A coarser grid while a corner is dragged; the full one once it is let go.
-      const g = perspectiveGrid(cur, b.width / b.height, quick.current ? 56 : 112);
-      const rest = new Float32Array(g.rest.length);
-      const pos = new Float32Array(g.pos.length);
-      for (let i = 0; i < rest.length; i += 2) {
-        rest[i] = g.rest[i] * b.width;
-        rest[i + 1] = g.rest[i + 1] * b.height;
-        pos[i] = g.pos[i] * b.width + margin;
-        pos[i + 1] = g.pos[i + 1] * b.height + margin;
-      }
-      drawMesh(b, { rest, pos, tris: g.tris }, out);
-    });
+    if (phaseRef.current !== "warp" || !perspectiveActive(cur)) {
+      // Layout shows the picture as it is.
+      st.paintMesh(null);
+      return;
+    }
+    const margin = st.margin;
+    // A coarser grid while a corner is dragged; the full one once it is let go.
+    const g = perspectiveGrid(cur, b.width / b.height, quick.current ? 56 : 112);
+    const rest = new Float32Array(g.rest.length);
+    const pos = new Float32Array(g.pos.length);
+    for (let i = 0; i < rest.length; i += 2) {
+      rest[i] = g.rest[i] * b.width;
+      rest[i + 1] = g.rest[i + 1] * b.height;
+      pos[i] = g.pos[i] * b.width + margin;
+      pos[i + 1] = g.pos[i + 1] * b.height + margin;
+    }
+    // Drawn in a worker where the browser can (see useWarpStage): the corners never wait for the picture.
+    st.paintMesh({ rest, pos, tris: g.tris });
   };
   const drawRef = useRef(draw);
   drawRef.current = draw;

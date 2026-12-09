@@ -241,6 +241,9 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
   const [space, setSpace] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** How far along the render in the worker is, in whole percent — null until it says. */
+  const [progress, setProgress] = useState<number | null>(null);
+  const onProgress = useCallback((fraction: number) => setProgress(Math.round(fraction * 100)), []);
   const [status, setStatus] = useState("");
   const [hover, setHover] = useState<Pt | null>(null);
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -273,11 +276,14 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
     setBases(null);
     if (!sample) return;
     let live = true;
+    // Ahead of background work in the worker pool, and dropped if the workspace closes first.
+    const stop = new AbortController();
+    const lane = { priority: "interactive" as const, signal: stop.signal };
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
     const small = fitPixels(sample, DRAFT_MAX);
     void Promise.all([
-      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }),
-      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }) : null,
+      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, lane),
+      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }, lane) : null,
     ]).then(
       ([full, draft]) => {
         if (!live) return;
@@ -287,6 +293,7 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
 
@@ -361,12 +368,14 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
       return;
     }
     let live = true;
-    runFilters({ img: bases.full.px, stack: [{ settings: beforeS, blendMode: "normal", opacity: 100 }], mask: null, pxScale: bases.full.scale }).then(
+    const stop = new AbortController();
+    runFilters({ img: bases.full.px, stack: [{ settings: beforeS, blendMode: "normal", opacity: 100 }], mask: null, pxScale: bases.full.scale }, { priority: "user", signal: stop.signal }).then(
       (out) => live && setBeforePx(out && out.data ? out : bases.full.px),
       () => live && setBeforePx(bases.full.px)
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [bases, beforeS]);
 
@@ -379,13 +388,19 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
       return;
     }
     let live = true;
+    // A render of settings that have since changed is work nobody will see: it is cancelled with them.
+    const stop = new AbortController();
     const timer = window.setTimeout(
       () =>
         schedule(async () => {
           if (!live) return;
           setBusy(true);
+          setProgress(null);
           try {
-            const out = await runFilters({ img: base.px, stack: [{ settings: shown, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale });
+            const out = await runFilters(
+              { img: base.px, stack: [{ settings: shown, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale },
+              { priority: "interactive", signal: stop.signal, onProgress: dragging ? undefined : onProgress }
+            );
             if (live) showOut(out && out.data ? out : base.px);
           } catch {
             // Leave the last picture up.
@@ -397,9 +412,10 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
     );
     return () => {
       live = false;
+      stop.abort();
       window.clearTimeout(timer);
     };
-  }, [bases, shown, preview, dragging, beforePx, showOut, schedule]);
+  }, [bases, shown, preview, dragging, beforePx, showOut, schedule, onProgress]);
 
   /* ---------- the histogram and overlays, off the render path ---------- */
 
@@ -1375,7 +1391,7 @@ export const CameraRaw = ({ settings: initial, target, sample, sampleScale = 1, 
               {after}
             </div>
             <div className="pointer-events-none absolute bottom-2 left-3 text-[10.5px] text-[var(--text-faint)]" role="status">
-              {status || (sample && !bases ? "Preparing the layer…" : busy ? (dragging ? "Rendering draft…" : "Rendering…") : aiBusy ? "Asking the AI server…" : "")}
+              {status || (sample && !bases ? "Preparing the layer…" : busy ? (dragging ? "Rendering draft…" : progress !== null && progress > 0 ? `Rendering… ${progress} %` : "Rendering…") : aiBusy ? "Asking the AI server…" : "")}
             </div>
           </div>
           <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[11px]">

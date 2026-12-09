@@ -62,6 +62,7 @@ import { prng } from "./noise";
 import type { Inside, PlaneOp } from "./blur";
 import { fitPixels, gaussianPlane, irisInside, kernelOp } from "./blur";
 import { lensLevels } from "./blurGallery";
+import { progressSpan, reportProgress } from "../jobs/progress";
 // A cycle (cameraRaw.ts re-exports this file), so these are only ever used inside functions, never while the modules load.
 import { CAMERA_RAW_LIMITS, cameraRawProfile, decodeRaster, encodeRaster } from "./cameraRaw";
 
@@ -3499,8 +3500,18 @@ export const renderCameraRaw = (img: Pixels, s: CameraRawSettings, pxScale: numb
   const grain = s.effects.grain.amount > 0;
   if (!geo && !optics && !spots.length && !eyes.length && !gfl.any && !masks.length && !detail && !lens && !vignette && !grain) return { ...img, data: new Uint8ClampedArray(img.data) };
 
+  // Progress, a stage at a time: each stage's share is roughly what it costs.
+  const cost = { geo: geo ? 3 : 0, optics: optics ? 2 : 0, spots: spots.length + eyes.length, global: gfl.any ? 3 : 0, masks: masks.length * 2, detail: detail ? 4 : 0, lens: lens ? 6 : 0, finish: (vignette ? 1 : 0) + (grain ? 1 : 0) + 1 };
+  const total = Object.values(cost).reduce((a, b) => a + b, 0);
+  let spent = 0;
+  const stage = (share: number) => {
+    spent += share;
+    reportProgress(spent / total);
+  };
+
   let P = toPlanes(img);
   if (geo) P = applyGeometryPlanes(P, s, f);
+  stage(cost.geo);
   // Range masks measure the picture as it comes out of Geometry — what the workspace shows them on.
   const needsSrc = masks.some((m) => m.components.some((c) => c.kind === "color" || c.kind === "luminance"));
   const rangeSrc = needsSrc ? copyPlanes(P) : null;
@@ -3527,15 +3538,23 @@ export const renderCameraRaw = (img: Pixels, s: CameraRawSettings, pxScale: numb
     }
     if (o.vignette.amount) lensVignette(P, f, o.vignette.amount, o.vignette.midpoint);
   }
+  stage(cost.optics);
   for (const spot of spots) healSpot(P, f, spot);
   for (const eye of eyes) redEyeFix(P, f, eye);
+  stage(cost.spots);
   if (gfl.any) globalStage(P, s, f, p, gfl);
+  stage(cost.global);
   if (masks.length) {
     const lp = new LocalPlanes(copyPlanes(P), f);
-    for (const m of masks) applyMask(P, m, maskCoverageImpl(m, f, rangeSrc), lp, fringeK);
+    for (const m of masks) {
+      applyMask(P, m, maskCoverageImpl(m, f, rangeSrc), lp, fringeK);
+      stage(2);
+    }
   }
   if (detail) detailStage(P, s, f);
-  if (lens) lensBlurStage(P, s, f);
+  stage(cost.detail);
+  if (lens) progressSpan(spent / total, (spent + cost.lens) / total, () => lensBlurStage(P, s, f));
+  spent += cost.lens;
   if (vignette) postCropVignette(P, f, s.effects.vignette);
   if (grain) grainStage(P, s, f);
   return fromPlanes(P);

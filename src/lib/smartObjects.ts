@@ -310,11 +310,17 @@ const placeContent = (c: LabelElement, el: SmartObjectElement, source: SmartObje
   for (const key of ["flipX", "flipY", "distort"] as const) if (placed[key] === undefined) delete placed[key];
   // Type and strokes scale with the layer, as Photoshop applies the transform.
   if ((placed.type === "text" || placed.type === "number") && Math.abs(k - 1) > 1e-6) {
+    const scaled = (n: number) => Math.round(n * k * 100) / 100;
     placed.typography = {
       ...placed.typography,
-      fontSize: Math.round(placed.typography.fontSize * k * 100) / 100,
-      letterSpacing: Math.round(placed.typography.letterSpacing * k * 100) / 100,
+      fontSize: scaled(placed.typography.fontSize),
+      letterSpacing: scaled(placed.typography.letterSpacing),
     };
+    // The optional measures scale too, where the layer sets them.
+    for (const key of ["baselineShift", "indentLeft", "indentRight", "indentFirst", "spaceBefore", "spaceAfter"] as const) {
+      const value = placed.typography[key];
+      if (value) placed.typography[key] = scaled(value);
+    }
   }
   if (placed.type === "shape" && Math.abs(k - 1) > 1e-6) {
     placed.border = { ...placed.border, width: placed.border.width * k, radius: placed.border.radius * k };

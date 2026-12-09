@@ -195,14 +195,21 @@ large), whether a thumbnail shows just the layer or the layer on the whole label
 behind its transparent parts (checkerboard, white, black or a colour of your own), and
 whether blend mode and opacity show on every row. They are kept with the workspace.
 
-## Panels: docked, floating or icons
+## Panels: docked, floating, icons or tabs — and workspaces
 
-Every panel (Layers, Properties, Paths, Fonts, Brush settings, Print run, Generative AI)
-can live in three places, and a drag of its **title bar** moves it between them:
+Every panel (Layers, Properties, Navigator, Paths, History, Character, Fonts, Brush
+settings, Print run, Generative AI) can live in four ways, and a drag of its **title bar**
+moves it between them:
 
 - **Docked** in the column at either side of the canvas. Drop a panel on a dock to join
   it — a line shows which panel it lands above — or within a few pixels of a bare edge
   of the editor to start a dock there.
+- **Stacked as tabs** with other panels. Drop a panel on another panel's title bar (it
+  lights up) to add it as a tab there, left of the tab under the pointer. Click a tab to
+  bring it to the front; click the front tab to fold the group. Drag a **tab** to move
+  just that panel out; drag the **grip** at the left of the title bar to move the whole
+  group — docked, floating or as icons, its tabs stay together. A panel closed from a
+  group comes back into it, in front, when it is reopened.
 - **Floating** anywhere over the editor. Its edges snap to the editor's edges and to
   other floating panels; drag the bottom-right corner to resize (double-click it to fit
   the contents). Clicking the title folds it to its title bar.
@@ -212,9 +219,54 @@ can live in three places, and a drag of its **title bar** moves it between them:
   button at the top of the strip opens it out again.
 
 Esc cancels a drag. The same moves are in each panel's ⋯ menu (*Float*, *Dock on the
-left/right*, *Collapse to icon*, *Move up/down*, *Close panel*). Closed panels come back
-from the **Window** menu, and *Window ▸ Reset workspace* puts them all back where they
-started. The layout is remembered between sessions.
+left/right*, *Collapse to icon*, *Move up/down*, *Separate … from tabs*, *Close*, *Close
+tab group*); moves from the menu take the whole tab group along. Closed panels come back
+from the **Window** menu.
+
+### Workspaces
+
+A workspace is a saved arrangement: which panels are open, where each one is, which are
+stacked as tabs, how wide the docks are and which bars show. Tool settings, preferences
+and designs are not part of it. Switch from the **workspace button** in the menu bar (it
+shows the one in use) or **Window ▸ Workspace**:
+
+- **Essentials** — the everyday arrangement the editor starts with.
+- **Retouching** — the whole left side for the canvas; navigator, layers/paths/history
+  (as tabs) and brush settings on the right.
+- **Layout** — layers and paths on the left; properties, character/fonts and the print
+  run on the right.
+- **Typography** — the Character panel and fonts up front, with layers and properties.
+
+Move panels about and the button shows a dot: the workspace has changed since it was
+picked. **Reset “…”** puts it back; **New workspace…** saves what is on screen under a
+name (saving under an existing saved name replaces it); **Save changes to “…”** updates
+the saved workspace in use; **Manage workspaces…** renames and deletes them. The
+built-in ones can't be overwritten — save under a new name instead.
+
+The editor always reopens exactly as it was left — the workspace in use, and any changes
+made to it since. *Window ▸ Appearance & workspace ▸ Reset workspace* puts the layout
+and appearance back to the start; saved workspaces are kept.
+
+## Getting around: Navigator, zoom and Fit on screen
+
+- **Navigator panel** (*Window ▸ Navigator*, or *View ▸ Navigator*; open by default at the
+  top of the right dock). It shows the whole label in miniature with a red frame around the
+  part the work area is showing. **Drag the frame to pan**; click anywhere else on the
+  thumbnail to bring the view there (and keep dragging). With the thumbnail focused the
+  arrow keys nudge the view. Beneath it are a typeable percentage, a **zoom slider**
+  (10–800 %, logarithmic, so every bit of travel zooms by the same factor), − / + and
+  **Fit**. The thumbnail redraws a moment after edits pause, so it never slows a drag.
+- **Status bar.** The zoom at the right is a field: click it, type a percentage (`150`,
+  `62.5%`) and press Enter. Esc puts the old value back, ↑ ↓ step through the zoom levels,
+  out-of-range values clamp to 10–800 %. − / + step, and **Fit** lights while the label is
+  following the window.
+- **Fit on screen** — *View ▸ Fit on screen*, **Ctrl/⌘+0** or plain **0** — shows the whole
+  label as large as the work area allows and keeps it fitted as the window changes.
+  *View ▸ Zoom to* has 25, 50, 100, 200 and 400 %; **Ctrl/⌘+1** is 100 %.
+- **Zoom tool (Z).** Its options bar has the same typeable percentage, **Fit screen**, and
+  one-click 25 / 50 / 100 / 200 / 400 % buttons (the Hand tool shows them too).
+- Zooming from a menu, a key, a field or the slider keeps the **middle of the view** where
+  it is; Alt+scroll, pinch and Zoom-tool clicks zoom about the pointer.
 
 ## Small screens & distraction-free
 
@@ -292,6 +344,40 @@ feather, contrast and shift edge. **Refine hair** uses the server's matting mode
 (BiRefNet-matting) when installed. Output goes to a selection, a layer mask or a
 new masked layer.
 
+## Type: the Character panel & type on a path
+
+**Window ▸ Character** (or *Character…* in the Type tool's options bar) holds every
+character and paragraph setting in one panel. It edits all the selected text and
+serial-number layers at once, as one undo step; with none selected it sets how the Type
+tool styles the next text you place. The Properties panel's Character and Paragraph tabs
+show the same controls.
+
+- **Character**: font, weight, size, line height, tracking (letter spacing), bold, italic,
+  underline, strikethrough, all caps, small caps, colour, baseline shift, capitalisation.
+- **Paragraph**: align left / centre / right / justify, vertical align (box text), left and
+  right indent, first-line indent, space before and after. Once an indent or spacing is
+  set, every line break starts a paragraph of its own.
+
+Styles apply to the whole layer; there is no per-word styling. Settings a layer doesn't
+use aren't saved with it, so layers from before the panel load and draw as they did.
+
+**Type on a path**: with a path showing (drawn with the Pen, or picked in the Paths panel),
+click it with the Type tool and the text runs along it. *Set Type on Path* in the Paths
+panel's right-click menu does the same.
+
+- The layer takes its **own copy** of the path, as Photoshop does; the path you clicked
+  stays in the Paths panel unchanged. Select the layer and its path appears there as
+  *Type Path*.
+- Reshape that path with Direct Selection, Path Selection or the Pen tools and the type
+  **reflows as you drag**. Moving, rotating and transforming the layer carries the path
+  along; resizing it scales the type.
+- Left-aligned type starts where you clicked; centred type sits on the middle of the path
+  and right-aligned type ends at its end. **Position on path** (Properties ▸ Text, or the
+  Character panel) moves it, **Flip to the other side** runs it back along the other side,
+  and baseline shift lifts it off the path.
+- It is one line: line breaks read as spaces, and type that runs past the end of the path
+  is not drawn. **Release from path** turns it back into ordinary point text.
+
 ## Layer masks
 
 Any layer can have a mask: white reveals, black hides, greys blend. It is
@@ -305,6 +391,36 @@ non-destructive and prints exactly as shown.
 - Delete with a selection active hides those pixels via the mask (or clears them on
   a pixel layer) — it never deletes the layer. Ctrl+J copies the selected pixels to
   a new masked layer.
+
+## Retouching: Clone Stamp & Spot Healing Brush
+
+Both paint with the **brush engine**: Size, Hardness, Opacity, Flow, spacing, smoothing,
+airbrush, pressure and the shape dynamics of *Brush settings* all apply (`[` `]` size,
+Shift+`[` `]` hardness; Shift-click draws a straight line from the last stroke). They work
+on the **selected pixel layer** (rasterize other layers first, Layer ▸ Rasterize) or, when
+its mask thumbnail is targeted, on its **layer mask** in greys. A layer's mask keeps hiding
+what it hides, while painting too, and a pixel selection limits the strokes to it.
+
+| Tool | Key | Options |
+|---|---|---|
+| **Clone stamp** | S | Mode (every blend mode), Opacity, Flow, **Aligned**, **Sample** (Current layer, Current & below, All layers), **Ignore adjustment layers**, and **Clone source**: W/H scale (linked or not), angle, flip horizontal/vertical, and the overlay (show, opacity, clipped to the brush, auto-hide while painting, invert) |
+| **Spot healing brush** | J (Shift+J cycles to Remove) | Mode (Normal, Replace, Multiply, Screen, Darken, Lighten, Color, Luminosity), **Type** (Content-aware, Create texture, Proximity match), **Sample all layers**, **Diffusion** (1–7), Opacity, Flow |
+
+- **Clone stamp**: Alt-click sets the source (the cursor becomes a target while Alt is
+  held), then paint. A crosshair shows where the brush is sampling, and the overlay
+  previews the source under the brush. With **Aligned** the offset between source and
+  brush carries over from one stroke to the next; without it, every stroke starts again
+  from the source point. Sampling *All layers* onto an empty layer above the picture keeps
+  the retouch on its own layer.
+- **Spot healing brush**: paint over a blemish; when the stroke ends the area is rebuilt
+  from its surroundings and **healed in**: the difference between picture and patch at the
+  edge of the stroke is spread smoothly across it (a Poisson-style membrane), so the patch
+  keeps its texture and takes on the surrounding tone. *Content-aware* uses the same patch
+  synthesis as Edit ▸ Fill; *Create texture* weaves blocks from around the spot; *Proximity
+  match* copies the nearby patch whose surroundings fit best. Low **Diffusion** keeps grain
+  and fine detail, high smooths it (skin); **Replace** keeps all the grain whatever the
+  Diffusion. With **Sample all layers** and no pixel layer selected, it heals onto a new
+  empty layer. Everything runs in the browser; no AI server is needed.
 
 ## Smart objects & smart filters
 
@@ -765,9 +881,19 @@ Each dialog has a preview square (a patch at 100 %; the whole layer for blurs, d
 Add Noise keeps its grain fixed per filter, so a smart filter looks the same on every
 redraw and print.
 
-Filters run in a Web Worker at print resolution. Filtered smart objects are drawn from
-the label's own HTML (fonts, layer styles and all) through an SVG `foreignObject`;
-where a browser refuses that, the canvas compositor the selection tools use stands in.
+Filters run in Web Workers at print resolution, so the editor stays usable while a
+heavy one renders — keep painting, moving layers or zooming. Anything that takes more
+than a moment shows in the **progress indicator** in the corner of the canvas (what is running,
+on which layer, how far along), with **Cancel** where it can be stopped: a cancelled
+filter leaves the layer as it was. Smart filters re-render in the background behind
+whatever you are doing, and the previous picture stays up until the new one is ready.
+The workspaces (Camera Raw, Filter Gallery, Blur Gallery) show their own percentage,
+and drop a render the moment its settings change. If a layer is edited or moved while a
+filter is still running on it, the result is discarded rather than pasted over the edit.
+
+Filtered smart objects are drawn from the label's own HTML (fonts, layer styles and
+all) through an SVG `foreignObject`; where a browser refuses that, the canvas
+compositor the selection tools use stands in.
 
 ## Generative editing
 
@@ -782,7 +908,7 @@ after a reload *Generate more* rebuilds the request from the layers underneath.
 | Generative fill (prompt, or empty = fill from surroundings) | task bar, AI panel, Edit menu | `inpaint` (`remove` when no prompt) |
 | Generative replace | AI panel | `inpaint` |
 | Prompt-free removal of a selection | task bar, AI panel | `remove` (LaMa) |
-| Remove tool — paint over things | J | `remove` |
+| Remove tool — paint over things | J (Shift+J from Spot Healing) | `remove` |
 | Generative expand / outpainting | Image menu, task bar | `inpaint` or `remove` |
 | Text to image (fills the selection, if any) | AI panel | `generate` (LCM Dreamshaper, SDXL, FLUX.1 schnell…) |
 | Generate similar (variations) | Image menu, task bar | `variations` |
@@ -836,6 +962,13 @@ src/lib/selection/   pixel selection engine (pure TypeScript, unit tested)
   compose.ts           renders the label/layers to pixels for analysis and AI input
   useSelection.ts      selection state, tool gestures, AI selection commands
 src/lib/masks.ts     layer masks: geometry (rotation, crop, flips), CSS, storage
+src/lib/textLayout.ts   type: the CSS a typography becomes, paragraphs, point text, type on a path
+src/lib/typography.ts   reading a typography back (clamped; optional settings kept only when on)
+src/lib/retouch/     the Clone Stamp and Spot Healing Brush
+  settings.ts          their options and how stored ones are read back (pure)
+  clone.ts             where a brushed point copies from: source, aligned anchor, scale/rotate/flip (pure)
+  heal.ts              spot healing: proximity match, texture, content-aware, the healing membrane (pure)
+  source.ts            what they sample (the layer, or the label from it down or all of it) in any target's pixels
 src/lib/smartObjects.ts  smart objects: convert, linked sources, Convert to Layers, contents tabs (pure)
 src/lib/smartRender.ts   filtered smart objects: rasterise contents, run filters, cache by identity
 src/lib/filterOps.ts     filters on layers (smart or destructive), filter masks, Rasterize
@@ -864,13 +997,27 @@ src/lib/filters/
                        the planes' map as a fine grid, drawn (pure)
   cameraRawRender.ts, filterGalleryRender.ts
                        the doors to the two big engines, kept out of the startup code
-  runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
+  runner.ts            runs a stack through the job pool (below)
+src/lib/jobs/        heavy pixel work off the main thread
+  pool.ts              a pool of Web Workers: priorities, cancellation, progress; inline where there are none
+  pixelWorker.ts       a pool worker
+  tasks.ts             the jobs: render (decode → room → filter stack through the mask → trim → PNG),
+                       Content-Aware Fill, decode, encode (pure; what pulls in every engine)
+  codec.ts             decoding and PNG encoding with OffscreenCanvas, for workers
+  render.ts            the main thread's side: renderPixels, decodePixels, encodePng, with <canvas> fallbacks
+  progress.ts          how an engine's loop reports how far it is (reportProgress, progressSpan)
+  activity.ts          what the editor is busy with, for components/ActivityIndicator.tsx
+src/components/warp/stageWorker.ts, stageSurface.ts
+                       the warp workspaces' picture, drawn in a worker on their own canvas (OffscreenCanvas)
 src/lib/lazyComponent.tsx  components whose code loads on demand (components/lazy.ts lists them)
 src/lib/layerOps.ts  selection × layer operations (mask from selection, Ctrl+J, …)
 src/lib/layers.ts    the layer tree over a flat array: groups, moves, and where a drag in the panel lands (pure)
-src/lib/workspace.ts panel layout (docked / floating / icon), where a dragged panel drops, snapping; Layers panel options
+src/lib/workspace.ts panel layout (docked / floating / icon / tab groups), where a dragged panel drops, snapping; Layers panel options
+src/lib/workspaces.ts named workspaces: the presets, saving, switching, "changed since" (pure)
 src/components/LayerList.tsx, LayerThumb.tsx   the Layers panel's rows and their live thumbnails
-src/components/Dock.tsx, usePanelLayout.tsx    dock columns, icon strips, floating panels and dragging between them
+src/components/Dock.tsx, usePanelLayout.tsx    dock columns, icon strips, floating panels, tab groups and dragging between them
+src/components/WorkspaceDialogs.tsx             the workspace switcher, New workspace… and Manage workspaces…
+src/components/Retouch.tsx, RetouchOptions.tsx  Clone Stamp and Spot Healing on the canvas (strokes, Alt-click source, overlay) and their options
 src/lib/ai/
   types.ts             capabilities, request/response shapes, the AiProvider interface
   http.ts              provider for the local server (sync calls + job queue, cancel)
@@ -910,6 +1057,27 @@ ai-server/           Python (FastAPI) model server with a pluggable registry
   fetched in the background once the editor is idle or the first time one opens. Add a dialog to
   `src/components/lazy.ts` to give it the same treatment; `src/test/startupCode.test.ts`
   fails if startup code imports an engine or one of these dialogs directly.
+- **Heavy pixel work runs in a pool of Web Workers** (`src/lib/jobs`), up to four,
+  started as needed. A layer is decoded, given room, filtered, trimmed and compressed
+  to a PNG entirely in a worker (OffscreenCanvas); the main thread only sends the
+  request and receives a data URL. Jobs have a priority — a dialog's live preview
+  (`interactive`) goes before a command (`user`), which goes before smart filters
+  re-rendering (`background`), and background work never takes the last free worker.
+  A job takes an `AbortSignal`: a queued one is dropped, a running one stops at its next
+  pause or has its worker terminated and replaced. Engines report progress with
+  `reportProgress(fraction)` from their outer loop (free when nobody listens); wrap long
+  work in `withActivity(label, detail, ({ signal, onProgress }) => …)` to show it in the
+  indicator. Where OffscreenCanvas or workers are missing (older Safari, tests) the same
+  code runs with a `<canvas>` or on the main thread, with the same pixels.
+- **Big embedded pictures are shown through blob: URLs** (`src/lib/displayUrl.ts`). A
+  layer's pixels live in the design as a data: URL, and every `<img>` given one makes
+  the browser parse the whole file again on the main thread — once on the canvas, once
+  per thumbnail, once per label on the print sheet: seconds, for a large layer. `Label`
+  hands the DOM a short blob: URL to the same bytes instead, shared by all of them. The
+  design is unchanged, and rasterising still inlines the data: URLs it needs.
+- **Puppet Warp and Perspective Warp draw in a worker** too: their canvas is handed over
+  with `transferControlToOffscreen`, and only the newest mesh is drawn, so pins and
+  corners follow the pointer however large the layer is.
 - **The print sheet** is always in the page (so any way of printing works) but never
   holds an edit up: it updates at low priority, waits for a drag to finish, and is
   brought up to date by the browser's `beforeprint` event.

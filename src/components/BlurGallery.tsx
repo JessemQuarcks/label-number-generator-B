@@ -298,6 +298,9 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
   const [showPins, setShowPins] = useState(true);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** How far along the render in the worker is, in whole percent — null until it says. */
+  const [progress, setProgress] = useState<number | null>(null);
+  const onProgress = useCallback((fraction: number) => setProgress(Math.round(fraction * 100)), []);
   /** Path Blur: the path being drawn, point by point. */
   const [drawing, setDrawing] = useState<string | null>(null);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
@@ -423,11 +426,14 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
     setBases(null);
     if (!sample) return;
     let live = true;
+    // Ahead of background work in the worker pool, and dropped if the workspace closes first.
+    const stop = new AbortController();
+    const lane = { priority: "interactive" as const, signal: stop.signal };
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
     const small = fitPixels(sample, DRAFT_MAX);
     void Promise.all([
-      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }),
-      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }) : null,
+      runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, lane),
+      small.scale < 1 ? runFilters({ img: small.img, stack, mask: null, pxScale: sampleScale * small.scale }, lane) : null,
     ]).then(
       ([full, draft]) => {
         if (!live) return;
@@ -437,6 +443,7 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
 
@@ -484,13 +491,19 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
       return;
     }
     let live = true;
+    // A render of settings that have since changed is work nobody will see: it is cancelled with them.
+    const stop = new AbortController();
     const timer = window.setTimeout(
       () =>
         schedule(async () => {
           if (!live) return;
           setBusy(true);
+          setProgress(null);
           try {
-            const out = await runFilters({ img: base.px, stack: [{ settings: s, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale });
+            const out = await runFilters(
+              { img: base.px, stack: [{ settings: s, blendMode: "normal", opacity: 100 }], mask: null, pxScale: base.scale },
+              { priority: "interactive", signal: stop.signal, onProgress: dragging ? undefined : onProgress }
+            );
             if (live) draw(out);
           } catch {
             // Leave the last picture up.
@@ -502,9 +515,10 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
     );
     return () => {
       live = false;
+      stop.abort();
       window.clearTimeout(timer);
     };
-  }, [bases, s, preview, dragging, draw, schedule]);
+  }, [bases, s, preview, dragging, draw, schedule, onProgress]);
 
   /* ---------- fitting the picture to the stage ---------- */
 
@@ -1283,7 +1297,7 @@ export const BlurGallery = ({ settings: initial, tool: initialTool, target, samp
             </p>
           )}
           <div className="pointer-events-none absolute bottom-2 left-3 text-[10.5px] text-[var(--text-faint)]">
-            {sample && !bases ? "Preparing the layer…" : busy ? (dragging ? "Rendering draft…" : "Rendering…") : preview ? "" : "Preview off"}
+            {sample && !bases ? "Preparing the layer…" : busy ? (dragging ? "Rendering draft…" : progress !== null && progress > 0 ? `Rendering… ${progress} %` : "Rendering…") : preview ? "" : "Preview off"}
           </div>
         </div>
         <aside className="flex w-72 shrink-0 flex-col overflow-y-auto border-l border-[var(--border)] bg-[var(--surface)]" aria-label="Blur Tools">

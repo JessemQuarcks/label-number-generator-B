@@ -363,12 +363,14 @@ export const Liquify = ({ settings: initial, target, sample, sampleScale = 1, be
     if (!sample) return;
     let live = true;
     const stack = (below ?? []).map((b) => ({ settings: b, blendMode: "normal" as const, opacity: 100 }));
-    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }).then(
+    const stop = new AbortController();
+    void runFilters({ img: sample, stack, mask: null, pxScale: sampleScale }, { priority: "interactive", signal: stop.signal }).then(
       (px) => live && setBase(px),
       () => live && setBase(sample)
     );
     return () => {
       live = false;
+      stop.abort();
     };
   }, [sample, sampleScale, below]);
   const baseRef = useRef<Pixels | null>(null);

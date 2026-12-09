@@ -15,9 +15,8 @@ import type {
   LayerGroup,
   PrintData,
   PrintSettings,
-  Typography,
 } from "../types";
-import { DEFAULT_BORDER, DEFAULT_PRINT, DEFAULT_TYPOGRAPHY } from "./defaults";
+import { DEFAULT_BORDER, DEFAULT_PRINT } from "./defaults";
 import { MAX_CELL_LENGTH, MAX_DATA_COLUMNS } from "./printData";
 import {
   asBoolean,
@@ -61,6 +60,8 @@ import { effectId, GALLERY_EFFECT_MAX } from "./filters/filterGallery";
 import { COLOR_MODELS } from "./colorMode";
 import { normalizeGuides } from "./guides";
 import { normalizeDesignPaths, normalizeVectorMask, normalizeVectorPath } from "./paths/normalize";
+import { normalizeTypography } from "./typography";
+import { normalizeTextPath } from "./textLayout";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
 
@@ -88,9 +89,6 @@ const BORDER_STYLES = [
   "groove",
   "ridge",
 ] as const;
-const ALIGNS = ["left", "center", "right", "justify"] as const;
-const V_ALIGNS = ["top", "middle", "bottom"] as const;
-const TRANSFORMS = ["none", "uppercase", "lowercase", "capitalize"] as const;
 const FITS = ["contain", "cover", "fill"] as const;
 const UNITS = ["mm", "cm"] as const;
 
@@ -101,33 +99,6 @@ const normalizeBorder = (value: unknown, fallback: Border = DEFAULT_BORDER): Bor
     width: Math.min(asNonNegative(value.width, fallback.width), 100),
     color: asCssValue(value.color, fallback.color),
     radius: Math.min(asNonNegative(value.radius, fallback.radius), MAX_SIZE_MM),
-  };
-};
-
-/** Snap an arbitrary number to the nearest CSS font weight step (100–900). */
-const normalizeWeight = (value: unknown): number => {
-  const n = asNumber(value, DEFAULT_TYPOGRAPHY.fontWeight);
-  const snapped = Math.round(n / 100) * 100;
-  return Math.min(Math.max(snapped, 100), 900);
-};
-
-const normalizeTypography = (value: unknown): Typography => {
-  if (!isRecord(value)) return { ...DEFAULT_TYPOGRAPHY };
-  return {
-    fontFamily: asCssValue(value.fontFamily, DEFAULT_TYPOGRAPHY.fontFamily, 200),
-    fontSize: Math.min(asPositive(value.fontSize, DEFAULT_TYPOGRAPHY.fontSize), 400),
-    fontWeight: normalizeWeight(value.fontWeight),
-    italic: asBoolean(value.italic, DEFAULT_TYPOGRAPHY.italic),
-    underline: asBoolean(value.underline, DEFAULT_TYPOGRAPHY.underline),
-    color: asCssValue(value.color, DEFAULT_TYPOGRAPHY.color),
-    align: asEnum(value.align, ALIGNS, DEFAULT_TYPOGRAPHY.align),
-    verticalAlign: asEnum(value.verticalAlign, V_ALIGNS, DEFAULT_TYPOGRAPHY.verticalAlign),
-    letterSpacing: Math.min(
-      Math.max(asNumber(value.letterSpacing, DEFAULT_TYPOGRAPHY.letterSpacing), -50),
-      100
-    ),
-    lineHeight: Math.min(asPositive(value.lineHeight, DEFAULT_TYPOGRAPHY.lineHeight), 10),
-    textTransform: asEnum(value.textTransform, TRANSFORMS, DEFAULT_TYPOGRAPHY.textTransform),
   };
 };
 
@@ -713,7 +684,11 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
         type: "text",
         text: asString(value.text, "", 5000),
         typography: normalizeTypography(value.typography),
-        ...(value.textMode === "point" ? { textMode: "point" as const } : {}),
+        ...(() => {
+          // Type on a path has no box mode of its own.
+          const textPath = normalizeTextPath(value.textPath);
+          return textPath ? { textPath } : value.textMode === "point" ? { textMode: "point" as const } : {};
+        })(),
       };
     case "number":
       return {
