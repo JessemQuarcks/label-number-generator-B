@@ -21,7 +21,7 @@ import { DEFAULT_GUIDE_PREFS, normalizeGuidePrefs } from "./guides";
  */
 export const WORKSPACE_KEY = "label-number-generator:workspace:v1";
 
-export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths";
+export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths" | "history";
 export type DockSide = "left" | "right";
 
 export const PANEL_TITLES: Record<PanelId, string> = {
@@ -32,13 +32,62 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   print: "Print run",
   ai: "Generative AI",
   paths: "Paths",
+  history: "History",
 };
+
+/**
+ * Where a panel lives: in a dock column, as an icon in the strip beside the
+ * canvas (click it and the panel flies out), or floating free over the editor.
+ */
+export type PanelPlacement = "dock" | "icon" | "float";
+
+/** A floating panel's box, in px from the window's top-left. Height 0 = as tall as its content. */
+export interface FloatRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface PanelPrefs {
   visible: boolean;
   collapsed: boolean;
+  /** The side it docks (or sits as an icon) on; remembered while it floats. */
   dock: DockSide;
+  placement: PanelPlacement;
+  /** Where it floats; remembered while it is docked. */
+  float: FloatRect;
 }
+
+export const FLOAT_MIN_WIDTH = 200;
+export const FLOAT_MAX_WIDTH = 720;
+export const FLOAT_MIN_HEIGHT = 120;
+
+export type ThumbSize = "none" | "small" | "medium" | "large";
+/** Thumbnail edge, px. */
+export const THUMB_PX: Record<ThumbSize, number> = { none: 0, small: 26, medium: 38, large: 60 };
+export type ThumbBackground = "checker" | "light" | "dark" | "custom";
+
+/** Layers panel options (Photoshop's Panel Options). */
+export interface LayersPanelPrefs {
+  thumbSize: ThumbSize;
+  /** Thumbnails show just the layer, or the layer where it sits on the whole label. */
+  thumbContent: "layer" | "document";
+  /** What shows behind a thumbnail's transparent parts. */
+  thumbBackground: ThumbBackground;
+  /** The colour used when `thumbBackground` is "custom". */
+  thumbColor: string;
+  /** Blend mode and opacity on every layer's row. */
+  showBlending: boolean;
+}
+
+export const DEFAULT_LAYERS_PANEL: LayersPanelPrefs = {
+  thumbSize: "medium",
+  thumbContent: "layer",
+  thumbBackground: "checker",
+  thumbColor: "#7f8a99",
+  showBlending: true,
+};
 
 export type CanvasBackdrop = "default" | "light" | "dark" | "checker";
 export type Corners = "sharp" | "default" | "round";
@@ -137,6 +186,33 @@ export interface ScratchPrefs {
   keepRecent: number;
 }
 
+/** Autosave and recovery (File ▸ Autosave & recovery…). */
+export interface AutosavePrefs {
+  /** Save the project by itself, shortly after every change. */
+  enabled: boolean;
+  /** At start-up, bring back the newest autosave when it is ahead of what the editor opened with. */
+  recover: boolean;
+  /** Keep an earlier version at least this many minutes apart. */
+  everyMinutes: number;
+  /** Earlier versions kept, besides the newest. */
+  keep: number;
+}
+
+export const AUTOSAVE_MINUTES = [1, 5, 10, 30] as const;
+export const AUTOSAVE_KEEP = [5, 10, 20] as const;
+export const DEFAULT_AUTOSAVE: AutosavePrefs = { enabled: true, recover: true, everyMinutes: 5, keep: 10 };
+
+export const normalizeAutosave = (value: unknown): AutosavePrefs => {
+  if (!isRecord(value)) return { ...DEFAULT_AUTOSAVE };
+  const pick = (v: unknown, allowed: readonly number[], fallback: number) => (allowed.includes(v as number) ? (v as number) : fallback);
+  return {
+    enabled: asBoolean(value.enabled, DEFAULT_AUTOSAVE.enabled),
+    recover: asBoolean(value.recover, DEFAULT_AUTOSAVE.recover),
+    everyMinutes: pick(value.everyMinutes, AUTOSAVE_MINUTES, DEFAULT_AUTOSAVE.everyMinutes),
+    keep: pick(value.keep, AUTOSAVE_KEEP, DEFAULT_AUTOSAVE.keep),
+  };
+};
+
 export const DEFAULT_SCRATCH: ScratchPrefs = { disks: [BROWSER_DISK], custom: [], reserveGb: 1, keepRecent: 10 };
 export const MAX_SCRATCH_DISKS = 16;
 
@@ -160,13 +236,30 @@ export interface WorkspacePrefs {
   panels: Record<PanelId, PanelPrefs>;
   /** Top-to-bottom order of panels within whichever dock they sit in. */
   panelOrder: PanelId[];
+  /** The icon-strip panel that is flown out, if any. */
+  flyout: PanelId | null;
+  layersPanel: LayersPanelPrefs;
   dockWidth: Record<DockSide, number>;
   showToolbar: boolean;
   showOptionsBar: boolean;
   showTabs: boolean;
   showStatusBar: boolean;
-  /** Dashed outlines around every layer on the canvas. */
-  /** Hide every panel at once, for a distraction-free canvas. */
+  /** Which edge of the window the tool strip sits on. */
+  toolbarSide: DockSide;
+  /** When the tool options don't fit one row: wrap onto more rows, or scroll sideways. */
+  optionsBarOverflow: OptionsBarOverflow;
+  /**
+   * Fold docks to their icon strips while the window is too narrow for them
+   * and a usable canvas. Only what is drawn changes: widen the window and
+   * they are back, as they were.
+   */
+  autoCompact: boolean;
+  /**
+   * Distraction-free: the menu bar, tool strip, options bar, tabs, status bar
+   * and every panel tucked away, so only the canvas shows. It hides; it never
+   * rearranges, so turning it off brings each thing back where it was. Not
+   * kept across a reload — an editor that opens with no menus is a puzzle.
+   */
   focusMode: boolean;
   canvasBackdrop: CanvasBackdrop;
   corners: Corners;
@@ -180,9 +273,12 @@ export interface WorkspacePrefs {
   ai: AiPrefs;
   moveTool: MoveToolPrefs;
   scratch: ScratchPrefs;
+  autosave: AutosavePrefs;
   /** Rulers and guides: visibility, lock, snapping and look. */
   guides: GuidePrefs;
 }
+
+export type OptionsBarOverflow = "wrap" | "scroll";
 
 export const DOCK_MIN = 200;
 export const DOCK_MAX = 520;
@@ -238,24 +334,47 @@ export const DEFAULT_AI: AiPrefs = {
   negativePrompt: "",
 };
 
+const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths", "history"];
+
+/** Where a panel first floats: each a step down and right of the last, so none hides another. */
+const defaultFloat = (id: PanelId): FloatRect => {
+  const i = PANEL_IDS.indexOf(id);
+  return { x: 340 + i * 28, y: 110 + i * 28, width: 280, height: 0 };
+};
+
+const docked = (id: PanelId, dock: DockSide, visible = true, collapsed = false): PanelPrefs => ({
+  visible,
+  collapsed,
+  dock,
+  placement: "dock",
+  float: defaultFloat(id),
+});
+
 export const defaultWorkspace = (): WorkspacePrefs => ({
   panels: {
-    layers: { visible: true, collapsed: false, dock: "left" },
-    fonts: { visible: true, collapsed: true, dock: "left" },
-    properties: { visible: true, collapsed: false, dock: "right" },
+    layers: docked("layers", "left"),
+    fonts: docked("fonts", "left", true, true),
+    properties: docked("properties", "right"),
     // Opened from the brush options bar ("Brush settings…").
-    brush: { visible: false, collapsed: false, dock: "right" },
-    print: { visible: true, collapsed: false, dock: "right" },
-    ai: { visible: true, collapsed: true, dock: "right" },
+    brush: docked("brush", "right", false),
+    print: docked("print", "right"),
+    ai: docked("ai", "right", true, true),
     // Window ▸ Paths; it also opens the first time a pen tool is picked.
-    paths: { visible: false, collapsed: false, dock: "left" },
+    paths: docked("paths", "left", false),
+    // Window ▸ History: every undo step; click one to go back to it.
+    history: docked("history", "right", true, true),
   },
-  panelOrder: ["layers", "paths", "fonts", "properties", "ai", "brush", "print"],
-  dockWidth: { left: 248, right: 304 },
+  panelOrder: ["layers", "paths", "fonts", "history", "properties", "ai", "brush", "print"],
+  flyout: null,
+  layersPanel: { ...DEFAULT_LAYERS_PANEL },
+  dockWidth: { left: 272, right: 304 },
   showToolbar: true,
   showOptionsBar: true,
   showTabs: true,
   showStatusBar: true,
+  toolbarSide: "left",
+  optionsBarOverflow: "wrap",
+  autoCompact: true,
   focusMode: false,
   canvasBackdrop: "default",
   corners: "default",
@@ -266,6 +385,7 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
   ai: structuredCloneSafe(DEFAULT_AI),
   moveTool: { ...DEFAULT_MOVE_TOOL },
   scratch: structuredCloneSafe(DEFAULT_SCRATCH),
+  autosave: { ...DEFAULT_AUTOSAVE },
   guides: { ...DEFAULT_GUIDE_PREFS },
 });
 
@@ -273,7 +393,6 @@ function structuredCloneSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths"];
 const BORDER_STYLES: BorderStyle[] = [
   "none",
   "solid",
@@ -294,10 +413,22 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     for (const id of PANEL_IDS) {
       const p = value.panels[id];
       if (!isRecord(p)) continue;
+      const f = isRecord(p.float) ? p.float : {};
+      const d = base.panels[id].float;
+      const size = (v: unknown, fallback: number, min: number, max: number) =>
+        Math.round(Math.min(Math.max(asNumber(v, fallback), min), max));
+      const height = size(f.height, d.height, 0, 4000);
       panels[id] = {
         visible: asBoolean(p.visible, base.panels[id].visible),
         collapsed: asBoolean(p.collapsed, base.panels[id].collapsed),
         dock: asEnum(p.dock, ["left", "right"] as const, base.panels[id].dock),
+        placement: asEnum(p.placement, ["dock", "icon", "float"] as const, base.panels[id].placement),
+        float: {
+          x: size(f.x, d.x, -4000, 20000),
+          y: size(f.y, d.y, 0, 20000),
+          width: size(f.width, d.width, FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH),
+          height: height === 0 ? 0 : Math.max(height, FLOAT_MIN_HEIGHT),
+        },
       };
     }
   }
@@ -330,15 +461,29 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     }
   }
 
+  const flyout = PANEL_IDS.find((id) => id === value.flyout);
+  const lp = isRecord(value.layersPanel) ? value.layersPanel : {};
+
   return {
     panels,
     panelOrder,
+    flyout: flyout && panels[flyout].visible && panels[flyout].placement === "icon" ? flyout : null,
+    layersPanel: {
+      thumbSize: asEnum(lp.thumbSize, ["none", "small", "medium", "large"] as const, DEFAULT_LAYERS_PANEL.thumbSize),
+      thumbContent: asEnum(lp.thumbContent, ["layer", "document"] as const, DEFAULT_LAYERS_PANEL.thumbContent),
+      thumbBackground: asEnum(lp.thumbBackground, ["checker", "light", "dark", "custom"] as const, DEFAULT_LAYERS_PANEL.thumbBackground),
+      thumbColor: typeof lp.thumbColor === "string" && /^#[0-9a-f]{6}$/i.test(lp.thumbColor) ? lp.thumbColor : DEFAULT_LAYERS_PANEL.thumbColor,
+      showBlending: asBoolean(lp.showBlending, DEFAULT_LAYERS_PANEL.showBlending),
+    },
     dockWidth: { left: width("left"), right: width("right") },
     showToolbar: asBoolean(value.showToolbar, base.showToolbar),
     showOptionsBar: asBoolean(value.showOptionsBar, base.showOptionsBar),
     showTabs: asBoolean(value.showTabs, base.showTabs),
     showStatusBar: asBoolean(value.showStatusBar, base.showStatusBar),
-    focusMode: asBoolean(value.focusMode, base.focusMode),
+    toolbarSide: asEnum(value.toolbarSide, ["left", "right"] as const, base.toolbarSide),
+    optionsBarOverflow: asEnum(value.optionsBarOverflow, ["wrap", "scroll"] as const, base.optionsBarOverflow),
+    autoCompact: asBoolean(value.autoCompact, base.autoCompact),
+    focusMode: false,
     canvasBackdrop: asEnum(
       value.canvasBackdrop,
       ["default", "light", "dark", "checker"] as const,
@@ -384,6 +529,7 @@ export const normalizeWorkspace = (value: unknown): WorkspacePrefs => {
     ai: normalizeAi(value.ai),
     moveTool: normalizeMoveTool(value.moveTool),
     scratch: normalizeScratch(value.scratch),
+    autosave: normalizeAutosave(value.autosave),
     guides: normalizeGuidePrefs(value.guides),
   };
 };
@@ -527,6 +673,208 @@ export const normalizeBrush = (value: unknown): BrushSettings => {
   };
 };
 
+/* -------------------------------------------------------------------------
+ * Moving panels about: dock columns, icon strips and floating windows
+ * ---------------------------------------------------------------------- */
+
+/** Where a dragged (or menu-moved) panel ends up. */
+export type PanelDrop =
+  /** In a dock column, above `before` (or at the bottom). */
+  | { kind: "dock"; side: DockSide; before?: PanelId | null }
+  /** As an icon in a side strip, above `before` (or at the bottom). */
+  | { kind: "icon"; side: DockSide; before?: PanelId | null }
+  /** Floating, top-left corner at x, y. */
+  | { kind: "float"; x: number; y: number; width?: number };
+
+/** Put a panel somewhere. It is shown if it was closed. */
+export const placePanel = (p: WorkspacePrefs, id: PanelId, drop: PanelDrop): WorkspacePrefs => {
+  const cur = p.panels[id];
+  if (drop.kind === "float") {
+    const width = Math.round(Math.min(Math.max(drop.width ?? cur.float.width, FLOAT_MIN_WIDTH), FLOAT_MAX_WIDTH));
+    return {
+      ...p,
+      flyout: p.flyout === id ? null : p.flyout,
+      panels: {
+        ...p.panels,
+        [id]: { ...cur, visible: true, placement: "float", float: { ...cur.float, x: Math.round(drop.x), y: Math.max(0, Math.round(drop.y)), width } },
+      },
+    };
+  }
+  const panels = { ...p.panels, [id]: { ...cur, visible: true, placement: drop.kind, dock: drop.side } };
+  const order = p.panelOrder.filter((x) => x !== id);
+  const before = drop.before && drop.before !== id ? order.indexOf(drop.before) : -1;
+  if (before >= 0) order.splice(before, 0, id);
+  else {
+    // After the last panel that shares its new home, or at the very end.
+    let last = -1;
+    order.forEach((x, i) => {
+      if (panels[x].dock === drop.side && panels[x].placement === drop.kind) last = i;
+    });
+    order.splice(last >= 0 ? last + 1 : order.length, 0, id);
+  }
+  return { ...p, panels, panelOrder: order, flyout: p.flyout === id ? null : p.flyout };
+};
+
+/** Collapse a whole dock column to icons, as Photoshop's « button does. */
+export const collapseDock = (p: WorkspacePrefs, side: DockSide): WorkspacePrefs => {
+  const panels = { ...p.panels };
+  for (const id of PANEL_IDS) {
+    if (panels[id].dock === side && panels[id].placement === "dock") panels[id] = { ...panels[id], placement: "icon" };
+  }
+  return { ...p, panels };
+};
+
+/** Open a side's icons back out into its dock column. */
+export const expandDock = (p: WorkspacePrefs, side: DockSide): WorkspacePrefs => {
+  const panels = { ...p.panels };
+  for (const id of PANEL_IDS) {
+    if (panels[id].dock === side && panels[id].placement === "icon") panels[id] = { ...panels[id], placement: "dock" };
+  }
+  return { ...p, panels, flyout: p.flyout && panels[p.flyout].placement !== "icon" ? null : p.flyout };
+};
+
+/* -------------------------------------------------------------------------
+ * Narrow windows
+ * ---------------------------------------------------------------------- */
+
+/** The narrowest canvas worth keeping docks open for, px. */
+export const MIN_CANVAS_WIDTH = 480;
+/** The tool strip and an icon strip, px (w-11 and w-9). */
+export const TOOLBAR_WIDTH = 44;
+export const STRIP_WIDTH = 36;
+
+/**
+ * The sides whose docks fold to icons in a window `width` px wide, so the
+ * canvas keeps at least `MIN_CANVAS_WIDTH`. The wider dock goes first (the
+ * right one on a tie: its panels are the ones opened least while drawing),
+ * then the other. A side with nothing docked never needs folding.
+ */
+export const compactSides = (p: WorkspacePrefs, width: number): DockSide[] => {
+  if (!p.autoCompact || p.focusMode) return [];
+  const sides = (["left", "right"] as const).map((side) => {
+    const docked = PANEL_IDS.some((id) => p.panels[id].visible && p.panels[id].placement === "dock" && p.panels[id].dock === side);
+    const icons = PANEL_IDS.some((id) => p.panels[id].visible && p.panels[id].placement === "icon" && p.panels[id].dock === side);
+    return { side, docked, dock: docked ? p.dockWidth[side] : 0, strip: icons ? STRIP_WIDTH : 0 };
+  });
+  let used = (p.showToolbar ? TOOLBAR_WIDTH : 0) + sides.reduce((n, s) => n + s.dock + s.strip, 0);
+  const out: DockSide[] = [];
+  const order = [...sides].filter((s) => s.docked).sort((a, b) => b.dock - a.dock || (a.side === "right" ? -1 : 1));
+  for (const s of order) {
+    if (width - used >= MIN_CANVAS_WIDTH) break;
+    out.push(s.side);
+    // The dock goes; an icon strip takes its place unless the side already has one.
+    used -= s.dock + s.strip;
+    used += STRIP_WIDTH;
+  }
+  return out;
+};
+
+/** The layout as drawn with `sides` folded to icons (never stored). */
+export const compactLayout = (p: WorkspacePrefs, sides: DockSide[]): WorkspacePrefs =>
+  sides.reduce((acc, side) => collapseDock(acc, side), p);
+
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** What is on screen while a panel is dragged: the columns it can land in. */
+export interface PanelGeometry {
+  /** Everything between the toolbar and the window's right edge: docks, strips and canvas. */
+  area: Box;
+  docks: Partial<Record<DockSide, { box: Box; panels: { id: PanelId; box: Box }[] }>>;
+  strips: Partial<Record<DockSide, { box: Box; panels: { id: PanelId; box: Box }[] }>>;
+}
+
+/** How close to a side of the editor a drag must come to dock there. */
+export const DOCK_EDGE = 28;
+
+const inside = (b: Box, x: number, y: number) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+
+/**
+ * Where a panel dragged to (x, y) would land, and the line to draw there.
+ * Null means it stays floating. Over a dock or an icon strip it joins it,
+ * above whichever panel the pointer is in the top half of; at a bare edge
+ * of the editor it starts a dock there.
+ */
+export const panelDropAt = (
+  x: number,
+  y: number,
+  geo: PanelGeometry,
+  dragging: PanelId
+): { drop: PanelDrop; line: Box } | null => {
+  for (const kind of ["icon", "dock"] as const) {
+    for (const side of ["left", "right"] as const) {
+      const col = (kind === "icon" ? geo.strips : geo.docks)[side];
+      if (!col || !inside(col.box, x, y)) continue;
+      const others = col.panels.filter((q) => q.id !== dragging);
+      const before = others.find((q) => y < (q.box.top + q.box.bottom) / 2);
+      const at = before ? before.box.top : others.length ? others[others.length - 1].box.bottom : col.box.top;
+      return {
+        drop: { kind, side, before: before?.id ?? null },
+        line: { left: col.box.left, right: col.box.right, top: at - 1, bottom: at + 2 },
+      };
+    }
+  }
+  if (y < geo.area.top || y > geo.area.bottom) return null;
+  for (const side of ["left", "right"] as const) {
+    const near = side === "left" ? x - geo.area.left : geo.area.right - x;
+    if (near < 0 || near > DOCK_EDGE) continue;
+    // A side that already has only icons takes the panel as a new dock beside them.
+    const edge = side === "left" ? geo.area.left : geo.area.right;
+    return {
+      drop: { kind: "dock", side, before: null },
+      line: { left: side === "left" ? edge : edge - 4, right: side === "left" ? edge + 4 : edge, top: geo.area.top, bottom: geo.area.bottom },
+    };
+  }
+  return null;
+};
+
+/** How near two edges must be for a floating panel to snap to them. */
+export const SNAP_PX = 10;
+
+/**
+ * Nudge a floating panel being dragged so its edges meet the editor's edges
+ * and other floating panels', as Photoshop's panels cling to one another.
+ */
+export const snapFloat = (rect: Box, others: Box[], bounds: Box, threshold = SNAP_PX): { x: number; y: number } => {
+  const snapAxis = (lo: number, hi: number, targets: number[]) => {
+    let best = 0;
+    let dist = threshold + 1;
+    for (const t of targets) {
+      for (const edge of [lo, hi]) {
+        const d = Math.abs(t - edge);
+        if (d < dist) {
+          dist = d;
+          best = t - edge;
+        }
+      }
+    }
+    return best;
+  };
+  const xs = [bounds.left, bounds.right];
+  const ys = [bounds.top, bounds.bottom];
+  for (const o of others) {
+    // Only panels it is actually beside pull it.
+    if (o.bottom + threshold >= rect.top && o.top - threshold <= rect.bottom) xs.push(o.left, o.right);
+    if (o.right + threshold >= rect.left && o.left - threshold <= rect.right) ys.push(o.top, o.bottom);
+  }
+  return { x: rect.left + snapAxis(rect.left, rect.right, xs), y: rect.top + snapAxis(rect.top, rect.bottom, ys) };
+};
+
+/** Keep a floating panel reachable: its title bar never leaves the window. */
+export const clampFloat = (f: FloatRect, viewport: { width: number; height: number }): FloatRect => {
+  const width = Math.min(f.width, Math.max(FLOAT_MIN_WIDTH, viewport.width));
+  return {
+    ...f,
+    width,
+    x: Math.min(Math.max(f.x, 80 - width), Math.max(0, viewport.width - 80)),
+    y: Math.min(Math.max(f.y, 0), Math.max(0, viewport.height - 40)),
+  };
+};
+
 const loadWorkspace = (): WorkspacePrefs => {
   try {
     const raw = localStorage.getItem(WORKSPACE_KEY);
@@ -572,6 +920,8 @@ export const useWorkspace = () => {
       setPrefs((p) => ({
         ...p,
         focusMode: false,
+        // A panel kept as an icon flies out rather than leaving its strip.
+        flyout: p.panels[id].placement === "icon" ? id : p.flyout,
         panels: { ...p.panels, [id]: { ...p.panels[id], visible: true, collapsed: false } },
       })),
     []
@@ -584,6 +934,7 @@ export const useWorkspace = () => {
         return {
           ...p,
           focusMode: false,
+          flyout: shown ? (p.flyout === id ? null : p.flyout) : p.panels[id].placement === "icon" ? id : p.flyout,
           panels: {
             ...p.panels,
             [id]: { ...p.panels[id], visible: !shown, collapsed: shown ? p.panels[id].collapsed : false },
@@ -597,8 +948,10 @@ export const useWorkspace = () => {
   const movePanel = useCallback(
     (id: PanelId, direction: -1 | 1) =>
       setPrefs((p) => {
-        const dock = p.panels[id].dock;
-        const siblings = p.panelOrder.filter((x) => p.panels[x].dock === dock);
+        const { dock, placement } = p.panels[id];
+        const siblings = p.panelOrder.filter(
+          (x) => p.panels[x].dock === dock && p.panels[x].placement === placement && p.panels[x].visible
+        );
         const at = siblings.indexOf(id);
         const swapWith = siblings[at + direction];
         if (!swapWith) return p;
@@ -621,9 +974,14 @@ export const useWorkspace = () => {
         toolDefaults: p.toolDefaults,
         ai: p.ai,
         scratch: p.scratch,
+        // Resetting the layout must never switch off what protects the work.
+        autosave: p.autosave,
+        layersPanel: p.layersPanel,
       })),
     []
   );
 
-  return { prefs, update, patchPanel, revealPanel, togglePanel, movePanel, resetWorkspace };
+  const dropPanel = useCallback((id: PanelId, drop: PanelDrop) => setPrefs((p) => placePanel(p, id, drop)), []);
+
+  return { prefs, update, patchPanel, revealPanel, togglePanel, movePanel, dropPanel, resetWorkspace };
 };

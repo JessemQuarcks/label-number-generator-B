@@ -199,6 +199,63 @@ export const rowRange = (rows: PanelRow[], anchorId: string, id: string): string
   return rows.slice(from, to + 1).map((r) => r.id);
 };
 
+/** Where a drag over the panel lands: the item to move next to (or into), and the depth the rows arrive at. */
+export interface DropTarget {
+  targetId: string;
+  position: DropPosition;
+  depth: number;
+}
+
+/**
+ * Turn "the pointer is here over this row" into a drop.
+ *
+ * `t` is how far down the row the pointer is (0 top, 1 bottom). A layer row
+ * splits in half: above or below. A closed group has a wide middle that
+ * drops inside it. An open group's lower part also drops inside — at the top
+ * of its contents, which is where the line sits on screen.
+ *
+ * `pointerDepth` is the indent level under the pointer. Below the last row
+ * of a group, moving the pointer left drops the layers out of the group (one
+ * level per indent), which is how a layer is dragged out of the bottom of a
+ * group. Null when the rows being dragged cannot land here (a group onto
+ * itself or its own contents).
+ */
+export const resolveDrop = (
+  state: LayerState,
+  rows: PanelRow[],
+  moving: string[],
+  rowId: string,
+  t: number,
+  pointerDepth = Infinity
+): DropTarget | null => {
+  const at = rows.findIndex((r) => r.id === rowId);
+  if (at === -1) return null;
+  const row = rows[at];
+  const top = topLevelItems(moving, state);
+  const chain = ancestorsOfItem(row.id, state);
+  if (top.length === 0 || top.includes(row.id) || top.some((id) => chain.includes(id))) return null;
+
+  const next = rows[at + 1];
+  if (row.kind === "group") {
+    const open = !!next && next.depth > row.depth;
+    if (t < (open ? 0.3 : 0.25)) return { targetId: row.id, position: "above", depth: row.depth };
+    if (open || t <= 0.75) return { targetId: row.id, position: "inside", depth: row.depth + 1 };
+  } else if (t < 0.5) {
+    return { targetId: row.id, position: "above", depth: row.depth };
+  }
+
+  // Below this row. At the end of a group the drop may step out of it, as
+  // far as the next row allows.
+  const floor = next ? Math.min(next.depth, row.depth) : 0;
+  // No usable pointer position means no stepping out.
+  const wanted = Number.isNaN(pointerDepth) ? row.depth : Math.max(0, Math.floor(pointerDepth));
+  const depth = Math.max(floor, Math.min(row.depth, wanted));
+  if (depth === row.depth) return { targetId: row.id, position: "below", depth };
+  // chain[0] is the enclosing group (depth - 1); step out to the one at `depth`.
+  const outer = chain[row.depth - depth - 1];
+  return outer ? { targetId: outer, position: "below", depth } : { targetId: row.id, position: "below", depth: row.depth };
+};
+
 /* -------------------------------------------------------------------------
  * Operations
  * ---------------------------------------------------------------------- */

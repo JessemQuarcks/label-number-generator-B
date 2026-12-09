@@ -137,7 +137,8 @@ interface CanvasProps {
   /** Find (or create) what a stroke paints on; null cancels. */
   onBeginPaint: (erase: boolean) => PaintTarget | null;
   /** A finished stroke: the new PNG for the layer or mask. */
-  onCommitPaint: (target: PaintTarget, src: string) => void;
+  /** Write a finished stroke, as one undo step called `label`. */
+  onCommitPaint: (target: PaintTarget, src: string, label?: string) => void;
   selection: CanvasSelection;
   selectOptions: { mode: SelectionMode; size: number; removeSize: number };
   onSelectionGesture: (gesture: SelectionGesture) => void;
@@ -668,7 +669,7 @@ const Canvas = ({
         }
         lastPaintPoint.current = { id: strokeKey, x: latestPoint.x, y: latestPoint.y };
         if (out.startsWith("data:image/png")) {
-          onCommitPaint(target, out);
+          onCommitPaint(target, out, erase ? "Eraser" : "Brush Tool");
           // Keep the live canvas up until the new pixels have decoded, so
           // the layer never flickers back to its old state.
           void decodeRaster(out).then(() => setPaint(null));

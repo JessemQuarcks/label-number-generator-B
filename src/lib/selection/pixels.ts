@@ -20,7 +20,7 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-const crc32 = (bytes: Uint8Array, start: number, end: number) => {
+export const crc32 = (bytes: Uint8Array, start: number, end: number) => {
   let c = 0xffffffff;
   for (let i = start; i < end; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;

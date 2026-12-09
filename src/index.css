@@ -84,6 +84,14 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
+/* Scrolls, but shows no bar: strips that have their own ‹ › buttons, or are too thin for one. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -301,6 +309,16 @@ input[type="number"] {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+/* Buttons at the right edge of a panel: the tooltip hangs to their left, inside the panel. */
+.tip.tip-end::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+.tip.tip-end:hover::after,
+.tip.tip-end:focus-visible::after {
+  transform: translateY(0);
+}
 /* Footer tooltips open upwards, so they are not clipped by the dock. */
 .border-t .tip::after {
   top: auto;
@@ -327,6 +345,80 @@ input[type="number"] {
 }
 .drop-below::before {
   bottom: -2px;
+}
+
+/* The insertion line while dragging layers: stepped in to where the rows will land. */
+.drop-line {
+  position: absolute;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.drop-line::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.drop-line-above {
+  top: -2px;
+}
+.drop-line-below {
+  bottom: -2px;
+}
+/* Fields on a layer row keep their own cursor inside a draggable row. */
+.layer-row .layer-row-field {
+  cursor: auto;
+}
+.layer-row select.layer-row-field {
+  cursor: pointer;
+}
+.layer-row input[type="number"].layer-row-field {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.layer-row input[type="number"].layer-row-field::-webkit-inner-spin-button,
+.layer-row input[type="number"].layer-row-field::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.layers-dragging .layer-row-field,
+.layers-dragging .layer-row button {
+  pointer-events: none;
+}
+/* Transparency behind layer thumbnails. */
+.thumb-checker {
+  background-color: #ffffff;
+  background-image: linear-gradient(45deg, #c9ced6 25%, transparent 25%, transparent 75%, #c9ced6 75%),
+    linear-gradient(45deg, #c9ced6 25%, transparent 25%, transparent 75%, #c9ced6 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 4px 4px;
+}
+
+/* ---------- Panels: floating windows, docks and icon strips ---------- */
+.panel-grab {
+  cursor: grab;
+  touch-action: none;
+}
+body.panel-dragging,
+body.panel-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+.panel-drop-line {
+  position: fixed;
+  z-index: 60;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 12px var(--accent);
+  pointer-events: none;
 }
 
 /* ---------- Brush cursor ---------- */

@@ -63,6 +63,180 @@ and File ▸ Home bring it back):
 Home preferences and saved presets are stored separately from the workspace, so
 *Reset workspace* keeps them.
 
+## Print runs & labels from a CSV
+
+The **Print run** panel prints a numbered run: *Start at*, *How many* and the gap
+between labels. Every serial-number layer counts up by one per label.
+
+**Labels from CSV…** (in the same panel, or File ▸ Labels from CSV…) prints one label
+per row of a spreadsheet instead:
+
+- Drop a CSV file on the dialog or choose one. Comma, semicolon, tab and pipe separators
+  are detected, quoted cells may hold separators and line breaks, and files saved by
+  Excel in a Windows code page read correctly. Workbooks (`.xlsx`, `.ods`, `.numbers`)
+  have to be saved as CSV first. Up to 5,000 rows, 5 MB.
+- Point columns at layers: each text layer (and each serial-number layer) has a list of
+  the file's columns. Columns named like a layer are matched for you; a layer left on
+  *Keep the layer's own text* prints as designed. A serial number with no column keeps
+  counting from *Start at*; with a column it shows the cell as written.
+- The right-hand side is the **filled sheet**: the labels as they lay out on A4 or US
+  Letter with the print margin and gap, a sheet at a time (*Previous* / *Next*). Only the
+  sheet on show is drawn, so a long file previews as fast as a short one.
+- Nothing changes until **Use these rows**. After that the panel shows the file and row
+  count, *Print* prints one label per row, *Change…* reopens the dialog and *Remove data*
+  goes back to plain sequential numbering. The design itself is never edited — the
+  canvas keeps showing the layers' own text.
+
+The rows are saved with the workspace (only the columns in use) and belong to the design
+they were loaded for; other designs keep printing the numbered run.
+
+## Saving projects, autosave & recovery
+
+**File ▸ Save project…** (Ctrl/⌘ + S) writes everything open — every design with its
+layers, pictures, fonts, smart objects, guides and paths, the print run with its
+spreadsheet rows, which design is showing, and each design's pixel selection — to one
+`.labelproj` file. **File ▸ Open project…** opens one in place of what is open (after
+asking; what was open is kept as an autosave version, and Undo brings its designs back).
+*Import…* also takes a project file and adds its designs to the ones open.
+
+The file is JSON in an envelope: `format`, `formatVersion`, `savedAt`, `revision`, `name`,
+`checksum`, `body`. The checksum covers the body, so a file cut short by a crash or a full
+disk is refused rather than half-opened, and a file edited by hand opens with a warning.
+A file from a newer format version is refused with a message. Everything read goes
+through the same checks as any import. The undo history and the workspace layout are not
+part of a project.
+
+**Autosave** is on by default. About a second after each change the project is saved by
+itself — in the browser to this site's IndexedDB storage, in the Tauri desktop build to
+files in `<app data>/autosave/`. A picture, mask or font is stored once and shared by
+every version that holds it, so a save after a small edit writes a few kilobytes however
+large the project is. When the page is closed or reloaded, a change still waiting is
+written at once.
+
+**Recovery.** When the editor starts it compares the newest autosave with what it opened
+with (the small copy in `localStorage`, which stops at a few megabytes). If the autosave
+is ahead — the browser's copy was full, or is gone — the autosave is loaded. If the last
+session never closed (a crash, a killed browser, a power cut) the editor says so. Work
+begun before the autosave could be read is never replaced: the editor says a newer
+autosave exists instead. A damaged version is passed over for the one before it.
+
+**File ▸ Autosave & recovery…** (or the *Saved 14:32* read-out in the status bar) has:
+
+- the two switches — *Autosave the project after every change* and *When the editor
+  starts, bring back the newest autosave* — both on by default. With autosave off, only the
+  browser's small copy remains, and the editor warns before a reload would lose work that
+  copy could not take;
+- how often an earlier version is kept (every 1, 5, 10 or 30 minutes) and how many (5, 10
+  or 20). Besides those, how each earlier session ended is kept, and so is what was open
+  before a project was opened or a version gone back to;
+- where the autosaves are and how much space they use;
+- the versions: *Go back to this*, *Save as file…*, *Delete*, and *Delete all autosaves*.
+
+Desktop build: the file backend uses Tauri 2's fs plugin (`@tauri-apps/plugin-fs`,
+already a dependency here). The Tauri app has to register the plugin
+(`tauri_plugin_fs::init()`) and allow it the app data folder in its capabilities
+(`fs:default` plus read, write, rename, remove, mkdir, readDir and exists on `$APPDATA/**`).
+Each file is written under a temporary name and renamed into place.
+
+## Export image or PDF
+
+**File ▸ Export image or PDF…** (Ctrl/⌘ + Shift + E) writes pictures of the design.
+(*Export this design…* and *Export all designs…* save the editable design as JSON.)
+
+- **What**: the *flattened composite* (the whole label, as the canvas shows it); the
+  *selection* (the selected area cut out along the selection's edge, or, with no area
+  selected, the selected layers on their own, trimmed to what they draw); or the *print
+  sheet* (the whole run, numbered or from a CSV, laid out on A4 or US Letter exactly as
+  it prints).
+- **Format**: PNG, JPEG, WebP (where the browser can write it) or PDF. JPEG, WebP and PDF
+  have a *Quality* slider; PNG and WebP can *Keep transparency* (rounded corners, a
+  transparent background, the area outside a selection). JPEG and PDF are drawn on white.
+- **Resolution / Scale**: one setting, two ways of typing it. 100 % is the label at
+  screen size (96 DPI); 300 DPI is 312.5 %. The design is laid out again at the size asked
+  for, not enlarged from the screen, and PNG and JPEG files carry the resolution so they
+  open at their physical size. A print sheet page is the paper at that resolution (A4 at
+  300 DPI is 2480 × 3508 px). Pictures larger than the browser can draw (64 megapixels)
+  are refused, with the highest resolution that fits.
+- A sheet of several pages is one PDF, or one zip of page images.
+- **Estimated size** is measured: the export is drawn at up to 1024 px and encoded with
+  the chosen settings, and that picture is the preview. Exports that small are exact;
+  larger ones are extrapolated (multi-page sheets have come out 10–15 % above the
+  estimate).
+
+Pixel layers and filtered smart objects are stored at 300 DPI, so they gain no detail
+above that; text, shapes and borders stay sharp at any resolution.
+
+## Layers panel
+
+Each row shows what the layer is and what is on it, without opening anything:
+
+- **Thumbnail** — the layer's own content (pixels, text, shape, smart object contents),
+  drawn by the same code as the label. A smart object carries the corner badge; a plain
+  adjustment layer, which draws nothing of its own, keeps its icon.
+- **Mask thumbnail** next to it when the layer has a mask (ringed while the brush paints on
+  it, crossed out when disabled), and badges on the name line for a vector mask, layer
+  styles (with a count), smart filters or effects (count; click to fold the list), a
+  generated image and a crop.
+- **Blend mode and opacity** on the row itself; **double-click the name** to rename in
+  place, double-click the thumbnail for blending options (or a smart object's contents).
+- **Colour labels** — right-click ▸ *Colour* tints the row's eye column and thumbnail
+  frame (red, orange, yellow, green, blue, violet, gray), for layers and groups.
+
+**Drag to reorder.** A line shows where the rows will land, stepped in to the depth they
+arrive at. Drop on the upper or lower half of a layer to go above or below it; on a group
+to go inside it (a closed group springs open if you hover on it). To take a layer **out of
+a group**, drop it above or below the group, or under the group's last row with the
+pointer moved left over the indent — each indent to the left is one level out. Dropping
+in the space under the last row sends the layers to the bottom of the stack. Dragging a
+selected row carries the whole selection.
+
+The gear button opens **Layers panel options**: thumbnail size (none, small, medium,
+large), whether a thumbnail shows just the layer or the layer on the whole label, what is
+behind its transparent parts (checkerboard, white, black or a colour of your own), and
+whether blend mode and opacity show on every row. They are kept with the workspace.
+
+## Panels: docked, floating or icons
+
+Every panel (Layers, Properties, Paths, Fonts, Brush settings, Print run, Generative AI)
+can live in three places, and a drag of its **title bar** moves it between them:
+
+- **Docked** in the column at either side of the canvas. Drop a panel on a dock to join
+  it — a line shows which panel it lands above — or within a few pixels of a bare edge
+  of the editor to start a dock there.
+- **Floating** anywhere over the editor. Its edges snap to the editor's edges and to
+  other floating panels; drag the bottom-right corner to resize (double-click it to fit
+  the contents). Clicking the title folds it to its title bar.
+- **As an icon** in a narrow strip between the dock and the canvas. Click the icon to fly
+  the panel out over the canvas and again to put it away; drag the icon out to float or
+  dock it. The « button at the top of a dock collapses the whole column to icons, and the
+  button at the top of the strip opens it out again.
+
+Esc cancels a drag. The same moves are in each panel's ⋯ menu (*Float*, *Dock on the
+left/right*, *Collapse to icon*, *Move up/down*, *Close panel*). Closed panels come back
+from the **Window** menu, and *Window ▸ Reset workspace* puts them all back where they
+started. The layout is remembered between sessions.
+
+## Small screens & distraction-free
+
+- **Options bar.** When a tool's options don't fit one row they **wrap** onto more rows
+  (the default), so Free Transform's *Apply*, the warp styles and every other control stay
+  on screen. Or have them **scroll** in one row instead: the mouse wheel scrolls it
+  sideways, and ‹ › buttons appear at whichever end has more. Right-click the bar's
+  background, or *Window ▸ Layout ▸ Tool options that don't fit*.
+- **Tool strip.** Dock it on the **left or right** edge: right-click its background, or
+  *Window ▸ Layout ▸ Tools*. In a short window it scrolls (wheel), so the colour swatches at
+  its foot are always reachable.
+- **Narrow windows.** When the docks would leave the canvas under 480 px, they **fold to
+  their icon strips** — the wider dock first, then the other — and panels open from the
+  icons as flyouts. Widen the window and the docks are back as they were; your saved layout
+  is never changed. Turn this off with *Window ▸ Layout ▸ Fold docks in narrow windows*.
+- **Distraction-free mode (F).** Tucks away the menu bar, tool strip, options bar, tabs,
+  status bar and every panel, docked or floating, so only the canvas is left. **F** again
+  (or *Exit*, at the top edge of the window) brings everything back exactly where it was.
+  It is also in *View* and *Window ▸ Layout*. A reload always opens with the menus showing.
+
+The same layout settings are in *Appearance & workspace*.
+
 ## Move tool & Free Transform
 
 The Move tool's options bar has **Auto-select** (on: a click picks the layer — or,
@@ -693,6 +867,10 @@ src/lib/filters/
   runner.ts            runs a stack in a Web Worker (filterWorker.ts), or inline
 src/lib/lazyComponent.tsx  components whose code loads on demand (components/lazy.ts lists them)
 src/lib/layerOps.ts  selection × layer operations (mask from selection, Ctrl+J, …)
+src/lib/layers.ts    the layer tree over a flat array: groups, moves, and where a drag in the panel lands (pure)
+src/lib/workspace.ts panel layout (docked / floating / icon), where a dragged panel drops, snapping; Layers panel options
+src/components/LayerList.tsx, LayerThumb.tsx   the Layers panel's rows and their live thumbnails
+src/components/Dock.tsx, usePanelLayout.tsx    dock columns, icon strips, floating panels and dragging between them
 src/lib/ai/
   types.ts             capabilities, request/response shapes, the AiProvider interface
   http.ts              provider for the local server (sync calls + job queue, cancel)
@@ -703,6 +881,13 @@ src/lib/scratch/
   pager.ts             moves old undo steps' images to scratch disks and back (pure)
   store.ts             scratch disks: browser (IndexedDB) and server drives, fill order
   useScratch.ts        keeps disks, settings and the AI server in step
+src/lib/project/
+  format.ts            the project file: envelope, checksum, versions; big strings in or beside it (pure)
+src/lib/autosave/
+  disks.ts             where autosaves go: IndexedDB, files through Tauri's fs plugin, memory (tests)
+  store.ts             versions on a disk: shared pictures, which are kept, crash-safe write order
+  session.ts           whether the session before this one closed properly
+  useAutosave.ts       saving after changes, recovery at start-up, the versions list
 src/lib/memory.ts    memory measurement (heap, designs, image sizes from headers)
 src/lib/memoryTips.ts recommended practices built from a measurement
 ai-server/           Python (FastAPI) model server with a pluggable registry

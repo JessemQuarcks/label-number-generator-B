@@ -11,6 +11,7 @@ import {
   itemBounds,
   moveItems,
   panelRows,
+  resolveDrop,
   rowRange,
   topLevelItems,
   ungroup,
@@ -190,5 +191,59 @@ describe("repair", () => {
   it("breaks a parent cycle", () => {
     const out = canonicalize({ elements: [el("a", "g")], groups: [group("g", "h"), group("h", "g")] });
     expect(panelRows(out).length).toBeGreaterThan(0);
+  });
+});
+
+describe("where a drag over the panel lands", () => {
+  // Top first: C · G [ H [ B ] A ] · D        (bottom → top: d, a, b, c)
+  const state: LayerState = {
+    elements: [el("d"), el("a", "g"), el("b", "h"), el("c")],
+    groups: [group("g"), group("h", "g")],
+  };
+  const rows = panelRows(state);
+  const drop = (moving: string, row: string, t: number, depth?: number) => resolveDrop(state, rows, [moving], row, t, depth);
+
+  it("splits a layer row in half: above or below", () => {
+    expect(drop("c", "d", 0.2)).toEqual({ targetId: "d", position: "above", depth: 0 });
+    expect(drop("c", "d", 0.8)).toEqual({ targetId: "d", position: "below", depth: 0 });
+  });
+
+  it("drops into an open group from the lower part of its row, at the top of its contents", () => {
+    expect(drop("c", "g", 0.1)).toEqual({ targetId: "g", position: "above", depth: 0 });
+    expect(drop("c", "g", 0.5)).toEqual({ targetId: "g", position: "inside", depth: 1 });
+    expect(drop("c", "g", 0.95)).toEqual({ targetId: "g", position: "inside", depth: 1 });
+  });
+
+  it("gives a closed group a middle that drops inside, and edges that drop beside it", () => {
+    const closed: LayerState = { ...state, groups: [{ ...group("g"), collapsed: true }, group("h", "g")] };
+    const r = panelRows(closed);
+    expect(resolveDrop(closed, r, ["c"], "g", 0.1)).toMatchObject({ position: "above" });
+    expect(resolveDrop(closed, r, ["c"], "g", 0.5)).toMatchObject({ position: "inside" });
+    expect(resolveDrop(closed, r, ["c"], "g", 0.9)).toEqual({ targetId: "g", position: "below", depth: 0 });
+  });
+
+  it("steps out of a group below its last row as the pointer moves left", () => {
+    // A is the last row of G: under it a drop can stay in G or leave it.
+    expect(drop("c", "a", 0.9)).toEqual({ targetId: "a", position: "below", depth: 1 });
+    expect(drop("c", "a", 0.9, 0)).toEqual({ targetId: "g", position: "below", depth: 0 });
+    // B is the last row of H, but A follows inside G: it can leave H, not G.
+    expect(drop("c", "b", 0.9, 2)).toEqual({ targetId: "b", position: "below", depth: 2 });
+    expect(drop("c", "b", 0.9, 1)).toEqual({ targetId: "h", position: "below", depth: 1 });
+    expect(drop("c", "b", 0.9, 0)).toEqual({ targetId: "h", position: "below", depth: 1 });
+  });
+
+  it("moves a layer out of the bottom of its group with that drop", () => {
+    const target = drop("b", "a", 0.9, 0);
+    const out = moveItems(state, ["b"], target!.targetId, target!.position);
+    expect(out.elements.map((e) => e.id)).toEqual(["d", "b", "a", "c"]);
+    expect(out.elements.find((e) => e.id === "b")?.groupId).toBeUndefined();
+    // H lost its only layer, so it is gone.
+    expect(out.groups.map((g) => g.id)).toEqual(["g"]);
+  });
+
+  it("refuses a group dropped on itself or its own contents", () => {
+    expect(drop("g", "g", 0.5)).toBeNull();
+    expect(drop("g", "b", 0.2)).toBeNull();
+    expect(drop("c", "c", 0.2)).toBeNull();
   });
 });

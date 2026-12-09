@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { ACCENTS } from "../lib/theme";
 import type { ThemePrefs } from "../lib/theme";
-import type { CanvasBackdrop, Corners, PanelId, WorkspacePrefs } from "../lib/workspace";
+import type { CanvasBackdrop, Corners, DockSide, OptionsBarOverflow, PanelId, WorkspacePrefs } from "../lib/workspace";
 import { PANEL_TITLES } from "../lib/workspace";
 import { TOOLS } from "../lib/tools";
 import { Button, SegmentedControl, Toggle } from "./controls";
@@ -167,6 +167,39 @@ export const AppearanceDialog = ({
         />
       </Row>
 
+      <Row label="Layout">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <SegmentedControl<DockSide>
+            label="Tools"
+            value={workspace.toolbarSide}
+            options={[
+              { label: "Left", value: "left" },
+              { label: "Right", value: "right" },
+            ]}
+            onChange={(toolbarSide) => onWorkspace({ toolbarSide })}
+          />
+          <SegmentedControl<OptionsBarOverflow>
+            label="Tool options that don't fit"
+            value={workspace.optionsBarOverflow}
+            options={[
+              { label: "Wrap", value: "wrap", title: "Flow onto more rows" },
+              { label: "Scroll", value: "scroll", title: "One row: the wheel or the ‹ › buttons scroll it" },
+            ]}
+            onChange={(optionsBarOverflow) => onWorkspace({ optionsBarOverflow })}
+          />
+        </div>
+        <Toggle
+          label="Fold docks to icons when the window is narrow"
+          checked={workspace.autoCompact}
+          onChange={(autoCompact) => onWorkspace({ autoCompact })}
+        />
+        <p className="text-[11px] leading-snug text-[var(--text-faint)]">
+          Folding keeps the canvas usable on a small screen: the docks show as icons until the window is wide enough
+          again, and your layout is not changed. Press F for distraction-free mode — only the canvas — and F again to
+          bring everything back.
+        </p>
+      </Row>
+
       <Row label="Panels & bars">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
           {(Object.keys(PANEL_TITLES) as PanelId[]).map((id) => (
@@ -192,7 +225,7 @@ export const AppearanceDialog = ({
         </div>
         <p className="text-[11px] leading-snug text-[var(--text-faint)]">
           Panels can also be closed from their title bar, moved between docks from their ⋯ menu,
-          and resized by dragging the dock edge. Press F to hide every panel at once.
+          and resized by dragging the dock edge.
         </p>
       </Row>
 
@@ -234,7 +267,7 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
       ["Drag from a ruler", "New guide (Shift: snap to ruler ticks)"],
       ["Drag a guide onto a ruler", "Delete it (Move tool)"],
       ["Double-click a guide", "Edit guide"],
-      ["F", "Hide / show all panels"],
+      ["F", "Distraction-free mode (again to leave)"],
     ],
   },
   {
@@ -316,6 +349,8 @@ const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
       [`${mod} + Shift + ]`, "Bring to front"],
       [`${mod} + Shift + [`, "Send to back"],
       [`${mod} + P`, "Print"],
+      [`${mod} + S`, "Save project to a file"],
+      [`${mod} + Shift + E`, "Export image or PDF"],
       ["?", "This list"],
     ],
   },

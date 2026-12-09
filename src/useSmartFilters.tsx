@@ -227,7 +227,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
           isSmartObject(cur)
             ? { filters: [...(cur.filters ?? []), newSmartFilter(s)], ...(mask && !cur.filterMask ? { filterMask: mask } : {}) }
             : null,
-        `smart-filter-add:${Date.now()}`
+        `smart-filter-add:${Date.now()}`,
+        filterLabel(s)
       );
       notify("info", `Added ${filterLabel(s)} as a smart filter on "${el.name}". Switch it off or edit it in the Layers panel.`);
       return;
@@ -237,7 +238,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       try {
         const patch = await filterLayerPixels(el, s, selection);
         if (!patch) return notify("error", "Couldn't read this layer's pixels in this browser.");
-        designs.patchElement(el.id, patch as Partial<LabelElement>);
+        designs.patchElement(el.id, patch as Partial<LabelElement>, filterLabel(s));
       } finally {
         setBusy(false);
       }
@@ -403,7 +404,8 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       designs.updateElement(
         cur.id,
         (e) => (isSmartObject(e) ? { filters: (e.filters ?? []).map((f) => (f.id === cur.filterId ? { ...f, settings: s } : f)) } : null),
-        `smart-filter-edit:${Date.now()}`
+        `smart-filter-edit:${Date.now()}`,
+        filterLabel(s)
       );
       return;
     }
@@ -751,7 +753,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
       if (!selectedSmart || !smartSource) return;
       deps.exportDesign({ ...contentDesign(smartSource, design), id: newId(), name: smartSource.name });
     },
-    resetSmartTransform: () => selectedSmart && smartSource && designs.patchElement(selectedSmart.id, resetTransformPatch(selectedSmart, smartSource)),
+    resetSmartTransform: () => selectedSmart && smartSource && designs.patchElement(selectedSmart.id, resetTransformPatch(selectedSmart, smartSource), "Reset Transform"),
     convertToLayers,
     rasterize: () => void rasterize(),
     filter: (kind) => runFilter(kind),

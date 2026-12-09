@@ -1,5 +1,6 @@
 import type { FillContents } from "./fill/settings";
-import type { ImageFit, LabelDesign, LabelElement } from "../types";
+import type { ImageFit, LabelDesign, LabelElement, LayerColorTag } from "../types";
+import { COLOR_TAGS } from "./layerPanel";
 import type { MenuDef, MenuEntry } from "../components/Menu";
 import type { Alignment, Distribution } from "./align";
 import { ALIGNMENTS, DISTRIBUTIONS } from "./align";
@@ -7,7 +8,7 @@ import type { Preset } from "./defaults";
 import type { ToolId } from "./tools";
 import { TOOLS } from "./tools";
 import type { CategoryId } from "./properties";
-import type { PanelId, WorkspacePrefs } from "./workspace";
+import type { DockSide, OptionsBarOverflow, PanelId, WorkspacePrefs } from "./workspace";
 import { PANEL_TITLES } from "./workspace";
 import { isCropped } from "./imageEdit";
 import { EFFECT_DEFS, EFFECT_PRESETS, supportsEffects } from "./effects";
@@ -53,9 +54,19 @@ export interface MenuCommands {
   importFile: () => void;
   exportAll: () => void;
   exportActive: () => void;
+  /** File ▸ Export image or PDF… */
+  exportImage: () => void;
+  /** File ▸ Save project…: everything open, as one project file. */
+  saveProject: () => void;
+  /** File ▸ Open project…: a project file in place of what is open. */
+  openProject: () => void;
+  /** File ▸ Autosave & recovery… */
+  autosave: () => void;
   duplicateDesign: () => void;
   deleteDesign: () => void;
   print: () => void;
+  /** File ▸ Labels from CSV… */
+  dataMerge: () => void;
 
   undo: () => void;
   redo: () => void;
@@ -91,6 +102,8 @@ export interface MenuCommands {
   alignToLabel: (alignment: Alignment) => void;
   distribute: (direction: Distribution) => void;
   toggleVisible: () => void;
+  /** Colour-label the selected layers and groups in the Layers panel; null clears it. */
+  setColorTag: (tag: LayerColorTag | null) => void;
   properties: (category?: CategoryId) => void;
   /** Open the Layer Style dialog on Blending Options. */
   blendingOptions: () => void;
@@ -123,9 +136,16 @@ export interface MenuCommands {
   editGuide: (id: string) => void;
   deleteGuide: (id: string) => void;
   setRulerUnit: (unit: Unit) => void;
+  /** Distraction-free mode: everything but the canvas tucked away (F). */
   toggleFocus: () => void;
   togglePanel: (id: PanelId) => void;
   toggleBar: (key: BarKey) => void;
+  /** Dock the tool strip on this edge of the window. */
+  setToolbarSide: (side: DockSide) => void;
+  /** When the tool options don't fit: wrap onto more rows, or scroll sideways. */
+  setOptionsOverflow: (mode: OptionsBarOverflow) => void;
+  /** Fold docks to icons while the window is too narrow for them. */
+  toggleAutoCompact: () => void;
   resetWorkspace: () => void;
   shortcuts: () => void;
   /** Memory & scratch disks, on one of its pages. */
@@ -241,6 +261,9 @@ export interface MenuContext {
   selectedIds: string[];
   canUndo: boolean;
   canRedo: boolean;
+  /** What Undo and Redo would undo and redo ("Brush Tool"), for the menu. */
+  undoLabel?: string;
+  redoLabel?: string;
   showGrid: boolean;
   snap: boolean;
   workspace: WorkspacePrefs;
@@ -835,6 +858,36 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
   ];
 };
 
+/** Which edge the tool strip docks on (Window ▸ Layout ▸ Tools, and right-click on the strip). */
+export const toolbarSideItems = (ctx: MenuContext): MenuEntry[] =>
+  (["left", "right"] as const).map((side) => ({
+    label: `Dock on the ${side}`,
+    checked: ctx.workspace.toolbarSide === side,
+    onSelect: () => ctx.cmd.setToolbarSide(side),
+  }));
+
+/** Wrap or scroll the options bar (Window ▸ Layout, and right-click on the bar). */
+export const optionsOverflowItems = (ctx: MenuContext): MenuEntry[] => [
+  { label: "Wrap onto more rows", checked: ctx.workspace.optionsBarOverflow === "wrap", onSelect: () => ctx.cmd.setOptionsOverflow("wrap") },
+  { label: "Scroll sideways", checked: ctx.workspace.optionsBarOverflow === "scroll", onSelect: () => ctx.cmd.setOptionsOverflow("scroll") },
+];
+
+/** Right-click on the tool strip's background. */
+export const toolbarStripMenu = (ctx: MenuContext): MenuEntry[] => [
+  ...toolbarSideItems(ctx),
+  sep,
+  { label: "Hide tools", onSelect: () => ctx.cmd.toggleBar("showToolbar") },
+  { label: "Distraction-free mode", shortcut: "F", onSelect: ctx.cmd.toggleFocus },
+];
+
+/** Right-click on the options bar's background. */
+export const optionsBarMenu = (ctx: MenuContext): MenuEntry[] => [
+  { kind: "heading", label: "When the options don't fit" },
+  ...optionsOverflowItems(ctx),
+  sep,
+  { label: "Hide tool options bar", onSelect: () => ctx.cmd.toggleBar("showOptionsBar") },
+];
+
 export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
   const { cmd, selected, selectedCount, workspace: ws } = ctx;
   const nothing = selectedCount === 0;
@@ -860,22 +913,28 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           disabled: ctx.openIds.length <= 1,
         },
         sep,
+        { label: "Open project…", onSelect: cmd.openProject },
+        { label: "Save project…", shortcut: `${MOD}S`, onSelect: cmd.saveProject },
+        { label: "Autosave & recovery…", onSelect: cmd.autosave },
+        sep,
         { label: "Place Embedded…", onSelect: cmd.placeEmbedded },
         { label: "Import…", shortcut: `${MOD}O`, onSelect: cmd.importFile },
+        { label: "Export image or PDF…", shortcut: `${MOD}${SHIFT}E`, onSelect: cmd.exportImage },
         { label: "Export this design…", onSelect: cmd.exportActive },
         { label: "Export all designs…", onSelect: cmd.exportAll },
         sep,
         { label: "Duplicate design", onSelect: cmd.duplicateDesign },
         { label: "Delete design…", onSelect: cmd.deleteDesign, disabled: ctx.designs.length <= 1, danger: true },
         sep,
+        { label: "Labels from CSV…", onSelect: cmd.dataMerge },
         { label: "Print…", shortcut: `${MOD}P`, onSelect: cmd.print },
       ],
     },
     {
       label: "Edit",
       items: [
-        { label: "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },
-        { label: "Redo", shortcut: `${MOD}${SHIFT}Z`, onSelect: cmd.redo, disabled: !ctx.canRedo },
+        { label: ctx.canUndo && ctx.undoLabel ? `Undo ${ctx.undoLabel}` : "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },
+        { label: ctx.canRedo && ctx.redoLabel ? `Redo ${ctx.redoLabel}` : "Redo", shortcut: `${MOD}${SHIFT}Z`, onSelect: cmd.redo, disabled: !ctx.canRedo },
         sep,
         { label: "Duplicate", shortcut: `${MOD}D`, onSelect: cmd.duplicate, disabled: nothing },
         { label: "Delete", shortcut: "Del", onSelect: cmd.deleteSelection, disabled: nothing },
@@ -989,7 +1048,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           ],
         },
         sep,
-        { label: "Hide all panels", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
+        { label: "Distraction-free mode", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
       ],
     },
     {
@@ -1007,6 +1066,16 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Tool options", checked: ws.showOptionsBar, onSelect: () => cmd.toggleBar("showOptionsBar") },
         { label: "Document tabs", checked: ws.showTabs, onSelect: () => cmd.toggleBar("showTabs") },
         { label: "Status bar", checked: ws.showStatusBar, onSelect: () => cmd.toggleBar("showStatusBar") },
+        sep,
+        { kind: "heading", label: "Layout" },
+        { kind: "submenu", label: "Tools", items: toolbarSideItems(ctx) },
+        { kind: "submenu", label: "Tool options that don't fit", items: optionsOverflowItems(ctx) },
+        {
+          label: "Fold docks in narrow windows",
+          checked: ws.autoCompact,
+          onSelect: cmd.toggleAutoCompact,
+        },
+        { label: "Distraction-free mode", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
         sep,
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
         { label: "Reset workspace", onSelect: cmd.resetWorkspace },
@@ -1031,6 +1100,19 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
 };
 
 /** Right-click on one or more layers. */
+/** Colour labels for the selected rows of the Layers panel, as Photoshop's layer colours. */
+export const colorTagItems = (ctx: MenuContext): MenuEntry[] => {
+  const id = ctx.selectedCount === 1 ? ctx.selectedIds[0] : undefined;
+  const one = id
+    ? (ctx.activeDesign.elements.find((e) => e.id === id) ?? ctx.activeDesign.groups?.find((g) => g.id === id))?.colorTag
+    : undefined;
+  return [
+    { label: "No colour", checked: ctx.selectedCount === 1 && !one, onSelect: () => ctx.cmd.setColorTag(null) },
+    sep,
+    ...COLOR_TAGS.map((c) => ({ label: c.label, checked: one === c.tag, onSelect: () => ctx.cmd.setColorTag(c.tag) })),
+  ];
+};
+
 export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
   const { cmd, selected, selectedCount, groupSelected } = ctx;
   if (!selected && !groupSelected) return [];
@@ -1119,6 +1201,7 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
     { label: "Duplicate", shortcut: `${MOD}D`, onSelect: cmd.duplicate },
     { label: "Delete", shortcut: "Del", onSelect: cmd.deleteSelection, danger: true },
     ...(!multi ? [{ label: visibleLabel, onSelect: cmd.toggleVisible }] : []),
+    { kind: "submenu", label: "Colour", items: colorTagItems(ctx) },
     sep,
     { label: "Free Transform", shortcut: `${MOD}T`, onSelect: () => cmd.transform("free") },
     { kind: "submenu", label: "Transform", items: transformItems(ctx) },

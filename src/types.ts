@@ -49,9 +49,14 @@ export interface Typography {
   textTransform: TextTransform;
 }
 
+/** A colour label on a layer or group, as in Photoshop's Layers panel. */
+export type LayerColorTag = "red" | "orange" | "yellow" | "green" | "blue" | "violet" | "gray";
+
 export interface ElementBase {
   id: string;
   name: string;
+  /** Colour label shown in the Layers panel. Optional: unset means none. */
+  colorTag?: LayerColorTag;
   /** mm, from the label's top-left corner */
   x: number;
   /** mm, from the label's top-left corner */
@@ -757,6 +762,8 @@ export interface LayerGroup {
   /** Folded closed in the Layers panel. */
   collapsed: boolean;
   parentId?: string;
+  /** Colour label shown in the Layers panel. Optional: unset means none. */
+  colorTag?: LayerColorTag;
 }
 
 export interface TextElement extends ElementBase {
@@ -2267,11 +2274,32 @@ export interface LabelDesign {
   paths?: DesignPath[];
 }
 
+/**
+ * Rows from a spreadsheet driving a print run: one label per row, with the
+ * chosen columns shown in place of the layers they are pointed at. Only the
+ * columns in use are kept.
+ */
+export interface PrintData {
+  /** The file the rows came from, for display. */
+  fileName: string;
+  /** The design the columns were mapped on; other designs print the plain numbered run. */
+  designId: string;
+  /** Column names, as in the file's first row (or "Column 1", …). */
+  columns: string[];
+  /** One entry per label, each with a cell for every column. */
+  rows: string[][];
+  /** Layer id → index into `columns`. Text and serial-number layers only. */
+  mapping: Record<string, number>;
+}
+
 export interface PrintSettings {
   startNumber: number;
+  /** How many labels the numbered run prints. With `data`, its rows decide instead. */
   count: number;
   /** mm — space between labels on the sheet */
   gap: number;
+  /** A CSV driving the run. Unset: plain sequential numbering. */
+  data?: PrintData;
 }
 
 export interface AppState {

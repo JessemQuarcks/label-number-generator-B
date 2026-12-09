@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ImageElement, LabelElement, NumberElement, TextElement } from "./types";
+import type { ImageElement, LabelElement, LayerColorTag, NumberElement, TextElement } from "./types";
 import { measurePointText } from "./lib/textLayout";
 import { Button, NumberInput, PrintSheet } from "./components";
 import Canvas from "./components/Canvas";
@@ -14,11 +14,12 @@ import Toolbar from "./components/Toolbar";
 import OptionsBar from "./components/OptionsBar";
 import DocumentTabs from "./components/DocumentTabs";
 import StatusBar from "./components/StatusBar";
-import { Dock, Panel } from "./components/Dock";
+import { usePanelLayout } from "./components/usePanelLayout";
 import type { PanelChrome } from "./components/Dock";
 import { ContextMenu, MenuBar } from "./components/Menu";
 import type { ContextMenuState } from "./components/Menu";
 import { AppearanceDialog, ShortcutsDialog } from "./components/Dialogs";
+import { DistractionFreeExit } from "./components/DistractionFree";
 import { Icon } from "./components/icons";
 import FontManager from "./components/FontManager";
 import FontWarnings from "./components/FontWarnings";
@@ -26,6 +27,12 @@ import { useDesigns } from "./lib/useDesigns";
 import { createElement, createImageOverlayPreset, DEFAULT_TYPOGRAPHY, PRESETS } from "./lib/defaults";
 import type { Preset } from "./lib/defaults";
 import { MAX_COUNT, MAX_DESIGNS } from "./lib/storage";
+import { activeData, runLength } from "./lib/printData";
+import type { ExportJob } from "./lib/export/plan";
+import type { AutosaveDisk } from "./lib/autosave/disks";
+import { defaultAutosaveDisk } from "./lib/autosave/disks";
+import { formatWhen, useAutosave } from "./lib/autosave/useAutosave";
+import { ProjectError, parseProject, projectFileName, projectName, serializeProject } from "./lib/project/format";
 import { PX_PER_MM } from "./lib/units";
 import { useTheme } from "./lib/theme";
 import { lastNumber } from "./lib/numbering";
@@ -41,9 +48,9 @@ import { liquifyFaceFinder } from "./lib/liquifyAi";
 import type { ColorMode } from "./types";
 import { colorModeLabel, colorModeOf, convertColorMode, enabledGalleryFilters, galleryAllowed } from "./lib/colorMode";
 import { useModelManager } from "./lib/ai/useModelManager";
-import { HomeSettingsDialog, LayerStyleDialog, MemoryDialog, ModelManagerDialog, NewProjectDialog } from "./components/lazy";
+import { AutosaveDialog, DataMergeDialog, ExportDialog, HomeSettingsDialog, LayerStyleDialog, MemoryDialog, ModelManagerDialog, NewProjectDialog } from "./components/lazy";
 import type { LayerStyleDraft, LayerStylePage } from "./components/LayerStyleDialog";
-import { DEFAULT_GLOBAL_LIGHT } from "./lib/layerStyle";
+import { DEFAULT_GLOBAL_LIGHT, tidyStyle } from "./lib/layerStyle";
 import { useGenerative } from "./lib/ai/useGenerative";
 import { SKY_PROMPT, useSelection } from "./lib/selection/useSelection";
 import type { ModifyKind } from "./lib/selection/useSelection";
@@ -57,7 +64,7 @@ import {
   layerViaCopy as copySelectedPixels,
 } from "./lib/layerOps";
 import { maskFrame, maskPixelSize, toGrey } from "./lib/masks";
-import type { DockSide, PanelId, ToolDefaults } from "./lib/workspace";
+import type { PanelId, ToolDefaults } from "./lib/workspace";
 import { DEFAULT_TOOL_DEFAULTS, useWorkspace } from "./lib/workspace";
 import type { CategoryId } from "./lib/properties";
 import { kindOf, resolveCategory } from "./lib/properties";
@@ -81,7 +88,7 @@ import {
   UNSUPPORTED_IMAGE,
 } from "./lib/imageFiles";
 import type { MenuCommands, MenuContext } from "./lib/menus";
-import { buildEffectMenu, fillOrAdjustmentItems, guideMenuItems, rulerMenuItems, shapeItems } from "./lib/menus";
+import { buildEffectMenu, fillOrAdjustmentItems, guideMenuItems, optionsBarMenu, rulerMenuItems, shapeItems, toolbarStripMenu } from "./lib/menus";
 import type { Guide } from "./types";
 import type { GuidePrefs } from "./lib/guides";
 import { applyLayout, guidesFromBox, makeGuide, mergeGuides } from "./lib/guides";
@@ -106,6 +113,7 @@ import {
   resetSession,
   rotateSession,
   setWarpStyle,
+  TRANSFORM_MODES,
   transformPatches,
 } from "./lib/freeTransform";
 import type { MoveToolPrefs } from "./lib/workspace";
@@ -139,6 +147,7 @@ import { edgeMap } from "./lib/paths/edges";
 import { arrangeComponents, componentKeys, componentsOf, deleteAnchors, deleteComponents, parseKey, setOps, toCorner, toSmooth, updatePoint } from "./lib/paths/edit";
 import type { CanvasPaths } from "./components/PathTools";
 import PathsPanel from "./components/PathsPanel";
+import HistoryPanel from "./components/HistoryPanel";
 import { MakeSelectionDialog, MakeWorkPathDialog, PathNameDialog, StrokePathDialog } from "./components/PathDialogs";
 import type { StrokePathOptions } from "./components/PathDialogs";
 import { featherSelection } from "./lib/selection/morph";
@@ -172,7 +181,7 @@ const isTypingTarget = (target: EventTarget | null) => {
   return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
 };
 
-function App() {
+function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's own (browser storage, or files on desktop). */ autosaveDisk?: AutosaveDisk | null } = {}) {
   /** Where old undo steps go to free memory; configured from the workspace below. */
   const [scratchStore] = useState(() => new ScratchStore());
   const designs = useDesigns(scratchStore);
@@ -232,6 +241,7 @@ function App() {
     saveFailed,
     historyMemory,
     clearHistory,
+    batch,
   } = designs;
 
   const fontsReady = useFontsReady(activeDesign);
@@ -248,7 +258,7 @@ function App() {
   );
 
   const theme = useTheme();
-  const { prefs: ws, update: updateWs, patchPanel, revealPanel, togglePanel, movePanel, resetWorkspace } =
+  const { prefs: ws, update: updateWs, patchPanel, revealPanel, togglePanel, movePanel, dropPanel, resetWorkspace } =
     useWorkspace();
 
   /* ---------- Home screen ---------- */
@@ -283,6 +293,9 @@ function App() {
     | { kind: "newGuide"; editId?: string }
     | "guideLayout"
     | "guideOptions"
+    | "dataMerge"
+    | "autosave"
+    | { kind: "export"; job: ExportJob }
     | { kind: "makeSelection"; target: PathTarget }
     | { kind: "fillPath"; target: PathTarget }
     | { kind: "fill"; contents?: FillContents }
@@ -310,6 +323,7 @@ function App() {
 
   const importRef = useRef<HTMLInputElement>(null);
   const placeRef = useRef<HTMLInputElement>(null);
+  const projectRef = useRef<HTMLInputElement>(null);
   /** When set, the next placed file replaces this image layer's source. */
   const replaceTarget = useRef<string | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -340,6 +354,8 @@ function App() {
     ai,
     previewNumber: state.print.startNumber,
     notify,
+    store: designs.selections,
+    commit: designs.setSelectionOf,
   });
   const gen = useGenerative({
     design: activeDesign,
@@ -350,6 +366,7 @@ function App() {
     previewNumber: state.print.startNumber,
     addElement: (type, overrides) => addElement(type, overrides),
     patchElement,
+    batch,
     notify,
   });
 
@@ -357,6 +374,19 @@ function App() {
 
   const scratch = useScratch(scratchStore, ws.scratch, ai.status === "online", ws.ai.endpoint);
   useEffect(() => scratchStore.onError((message) => notify("error", message)), [scratchStore, notify]);
+
+  // Autosave and recovery: the project, written by itself to browser storage (or to files, on desktop).
+  const [disk] = useState(() => (autosaveDisk !== undefined ? autosaveDisk : defaultAutosaveDisk()));
+  const autosave = useAutosave({
+    disk,
+    prefs: ws.autosave,
+    state,
+    selections: designs.selections,
+    revision: designs.revision,
+    loadProject: designs.loadProject,
+    isUntouched: designs.isUntouched,
+    notify,
+  });
   const [memoryTab, setMemoryTab] = useState<MemoryTab | null>(null);
   const memory = useMemoryChecks({
     designs: state.designs,
@@ -378,6 +408,9 @@ function App() {
     clearHistory();
     notify("info", "Undo history cleared.");
   };
+  const undoLabel = designs.history.items[designs.history.cursor]?.label;
+  const redoLabel = designs.history.items[designs.history.cursor + 1]?.label;
+  const designNames = useMemo(() => Object.fromEntries(state.designs.map((d) => [d.id, d.name])), [state.designs]);
   const runMemoryAction = async (kind: TipAction) => {
     if (kind === "scratchSettings") return setMemoryTab("scratch");
     if (kind === "clearHistory") purgeHistory();
@@ -559,7 +592,7 @@ function App() {
 
   const commitCrop = useCallback(() => {
     if (!crop || !cropElement) return;
-    patchElement(cropElement.id, applyCrop(cropElement, crop.crop) as Partial<LabelElement>);
+    patchElement(cropElement.id, applyCrop(cropElement, crop.crop) as Partial<LabelElement>, "Crop");
     setCrop(null);
   }, [crop, cropElement, patchElement]);
 
@@ -627,12 +660,21 @@ function App() {
       // Layers that vanished meanwhile (deleted, undone) are left alone.
       const live = new Set(activeDesign.elements.map((e) => e.id));
       const patches = Object.fromEntries(Object.entries(transformPatches(session)).filter(([id]) => live.has(id)));
-      if (isChanged(session) && Object.keys(patches).length) patchElements(patches, `transform:${Date.now()}`);
+      if (isChanged(session) && Object.keys(patches).length) {
+        const label = TRANSFORM_MODES.find((m) => m.value === session.mode)?.label ?? "Free Transform";
+        patchElements(patches, `transform:${Date.now()}`, label);
+      }
     },
     [transform, activeDesign, patchElements]
   );
 
   const cancelTransform = () => setTransform(null);
+
+  /** History panel: go to a step. A running Free Transform is thrown away first, as Undo does. */
+  const jumpToStep = (id: number) => {
+    if (transform) cancelTransform();
+    designs.jumpTo(id);
+  };
 
   /** A session on the current selection, or null (with a message) if there is nothing to transform. */
   const newSession = (mode: TransformMode): TransformSession | null => {
@@ -850,6 +892,39 @@ function App() {
     placeRef.current?.click();
   };
 
+  /** File ▸ Save project…: everything open — designs, print run, selections — as one file. */
+  const saveProject = () => {
+    const doc = { state, selections: designs.selections };
+    const name = projectFileName(projectName(state));
+    download(serializeProject(doc, { revision: designs.revision }), name);
+    notify("info", `Saved the project as ${name}.`);
+  };
+
+  /** File ▸ Open project…: a project file in place of what is open (kept as an autosave version, and one Undo away). */
+  const openProjectFile = async (file: File) => {
+    try {
+      const project = parseProject(await file.text());
+      const count = state.designs.filter((d) => !d.smartContentOf).length;
+      const proceed = window.confirm(
+        `Open "${project.meta.name}"? It replaces the ${count} design${count === 1 ? "" : "s"} open now.\n\n` +
+          (autosave.protecting
+            ? "What is open now is kept as an autosave version first, and Undo brings its designs back."
+            : "Undo brings back the designs open now, but not the print run settings. Save the project first to keep everything.")
+      );
+      if (!proceed) return;
+      await autosave.checkpoint(`Before opening ${file.name}`);
+      designs.loadProject({ state: project.state, selections: project.selections }, { label: "Open Project", history: "step" });
+      notify(
+        "info",
+        project.intact
+          ? `Opened "${project.meta.name}".`
+          : `Opened "${project.meta.name}". The file was changed outside the editor or is damaged, so check that everything is there.`
+      );
+    } catch (error) {
+      notify("error", error instanceof ProjectError ? error.message : "That project could not be opened.");
+    }
+  };
+
   const handleImport = async (file: File) => {
     try {
       if (isJsonFile(file)) {
@@ -885,6 +960,10 @@ function App() {
    * renders text in a fallback at the wrong advance width, which changes where
    * lines wrap — on paper, at a size that cannot be undone.
    */
+  /** A CSV attached to this design drives its run; otherwise it is the plain numbered series. */
+  const runData = activeData(state.print, activeDesign);
+  const runCount = runLength(state.print, activeDesign);
+
   const handlePrint = useCallback(async () => {
     if (printing) return;
 
@@ -896,7 +975,7 @@ function App() {
         `${names} ${missingFonts.length === 1 ? "is" : "are"} not installed on this machine.\n\n` +
           `These labels will print in a substitute font with different letter widths, ` +
           `so text may wrap differently than it looks here.\n\n` +
-          `Print ${state.print.count} label${state.print.count === 1 ? "" : "s"} anyway?`
+          `Print ${runCount} label${runCount === 1 ? "" : "s"} anyway?`
       );
       if (!proceed) return;
     }
@@ -909,14 +988,31 @@ function App() {
       }
       // Smart filters render asynchronously: finish them before paper. Labels
       // whose smart objects don't show the serial number share one render.
-      const run = Array.from({ length: Math.min(state.print.count, 60) }, (_, i) => state.print.startNumber + i);
+      const run = Array.from({ length: Math.min(runCount, 60) }, (_, i) => state.print.startNumber + i);
       for (const n of run) await ensureSmartRenders(activeDesign, n);
       await new Promise((resolve) => window.setTimeout(resolve, 50));
       window.print();
     } finally {
       setPrinting(false);
     }
-  }, [activeDesign, notify, printing, missingFonts, state.print.count, state.print.startNumber]);
+  }, [activeDesign, notify, printing, missingFonts, runCount, state.print.startNumber]);
+
+  /**
+   * File ▸ Export image or PDF…: the dialog works on the design as it stands
+   * now — the label with the number the canvas shows, the pixel selection,
+   * the selected layers (groups as their members) and the print run.
+   */
+  const openExport = () =>
+    setDialog({
+      kind: "export",
+      job: {
+        design: activeDesign,
+        number: state.print.startNumber,
+        print: state.print,
+        selection: sel.hasSelection ? sel.selection : null,
+        layerIds: expandSelection(selectedIds, layerState),
+      },
+    });
 
   /* ---------------------------------------------------------------------
    * Selection-wide commands
@@ -965,25 +1061,25 @@ function App() {
 
   const addEffect = (kind: EffectKind, id = effectTarget?.id) => {
     if (!id) return;
-    updateEffects(id, (list) => [...list, createEffect(kind)]);
+    updateEffects(id, (list) => [...list, createEffect(kind)], "Add Effect");
     openProperties("effects", activeDesign.elements.find((e) => e.id === id)?.type);
   };
   const applyEffectPreset = (key: string, id = effectTarget?.id) => {
     if (!id) return;
-    updateEffects(id, (list) => [...list, ...presetEffects(key)]);
+    updateEffects(id, (list) => [...list, ...presetEffects(key)], "Effect Preset");
   };
   const patchEffect = (id: string, effectId: string, patch: Partial<LayerEffect>) =>
-    updateEffects(id, (list) => list.map((e) => (e.id === effectId ? { ...e, ...patch } : e)));
+    updateEffects(id, (list) => list.map((e) => (e.id === effectId ? { ...e, ...patch } : e)), "Effect Settings");
   /** Toggle one effect, or (effectId null) the whole stack. */
   const toggleEffect = (id: string, effectId: string | null) =>
     updateEffects(id, (list) => {
       if (effectId) return list.map((e) => (e.id === effectId ? { ...e, enabled: !e.enabled } : e));
       const anyOn = list.some((e) => e.enabled);
       return list.map((e) => ({ ...e, enabled: !anyOn }));
-    });
+    }, "Show/Hide Effect");
   const removeEffect = (id: string, effectId: string) =>
-    updateEffects(id, (list) => list.filter((e) => e.id !== effectId));
-  const copyEffect = (id: string, effectId: string) => updateEffects(id, (list) => duplicateEffect(list, effectId));
+    updateEffects(id, (list) => list.filter((e) => e.id !== effectId), "Delete Effect");
+  const copyEffect = (id: string, effectId: string) => updateEffects(id, (list) => duplicateEffect(list, effectId), "Duplicate Effect");
   const openEffects = (id: string) => {
     setSelectedId(id);
     const el = activeDesign.elements.find((e) => e.id === id);
@@ -997,13 +1093,21 @@ function App() {
   };
   const ungroupSelected = () => ungroupSelection(selectedIds);
 
-  const newPixelLayer = (): RasterElement | null => {
+  /**
+   * The layer a stroke or fill made for itself, and its undo step: the
+   * pixels, when they arrive, join that step, so one undo takes both.
+   */
+  const autoLayer = useRef<{ id: string; entry: number | null } | null>(null);
+
+  /** A new, empty pixel layer. `auto`: made by a stroke or fill to land on (see autoLayer). */
+  const newPixelLayer = (auto = false): RasterElement | null => {
     const n = activeDesign.elements.filter((e) => e.type === "raster").length + 1;
     const id = addElement("raster", { name: `Layer ${n}` } as Partial<LabelElement>);
     if (!id) {
       notify("error", "This design has reached its layer limit.");
       return null;
     }
+    autoLayer.current = auto ? { id, entry: designs.mark() } : null;
     const base = createElement("raster", activeDesign) as RasterElement;
     return { ...base, id, name: `Layer ${n}` };
   };
@@ -1076,20 +1180,28 @@ function App() {
       notify("info", "Select a pixel layer to erase from.");
       return null;
     }
-    const created = newPixelLayer();
+    const created = newPixelLayer(true);
     if (created) notify("info", `Painting on a new pixel layer, "${created.name}".`);
     return created ? { kind: "layer", element: created } : null;
   };
 
-  const commitPaint = (target: PaintTarget, src: string) => {
-    if (target.kind === "layer") {
-      patchElement(target.element.id, { src } as Partial<LabelElement>);
-      return;
-    }
-    const current = activeDesign.elements.find((e) => e.id === target.element.id);
-    if (current?.mask) {
-      patchElement(current.id, { mask: { ...current.mask, src, pxWidth: target.pxWidth, pxHeight: target.pxHeight } });
-    }
+  /** Write a stroke's or fill's pixels, as one undo step called `label`. */
+  const commitPaint = (target: PaintTarget, src: string, label = "Brush Tool") => {
+    const write = () => {
+      if (target.kind === "layer") {
+        patchElement(target.element.id, { src } as Partial<LabelElement>);
+        return;
+      }
+      const current = designs.liveElement(target.element.id);
+      if (current?.mask) {
+        patchElement(current.id, { mask: { ...current.mask, src, pxWidth: target.pxWidth, pxHeight: target.pxHeight } });
+      }
+    };
+    const auto = autoLayer.current;
+    autoLayer.current = null;
+    // Painting on the layer it just made: the layer and the pixels are one step.
+    if (auto && target.kind === "layer" && auto.id === target.element.id) designs.extend(auto.entry, label, write);
+    else batch(label, write);
   };
 
   /* ---------- fills ---------- */
@@ -1104,7 +1216,7 @@ function App() {
     colors: { foreground: brush.color, background: brush.secondaryColor },
     beginPaint: () => beginPaint(false),
     commitPaint,
-    newPixelLayer,
+    newPixelLayer: () => newPixelLayer(true),
     notify,
     aiRemove: ai.can("remove") || ai.can("inpaint") ? () => void gen.remove() : null,
   });
@@ -1128,8 +1240,10 @@ function App() {
     if (!el) return notify("info", "Select one layer to mask.");
     const mask = await buildMask(el, kind, sel.hasSelection ? sel.selection : null);
     if (!mask) return notify("info", "Make a selection first.");
-    patchElement(el.id, { mask });
-    if (kind === "reveal-selection" || kind === "hide-selection") sel.deselect();
+    batch("Add Layer Mask", () => {
+      patchElement(el.id, { mask });
+      if (kind === "reveal-selection" || kind === "hide-selection") sel.deselect();
+    });
   };
 
   /** The Layers panel's mask button: from the selection if there is one, else reveal all. */
@@ -1137,14 +1251,14 @@ function App() {
 
   const toggleMask = (id = maskTargetLayer()?.id) => {
     const el = activeDesign.elements.find((e) => e.id === id);
-    if (el?.mask) patchElement(el.id, { mask: { ...el.mask, enabled: !el.mask.enabled } });
+    if (el?.mask) patchElement(el.id, { mask: { ...el.mask, enabled: !el.mask.enabled } }, el.mask.enabled ? "Disable Layer Mask" : "Enable Layer Mask");
   };
 
   const invertMask = async () => {
     const el = maskTargetLayer();
     if (!el?.mask) return;
     const mask = await invertMaskOf(el);
-    if (mask) patchElement(el.id, { mask });
+    if (mask) patchElement(el.id, { mask }, "Invert Mask");
   };
 
   const applyMask = async () => {
@@ -1152,14 +1266,14 @@ function App() {
     if (el?.type !== "raster" || !el.mask) return;
     const src = await applyMaskToRaster(el);
     if (!src) return notify("error", "Couldn't apply the mask in this browser.");
-    patchElement(el.id, { src, mask: undefined } as Partial<LabelElement>);
+    patchElement(el.id, { src, mask: undefined } as Partial<LabelElement>, "Apply Layer Mask");
     setMaskTarget(null);
   };
 
   const deleteMask = () => {
     const el = maskTargetLayer();
     if (!el?.mask) return;
-    patchElement(el.id, { mask: undefined });
+    patchElement(el.id, { mask: undefined }, "Delete Layer Mask");
     setMaskTarget(null);
   };
 
@@ -1179,17 +1293,17 @@ function App() {
     if (!el || !s) return notify("info", "Select one layer to delete pixels from.");
     if (el.type === "raster" && !maskLayer) {
       const src = await clearRasterPixels(el, s);
-      if (src) patchElement(el.id, { src } as Partial<LabelElement>);
+      if (src) patchElement(el.id, { src } as Partial<LabelElement>, "Clear");
       return;
     }
-    patchElement(el.id, { mask: await hideSelectionInMask(el, s) });
+    patchElement(el.id, { mask: await hideSelectionInMask(el, s) }, "Clear");
   };
 
   const layerViaCopy = async () => {
     if (!sel.selection || !sel.hasSelection) return;
     const overrides = await copySelectedPixels(activeDesign, sel.selection, selectedCount === 1 ? selected : null, state.print.startNumber);
     if (!overrides) return notify("error", "Couldn't copy those pixels in this browser.");
-    if (!addElement("image", overrides as Partial<LabelElement>)) notify("error", "This design has reached its layer limit.");
+    if (!batch("Layer via Copy", () => addElement("image", overrides as Partial<LabelElement>))) notify("error", "This design has reached its layer limit.");
   };
 
   /* ---------- path commands ---------- */
@@ -1203,7 +1317,7 @@ function App() {
     if (!hasSegments(path)) return notify("info", "That path has no area to select yet.");
     let shape = pathToSelection(path, sel.size, { antiAlias });
     if (feather > 0) shape = featherSelection(shape, feather * shape.pxPerMm);
-    sel.apply(shape, mode);
+    sel.apply(shape, mode, "Make Selection");
   };
 
   const fillPath = async (target: PathTarget, settings: FillSettings, featherMm: number, antiAlias: boolean) => {
@@ -1221,7 +1335,7 @@ function App() {
     const settings = paintTarget.kind === "mask" ? paintTarget.settings : brush;
     const src = await strokePathPixels(paintTarget, path, settings, { erase: o.tool === "eraser", simulatePressure: o.simulatePressure });
     if (!src) return notify("error", "Couldn't stroke the path in this browser.");
-    commitPaint(paintTarget, src);
+    commitPaint(paintTarget, src, "Stroke Path");
   };
 
   /** Make Work Path from the pixel selection; the selection gives way to the path, as in Photoshop. */
@@ -1229,8 +1343,10 @@ function App() {
     if (!sel.selection || !sel.hasSelection) return notify("info", "Make a selection first.");
     const path = selectionToPath(sel.selection, tolerance);
     if (path.subpaths.length === 0) return notify("info", "The selection is too small to trace.");
-    paths.create(path, `work-from-selection:${Date.now()}`, "path");
-    sel.deselect();
+    batch("Make Work Path", () => {
+      paths.create(path, `work-from-selection:${Date.now()}`, "path");
+      sel.deselect();
+    });
     revealPanel("paths");
   };
 
@@ -1241,7 +1357,7 @@ function App() {
     if (!mask) return notify("error", "Couldn't rasterize the vector mask in this browser.");
     const { vectorMask: _vm, ...rest } = { ...el, mask };
     void _vm;
-    replaceElement(el.id, rest as LabelElement);
+    replaceElement(el.id, rest as LabelElement, "rasterize-vector-mask");
     if (paths.active?.target.kind === "vmask" && paths.active.target.id === el.id) paths.setActive(null);
   };
 
@@ -1378,18 +1494,22 @@ function App() {
     if (!result) return;
     const el = maskTargetLayer();
     if (output === "selection" || !el) {
-      sel.setSelection(result);
+      sel.setSelection(result, "Select and Mask");
       return;
     }
     if (output === "mask") {
       const mask = await buildMask(el, "reveal-selection", result);
-      if (mask) patchElement(el.id, { mask });
-      sel.deselect();
+      batch("Select and Mask", () => {
+        if (mask) patchElement(el.id, { mask });
+        sel.deselect();
+      });
       return;
     }
     const overrides = await copySelectedPixels(activeDesign, result, el, state.print.startNumber);
-    if (overrides) addElement("image", overrides as Partial<LabelElement>);
-    sel.deselect();
+    batch("Select and Mask", () => {
+      if (overrides) addElement("image", overrides as Partial<LabelElement>);
+      sel.deselect();
+    });
   };
 
   const selectedPixelLayer = selectedCount === 1 && selected && (selected.type === "image" || selected.type === "raster") ? selected : null;
@@ -1531,7 +1651,7 @@ function App() {
     if (cur.model === mode.model && cur.depth === mode.depth) return;
     const off = !galleryAllowed(mode) ? enabledGalleryFilters(activeDesign) : 0;
     if (off && !window.confirm(`${colorModeLabel(mode)} can't run the Filter Gallery. ${off === 1 ? "Its smart filter" : `${off} Filter Gallery smart filters`} will be switched off — switch back to RGB or Grayscale to turn ${off === 1 ? "it" : "them"} on again. Continue?`)) return;
-    patchDesign(convertColorMode(activeDesign, mode));
+    batch(colorModeLabel(mode), () => patchDesign(convertColorMode(activeDesign, mode)));
     notify("info", `Mode: ${colorModeLabel(mode)}.${mode.model === "grayscale" ? " The design shows and prints in grey; RGB Color brings the colour back." : ""}`);
   }
 
@@ -1599,6 +1719,11 @@ function App() {
       }
     },
     print: () => void handlePrint(),
+    dataMerge: () => setDialog("dataMerge"),
+    exportImage: openExport,
+    saveProject,
+    openProject: () => projectRef.current?.click(),
+    autosave: () => setDialog("autosave"),
 
     // Undo during Free Transform throws the transform away first.
     undo: () => (transform ? cancelTransform() : undo()),
@@ -1614,7 +1739,7 @@ function App() {
     effects: () => effectTarget && openEffects(effectTarget.id),
     addEffect: (kind) => addEffect(kind),
     applyEffectPreset: (key) => applyEffectPreset(key),
-    clearEffects: () => effectTarget && updateEffects(effectTarget.id, () => []),
+    clearEffects: () => effectTarget && updateEffects(effectTarget.id, () => [], "Clear Effects"),
     flip: (axis) => patchSelectedImage((el) => (axis === "x" ? { flipX: !el.flipX } : { flipY: !el.flipY })),
     replaceImage: () => selected?.type === "image" && openPlaceDialog(selected.id),
     setFit: (fit) => patchSelectedImage(() => ({ fit })),
@@ -1623,7 +1748,8 @@ function App() {
     newPixelLayer: () => void newPixelLayer(),
     newAdjustmentLayer: (k) => void newAdjustmentLayer(k),
     toggleClip: () => {
-      if (selected?.type === "adjustment") patchElement(selected.id, { clip: selected.clip ? undefined : true } as Partial<LabelElement>);
+      if (selected?.type === "adjustment")
+        patchElement(selected.id, { clip: selected.clip ? undefined : true } as Partial<LabelElement>, selected.clip ? "Release Clipping Mask" : "Create Clipping Mask");
     },
     group: groupSelected,
     ungroup: ungroupSelected,
@@ -1637,6 +1763,16 @@ function App() {
     alignToLabel: (a) => alignSelection(a, "canvas"),
     distribute: distributeSelection,
     toggleVisible: () => (selected || selectedGroup) && toggleVisible((selected ?? selectedGroup)!.id),
+    setColorTag: (tag) =>
+      updateDesign((d) => {
+        const paint = <T extends { id: string; colorTag?: LayerColorTag }>(item: T): T => {
+          if (!selectedIds.includes(item.id)) return item;
+          const { colorTag: _old, ...rest } = item;
+          void _old;
+          return (tag ? { ...rest, colorTag: tag } : rest) as T;
+        };
+        return { ...d, elements: d.elements.map(paint), ...(d.groups ? { groups: d.groups.map(paint) } : {}) };
+      }, `color-tag:${Date.now()}`),
     properties: (next) => openProperties(next),
     blendingOptions: () => openLayerStyle(),
 
@@ -1666,6 +1802,9 @@ function App() {
     toggleFocus: () => updateWs((p) => ({ focusMode: !p.focusMode })),
     togglePanel,
     toggleBar: (key) => updateWs((p) => ({ [key]: !p[key] })),
+    setToolbarSide: (toolbarSide) => updateWs({ toolbarSide }),
+    setOptionsOverflow: (optionsBarOverflow) => updateWs({ optionsBarOverflow }),
+    toggleAutoCompact: () => updateWs((p) => ({ autoCompact: !p.autoCompact })),
     resetWorkspace,
     shortcuts: () => setDialog("shortcuts"),
     memory: openMemory,
@@ -1736,6 +1875,8 @@ function App() {
     selectedCount,
     canUndo,
     canRedo,
+    undoLabel,
+    redoLabel,
     showGrid,
     snap,
     workspace: ws,
@@ -1877,6 +2018,9 @@ function App() {
         if (lower === "z") return undo(), true;
         if (lower === "y") return redo(), true;
         if (lower === "p") return void handlePrint(), true;
+        // Ctrl+S saves the project to a file (not the browser's "save this web page").
+        if (lower === "s" && !event.shiftKey && !event.altKey) return saveProject(), true;
+        if (lower === "e" && event.shiftKey && !event.altKey) return openExport(), true;
         if (lower === "o") return importRef.current?.click(), true;
         // Pixel selection. Ctrl+A / Ctrl+D act on pixels while a selection
         // tool is active (as in Photoshop) and on layers otherwise.
@@ -2055,14 +2199,26 @@ function App() {
 
   // Embedded pictures and AI results can outgrow the browser's storage. Say
   // so at once: otherwise the work is silently gone after a reload.
+  // With autosave working the project is safe anyway: that copy has no such limit.
+  const unsaved = saveFailed && !autosave.protecting;
   useEffect(() => {
-    if (saveFailed) {
+    if (unsaved) {
       notify(
         "error",
-        "This browser's storage is full, so recent changes are not saved. Export your designs (File ▸ Export) or delete unused image layers."
+        "This browser's storage is full, so recent changes are not saved. Save the project to a file (File ▸ Save project…), turn autosave on, or delete unused image layers."
       );
     }
-  }, [saveFailed, notify]);
+  }, [unsaved, notify]);
+  // Nothing holds the latest changes: closing or reloading now would lose them, so the browser asks first.
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
 
   // Missing fonts are easy to overlook, so surface the Fonts panel when one
   // appears. It stays collapsible afterwards.
@@ -2093,7 +2249,12 @@ function App() {
     onDistribute: distributeSelection,
   };
 
-  const runEnd = lastNumber(state.print);
+  const runEnd = lastNumber({ ...state.print, count: runCount });
+  /** Layers the run's columns point at that are no longer in the design. */
+  const lostDataLayers = runData
+    ? Object.keys(runData.mapping).filter((id) => !activeDesign.elements.some((e) => e.id === id && (e.type === "text" || e.type === "number"))).length
+    : 0;
+  const dataElsewhere = state.print.data && !runData ? state.designs.find((d) => d.id === state.print.data?.designId) : undefined;
 
   const panelBody = (id: PanelId): PanelChrome => {
     const p = ws.panels[id];
@@ -2106,6 +2267,15 @@ function App() {
             <LayerList
               elements={activeDesign.elements}
               groups={activeDesign.groups ?? []}
+              design={activeDesign}
+              previewNumber={state.print.startNumber}
+              options={ws.layersPanel}
+              onOptions={(patch) => updateWs((w) => ({ layersPanel: { ...w.layersPanel, ...patch } }))}
+              onOpacity={(eid, opacity) => patchElement(eid, { opacity: opacity === 100 ? undefined : opacity })}
+              onBlendMode={(eid, blendMode) => {
+                const el = activeDesign.elements.find((x) => x.id === eid);
+                if (el) patchElement(eid, { layerStyle: tidyStyle({ ...el.layerStyle, blendMode }) }, "Blending Change");
+              }}
               selectedIds={selectedIds}
               onSelectIds={(ids) => {
                 setMaskTarget(null);
@@ -2250,6 +2420,27 @@ function App() {
             />
           ),
         };
+      case "history":
+        return {
+          id,
+          collapsed: p.collapsed,
+          content: (
+            <HistoryPanel
+              items={designs.history.items}
+              cursor={designs.history.cursor}
+              activeId={activeDesign.id}
+              designNames={designNames}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              onJump={jumpToStep}
+              onUndo={cmd.undo}
+              onRedo={cmd.redo}
+              onClear={() => {
+                if (window.confirm("Clear the undo history? Every step is forgotten and can't be undone.")) purgeHistory();
+              }}
+            />
+          ),
+        };
       case "ai":
         return {
           id,
@@ -2305,16 +2496,25 @@ function App() {
                   allowMin
                   onChange={(startNumber) => setPrint({ startNumber })}
                 />
-                <NumberInput
-                  label="How many"
-                  value={state.print.count}
-                  min={1}
-                  max={MAX_COUNT}
-                  step={1}
-                  integer
-                  allowMin
-                  onChange={(count) => setPrint({ count })}
-                />
+                {runData ? (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11px] font-medium text-[var(--text-dim)]">How many</span>
+                    <span className="px-0.5 py-1.5 text-xs text-[var(--text)]" title="One label per row of the CSV">
+                      {runCount} (one per row)
+                    </span>
+                  </div>
+                ) : (
+                  <NumberInput
+                    label="How many"
+                    value={state.print.count}
+                    min={1}
+                    max={MAX_COUNT}
+                    step={1}
+                    integer
+                    allowMin
+                    onChange={(count) => setPrint({ count })}
+                  />
+                )}
               </div>
               <NumberInput
                 label="Gap between labels"
@@ -2326,6 +2526,39 @@ function App() {
                 allowMin
                 onChange={(gap) => setPrint({ gap })}
               />
+              <div className="flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2">
+                {runData ? (
+                  <>
+                    <p className="text-[11px] leading-snug text-[var(--text-dim)]">
+                      <strong className="font-semibold text-[var(--text)]">{runData.fileName}</strong> · {runCount} row
+                      {runCount === 1 ? "" : "s"} · fills {runData.columns.join(", ")}
+                    </p>
+                    {lostDataLayers > 0 && (
+                      <p className="text-[11px] leading-snug text-[var(--danger)]">
+                        {lostDataLayers === 1 ? "A layer" : `${lostDataLayers} layers`} the file filled{" "}
+                        {lostDataLayers === 1 ? "is" : "are"} no longer in the design. Choose columns again.
+                      </p>
+                    )}
+                    <div className="flex gap-2">
+                      <Button onClick={() => setDialog("dataMerge")}>Change…</Button>
+                      <Button variant="danger" onClick={() => setPrint({ data: undefined })} title="Go back to plain sequential numbering">
+                        Remove data
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[11px] leading-snug text-[var(--text-faint)]">
+                      {dataElsewhere
+                        ? `${state.print.data?.fileName} fills “${dataElsewhere.name}”. This design prints the plain numbered run.`
+                        : "Or print one label per row of a spreadsheet, with its columns in your text layers."}
+                    </p>
+                    <div className="flex gap-2">
+                      <Button onClick={() => setDialog("dataMerge")}>Labels from CSV…</Button>
+                    </div>
+                  </>
+                )}
+              </div>
               <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2">
                 <p className="text-[11px] text-[var(--text-dim)]">
                   Numbers{" "}
@@ -2342,32 +2575,7 @@ function App() {
     }
   };
 
-  const renderDock = (side: DockSide) => {
-    if (ws.focusMode) return null;
-    const ids = ws.panelOrder.filter((id) => ws.panels[id].dock === side && ws.panels[id].visible);
-    if (ids.length === 0) return null;
-    return (
-      <Dock
-        side={side}
-        width={ws.dockWidth[side]}
-        onResize={(width) => updateWs((p) => ({ dockWidth: { ...p.dockWidth, [side]: width } }))}
-      >
-        {ids.map((id, i) => (
-          <Panel
-            key={id}
-            panel={panelBody(id)}
-            side={side}
-            canMoveUp={i > 0}
-            canMoveDown={i < ids.length - 1}
-            onToggleCollapse={() => patchPanel(id, { collapsed: !ws.panels[id].collapsed })}
-            onClose={() => patchPanel(id, { visible: false })}
-            onMoveDock={() => patchPanel(id, { dock: side === "left" ? "right" : "left" })}
-            onMove={(direction) => movePanel(id, direction)}
-          />
-        ))}
-      </Dock>
-    );
-  };
+  const panelLayout = usePanelLayout(ws, panelBody, { update: updateWs, patchPanel, movePanel, dropPanel });
 
   const hint = transform
     ? transform.mode === "warp"
@@ -2381,6 +2589,57 @@ function App() {
         ? "Auto-select is off: drag anywhere to move the selected layers · Ctrl-click picks a layer · right-click lists the layers under the pointer · Ctrl+T transforms"
         : toolById(effectiveTool).hint;
 
+  /** Autosave in the status bar: where things stand, in a word or two. */
+  const autosaveLabel = ((): { label: string; title: string; alert: boolean } | null => {
+    const { state: at, savedAt, error } = autosave.status;
+    const more = "Autosave & recovery: settings and earlier versions";
+    if (at === "unavailable") return null;
+    if (at === "off") return { label: "Autosave off", title: `Nothing is being saved for you. ${more}`, alert: false };
+    if (at === "error") return { label: "Autosave failed", title: `${error ?? "The last autosave failed."} ${more}`, alert: true };
+    if (at === "saving" || at === "pending") return { label: "Saving…", title: more, alert: false };
+    return savedAt ? { label: `Saved ${formatWhen(savedAt)}`, title: `Autosaved at ${formatWhen(savedAt)}. ${more}`, alert: false } : { label: "Autosave on", title: more, alert: false };
+  })();
+
+  /** Distraction-free: only the canvas. Everything else is hidden, never moved, so it all comes back as it was. */
+  const bare = ws.focusMode;
+  const toolbar = ws.showToolbar && !bare ? (
+
+            <Toolbar
+              tool={tool}
+              familyTools={familyTools}
+              shapeKind={ws.toolDefaults.shape.kind}
+              colors={{
+                foreground: brush.color,
+                background: brush.secondaryColor,
+                onForeground: (color) => setBrush({ color }),
+                onBackground: (secondaryColor) => setBrush({ secondaryColor }),
+                onSwap: () => setBrush({ color: brush.secondaryColor, secondaryColor: brush.color }),
+                onReset: () => setBrush({ color: "#000000", secondaryColor: "#ffffff" }),
+              }}
+              onSelect={setTool}
+              side={ws.toolbarSide}
+              onStripMenu={(e) => openContextMenu(e, toolbarStripMenu(menuCtx), "Tools")}
+              onContextMenu={(e, t) =>
+                openContextMenu(
+                  e,
+                  // Right-clicking the Shape tool lists every shape it can draw.
+                  t === "shape"
+                    ? [
+                        ...shapeItems(menuCtx, ws.toolDefaults.shape.kind),
+                        { kind: "separator" as const },
+                        { label: "Reset tool defaults", onSelect: () => setToolDefaults("shape", DEFAULT_TOOL_DEFAULTS.shape) },
+                      ]
+                    : buildToolMenu(menuCtx, t, () =>
+                        t === "text" || t === "number" || t === "brush"
+                          ? setToolDefaults(t, DEFAULT_TOOL_DEFAULTS[t])
+                          : undefined
+                      ),
+                  t === "shape" ? "Shapes" : familyOf(t)?.label ?? "Tool actions"
+                )
+              }
+            />
+  ) : null;
+
   return (
     <>
       {/* ---------- Screen UI (hidden when printing) ---------- */}
@@ -2390,13 +2649,26 @@ function App() {
           ref={importRef}
           type="file"
           aria-label="Import designs or an image as a new design"
-          accept="application/json,.json,image/*"
+          accept="application/json,.json,.labelproj,image/*"
           className="sr-only"
           tabIndex={-1}
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (file) void handleImport(file);
             event.target.value = "";
+          }}
+        />
+        <input
+          ref={projectRef}
+          type="file"
+          aria-label="Open a project file"
+          accept=".labelproj,application/json,.json"
+          className="sr-only"
+          tabIndex={-1}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void openProjectFile(file);
           }}
         />
         <input
@@ -2437,6 +2709,8 @@ function App() {
         ) : (
         <>
         {/* ---------- Menu bar ---------- */}
+        {bare && <DistractionFreeExit onExit={cmd.toggleFocus} />}
+        {!bare && (
         <header className="relative z-30 flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-2">
           <span
             aria-hidden="true"
@@ -2459,7 +2733,7 @@ function App() {
           <div className="ml-auto flex items-center gap-1">
             <button
               type="button"
-              title="Undo (Ctrl+Z)"
+              title={canUndo && undoLabel ? `Undo ${undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
               aria-label="Undo"
               disabled={!canUndo && !transform}
               onClick={cmd.undo}
@@ -2469,7 +2743,7 @@ function App() {
             </button>
             <button
               type="button"
-              title="Redo (Ctrl+Shift+Z)"
+              title={canRedo && redoLabel ? `Redo ${redoLabel} (Ctrl+Shift+Z)` : "Redo (Ctrl+Shift+Z)"}
               aria-label="Redo"
               disabled={!canRedo && !transform}
               onClick={cmd.redo}
@@ -2491,13 +2765,16 @@ function App() {
               Appearance
             </Button>
             <Button variant="primary" disabled={printing} onClick={() => void handlePrint()}>
-              {printing ? "Preparing…" : `Print ${state.print.count}`}
+              {printing ? "Preparing…" : `Print ${runCount}`}
             </Button>
           </div>
         </header>
+        )}
 
-        {ws.showOptionsBar && (
+        {ws.showOptionsBar && !bare && (
           <OptionsBar
+            overflow={ws.optionsBarOverflow}
+            onBarMenu={(e) => openContextMenu(e, optionsBarMenu(menuCtx), "Tool options bar")}
             tool={tool}
             selected={selected}
             selectedCount={alignBoxes.length}
@@ -2588,46 +2865,12 @@ function App() {
         )}
 
         <div className="flex min-h-0 flex-1">
-          {ws.showToolbar && (
-            <Toolbar
-              tool={tool}
-              familyTools={familyTools}
-              shapeKind={ws.toolDefaults.shape.kind}
-              colors={{
-                foreground: brush.color,
-                background: brush.secondaryColor,
-                onForeground: (color) => setBrush({ color }),
-                onBackground: (secondaryColor) => setBrush({ secondaryColor }),
-                onSwap: () => setBrush({ color: brush.secondaryColor, secondaryColor: brush.color }),
-                onReset: () => setBrush({ color: "#000000", secondaryColor: "#ffffff" }),
-              }}
-              onSelect={setTool}
-              onContextMenu={(e, t) =>
-                openContextMenu(
-                  e,
-                  // Right-clicking the Shape tool lists every shape it can draw.
-                  t === "shape"
-                    ? [
-                        ...shapeItems(menuCtx, ws.toolDefaults.shape.kind),
-                        { kind: "separator" as const },
-                        { label: "Reset tool defaults", onSelect: () => setToolDefaults("shape", DEFAULT_TOOL_DEFAULTS.shape) },
-                      ]
-                    : buildToolMenu(menuCtx, t, () =>
-                        t === "text" || t === "number" || t === "brush"
-                          ? setToolDefaults(t, DEFAULT_TOOL_DEFAULTS[t])
-                          : undefined
-                      ),
-                  t === "shape" ? "Shapes" : familyOf(t)?.label ?? "Tool actions"
-                )
-              }
-            />
-          )}
-
-          {renderDock("left")}
+          {ws.toolbarSide === "left" && toolbar}
+          {panelLayout.left}
 
           {/* ---------- Canvas ---------- */}
-          <main className="flex min-w-0 flex-1 flex-col">
-            {ws.showTabs && (
+          <main data-panel-area className="flex min-w-0 flex-1 flex-col">
+            {ws.showTabs && !bare && (
               <DocumentTabs
                 tabs={openTabs}
                 activeId={activeDesign.id}
@@ -2732,10 +2975,12 @@ function App() {
             </div>
           </main>
 
-          {renderDock("right")}
+          {panelLayout.right}
+          {ws.toolbarSide === "right" && toolbar}
         </div>
+        {panelLayout.floating}
 
-        {ws.showStatusBar && (
+        {ws.showStatusBar && !bare && (
           <StatusBar
             hint={hint}
             unit={activeDesign.unit}
@@ -2747,6 +2992,8 @@ function App() {
             onShowFonts={() => revealPanel("fonts")}
             memory={memory.current ? formatBytes(editorBytes(memory.current).bytes) : null}
             onMemory={() => openMemory("usage")}
+            autosave={autosaveLabel}
+            onAutosave={() => setDialog("autosave")}
           />
         )}
         </>
@@ -2835,6 +3082,29 @@ function App() {
               />
             );
           })()}
+        {dialog === "autosave" && (
+          <AutosaveDialog
+            autosave={autosave}
+            prefs={ws.autosave}
+            onPrefs={(patch) => updateWs((p) => ({ autosave: { ...p.autosave, ...patch } }))}
+            onSaveFile={download}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog === "dataMerge" && (
+          <DataMergeDialog
+            design={activeDesign}
+            print={state.print}
+            onApply={(data) => {
+              setPrint({ data });
+              notify("info", `${data.rows.length} label${data.rows.length === 1 ? "" : "s"} from ${data.fileName}. Nothing prints until you press Print.`);
+            }}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {typeof dialog === "object" && dialog?.kind === "export" && (
+          <ExportDialog job={dialog.job} notify={notify} onClose={() => setDialog(null)} />
+        )}
         {dialog === "guideLayout" && (
           <GuideLayoutDialog
             unit={activeDesign.unit}

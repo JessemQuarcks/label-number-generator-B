@@ -55,7 +55,9 @@ interface Deps {
   prefs: AiPrefs;
   previewNumber: number;
   addElement: (type: "image", overrides: Partial<LabelElement>) => string | null;
-  patchElement: (id: string, patch: Partial<LabelElement>) => void;
+  patchElement: (id: string, patch: Partial<LabelElement>, label?: string) => void;
+  /** Run `fn` as one undo step called `label`. */
+  batch?: <T>(label: string, fn: () => T) => T;
   notify: (tone: "info" | "error", message: string) => void;
 }
 
@@ -97,7 +99,18 @@ const freeRegion = (rect: Rect, minPx = 768, maxPx = 1536): Region => {
  * expand, the layer itself) carrying a mask from the selection, so they are
  * non-destructive: hide, re-mask or delete them like any other layer.
  */
-export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumber, addElement, patchElement, notify }: Deps) => {
+export const useGenerative = ({
+  design,
+  layer,
+  selection,
+  ai,
+  prefs,
+  previewNumber,
+  addElement,
+  patchElement,
+  batch = (_label, fn) => fn(),
+  notify,
+}: Deps) => {
   const [variations, setVariations] = useState<Record<string, Variations>>({});
   const [pending, setPending] = useState<PendingImages | null>(null);
   const latest = useRef({ design, layer, selection, prefs, previewNumber });
@@ -141,7 +154,9 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
     info: GenerativeInfo,
     mask: Selection | null,
     request: Variations["request"] | undefined,
-    designId: string
+    designId: string,
+    /** Set on the new layer too, in the same undo step (the original's rotation and mask). */
+    extra: Partial<LabelElement> = {}
   ) => {
     const images = await Promise.all(result.images.map(compactImage));
     if (!images.length) throw new Error("The AI server returned no images.");
@@ -151,14 +166,17 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
     const stub = { ...rect, type: "image", rotation: 0 } as LabelElement;
     const m = mask ? selectionToMaskPixels(mask, stub) : null;
     const name = info.prompt ? `${KIND_NAMES[info.kind]}: ${short(info.prompt)}` : KIND_NAMES[info.kind];
-    const id = addElement("image", {
-      name,
-      src: images[0],
-      fit: "fill",
-      ...rect,
-      ...(m ? { mask: maskFromPixels(m.data, m.pxWidth, m.pxHeight) } : {}),
-      generative: { ...info, seed: result.seeds[0] },
-    } as Partial<LabelElement>);
+    const id = batch(KIND_NAMES[info.kind], () =>
+      addElement("image", {
+        name,
+        src: images[0],
+        fit: "fill",
+        ...rect,
+        ...(m ? { mask: maskFromPixels(m.data, m.pxWidth, m.pxHeight) } : {}),
+        generative: { ...info, seed: result.seeds[0] },
+        ...extra,
+      } as Partial<LabelElement>)
+    );
     if (!id) throw new Error("This design has reached its layer limit.");
     setVariations((v) => ({ ...v, [id]: { images, seeds: result.seeds, index: 0, request } }));
     return id;
@@ -286,7 +304,7 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
           fit: "fill",
           mask: mask2,
           generative: { kind: "expand", prompt: text, model: ai.modelFor(capability) ?? undefined, seed: result.seeds[0] },
-        } as Partial<LabelElement>);
+        } as Partial<LabelElement>, "Generative Expand");
         setVariations((v) => ({ ...v, [el.id]: { images, seeds: result.seeds, index: 0, request: { capability, params } } }));
       } catch (e) {
         fail(e, "Generative expand");
@@ -308,16 +326,16 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
         const prompt = el.type === "image" && el.generative?.prompt ? el.generative.prompt : "";
         const params = { image, prompt: prompt || undefined, strength: 0.55, count: count() };
         const result = await ai.run("variations", params, "Generate similar");
-        const id = await placeLayer(
+        // Keep the original's rotation and mask so the copy sits exactly on it.
+        await placeLayer(
           rect,
           result,
           { kind: "similar", prompt, model: ai.modelFor("variations") ?? undefined },
           null,
           { capability: "variations", params },
-          d.id
+          d.id,
+          { rotation: el.rotation, ...(el.mask ? { mask: el.mask } : {}) }
         );
-        // Keep the original's rotation and mask so the copy sits exactly on it.
-        patchElement(id, { rotation: el.rotation, ...(el.mask ? { mask: el.mask } : {}) });
       } catch (e) {
         fail(e, "Generate similar");
       }
@@ -349,8 +367,10 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
         if (!rgba) throw new Error("This browser can't read the layer's pixels.");
         const params = { image: encodeRgbaPng(flatten(rgba)), instruction: text, count: count() };
         const result = await ai.run("edit", params, "Edit");
-        const id = await placeLayer(rect, result, { kind: "edit", prompt: text, model: ai.modelFor("edit") ?? undefined }, null, { capability: "edit", params }, d.id);
-        patchElement(id, { rotation: el.rotation, ...(el.mask ? { mask: el.mask } : {}) });
+        await placeLayer(rect, result, { kind: "edit", prompt: text, model: ai.modelFor("edit") ?? undefined }, null, { capability: "edit", params }, d.id, {
+          rotation: el.rotation,
+          ...(el.mask ? { mask: el.mask } : {}),
+        });
       } catch (e) {
         fail(e, "Edit");
       }
@@ -381,7 +401,7 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
         // Keep anything an existing mask already hides.
         const old = el.mask ? await decodeToGray(el.mask.src, pxWidth, pxHeight) : null;
         if (old) data = Uint8ClampedArray.from(data, (v, i) => Math.min(v, old[i]));
-        patchElement(el.id, { mask: maskFromPixels(data, pxWidth, pxHeight) });
+        patchElement(el.id, { mask: maskFromPixels(data, pxWidth, pxHeight) }, "Remove Background");
         notify("info", `Removed the background of "${el.name}" with a layer mask — paint on the mask to adjust it.`);
       } catch (e) {
         fail(e, "Remove background");
@@ -473,7 +493,7 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
       setVariations((all) => ({ ...all, [id]: { ...v, index } }));
       const el = latest.current.design.elements.find((e) => e.id === id);
       const info = el?.type === "image" ? el.generative : undefined;
-      patchElement(id, { src: v.images[index], ...(info ? { generative: { ...info, seed: v.seeds[index] } } : {}) } as Partial<LabelElement>);
+      patchElement(id, { src: v.images[index], ...(info ? { generative: { ...info, seed: v.seeds[index] } } : {}) } as Partial<LabelElement>, "Variation");
     },
     [variations, patchElement]
   );
@@ -520,7 +540,7 @@ export const useGenerative = ({ design, layer, selection, ai, prefs, previewNumb
         const prev = v ?? { images: [el.src], seeds: [info.seed ?? 0], index: 0 };
         const next: Variations = { images: [...prev.images, ...images], seeds: [...prev.seeds, ...result.seeds], index: prev.images.length, request: { capability, params } };
         setVariations((all) => ({ ...all, [el.id]: next }));
-        patchElement(el.id, { src: images[0], generative: { ...info, seed: result.seeds[0] } } as Partial<LabelElement>);
+        patchElement(el.id, { src: images[0], generative: { ...info, seed: result.seeds[0] } } as Partial<LabelElement>, "Generate More");
       } catch (e) {
         fail(e, "Generate more");
       }

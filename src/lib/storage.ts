@@ -11,11 +11,14 @@ import type {
   LabelDesign,
   LabelElement,
   LayerEffect,
+  LayerColorTag,
   LayerGroup,
+  PrintData,
   PrintSettings,
   Typography,
 } from "../types";
 import { DEFAULT_BORDER, DEFAULT_PRINT, DEFAULT_TYPOGRAPHY } from "./defaults";
+import { MAX_CELL_LENGTH, MAX_DATA_COLUMNS } from "./printData";
 import {
   asBoolean,
   asCssValue,
@@ -60,6 +63,9 @@ import { normalizeGuides } from "./guides";
 import { normalizeDesignPaths, normalizeVectorMask, normalizeVectorPath } from "./paths/normalize";
 
 export const STORAGE_KEY = "label-number-generator:state:v1";
+
+/** Marks a project file (see project/format.ts). Here so Import can recognise one without a cycle. */
+export const PROJECT_FORMAT = "label-studio-project";
 
 /** Hard bounds — a label larger than this is almost certainly a bad import. */
 export const MIN_SIZE_MM = 1;
@@ -215,6 +221,10 @@ const normalizeGenerative = (value: unknown): GenerativeInfo | undefined => {
   };
 };
 
+const COLOR_TAGS = ["red", "orange", "yellow", "green", "blue", "violet", "gray"] as const;
+const colorTagOf = (value: unknown): { colorTag?: LayerColorTag } =>
+  COLOR_TAGS.includes(value as LayerColorTag) ? { colorTag: value as LayerColorTag } : {};
+
 const normalizeGroup = (value: unknown): LayerGroup | null => {
   if (!isRecord(value)) return null;
   const id = asString(value.id, "", 100);
@@ -226,6 +236,7 @@ const normalizeGroup = (value: unknown): LayerGroup | null => {
     visible: asBoolean(value.visible, true),
     collapsed: asBoolean(value.collapsed, false),
     ...(parentId ? { parentId } : {}),
+    ...colorTagOf(value.colorTag),
   };
 };
 
@@ -664,6 +675,7 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
     height: Math.min(asPositive(value.height, 10), MAX_SIZE_MM),
     rotation: Math.min(Math.max(asNumber(value.rotation, 0), -360), 360),
     visible: asBoolean(value.visible, true),
+    ...colorTagOf(value.colorTag),
     ...(typeof value.groupId === "string" && value.groupId ? { groupId: value.groupId.slice(0, 100) } : {}),
     ...(typeof value.opacity === "number" && Number.isFinite(value.opacity) && value.opacity !== 100
       ? { opacity: Math.min(Math.max(value.opacity, 0), 100) }
@@ -879,9 +891,33 @@ export const normalizeDesign = (value: unknown): LabelDesign | null => {
 /** An open smart object's contents tab: its edits already live on the parent, so it never outlives the session. */
 const isContentsTab = (value: unknown) => isRecord(value) && isRecord(value.smartContentOf);
 
+/** A CSV-driven run, or undefined when what was stored cannot drive one. */
+const normalizePrintData = (value: unknown): PrintData | undefined => {
+  if (!isRecord(value) || !Array.isArray(value.columns) || !Array.isArray(value.rows)) return undefined;
+  const designId = asString(value.designId, "", 100);
+  const columns = value.columns.slice(0, MAX_DATA_COLUMNS).map((c, i) => asString(c, "", 200) || `Column ${i + 1}`);
+  if (!designId || !columns.length) return undefined;
+  const rows = value.rows
+    .filter(Array.isArray)
+    .slice(0, MAX_COUNT)
+    .map((row: unknown[]) => columns.map((_, i) => asString(row[i], "", MAX_CELL_LENGTH)));
+  if (!rows.length) return undefined;
+  const mapping: Record<string, number> = {};
+  if (isRecord(value.mapping)) {
+    for (const [id, column] of Object.entries(value.mapping).slice(0, 500)) {
+      if (id.length <= 100 && Number.isInteger(column) && (column as number) >= 0 && (column as number) < columns.length) {
+        mapping[id] = column as number;
+      }
+    }
+  }
+  return { fileName: asString(value.fileName, "", 200) || "data.csv", designId, columns, rows, mapping };
+};
+
 const normalizePrint = (value: unknown): PrintSettings => {
   if (!isRecord(value)) return { ...DEFAULT_PRINT };
+  const data = normalizePrintData(value.data);
   return {
+    ...(data ? { data } : {}),
     startNumber: Math.min(asInteger(value.startNumber, DEFAULT_PRINT.startNumber, 0), 10 ** 9),
     count: Math.min(
       Math.max(asInteger(value.count, DEFAULT_PRINT.count, 1), 1),
@@ -935,6 +971,29 @@ export const saveState = (state: AppState): boolean => {
   }
 };
 
+/**
+ * When the state in localStorage was last changed (ms since 1970). Autosave
+ * compares it with its own newest version to tell which copy is ahead.
+ */
+export const REVISION_KEY = "label-number-generator:state-revision:v1";
+
+export const loadRevision = (): number | null => {
+  try {
+    const n = Number(localStorage.getItem(REVISION_KEY));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+};
+
+export const saveRevision = (revision: number) => {
+  try {
+    localStorage.setItem(REVISION_KEY, String(revision));
+  } catch {
+    // The state itself was saved; a missing stamp only makes autosave look newer.
+  }
+};
+
 export interface ImportResult {
   designs: LabelDesign[];
   print?: PrintSettings;
@@ -961,6 +1020,9 @@ export const parseImport = (text: string): ImportResult => {
     if (!designs.length) throw new Error("No usable label designs found in that file.");
     return { designs };
   }
+
+  // A saved project: its designs are imported alongside the ones open (File ▸ Open project replaces them).
+  if (isRecord(parsed) && parsed.format === PROJECT_FORMAT && isRecord(parsed.body)) parsed = parsed.body.project;
 
   if (isRecord(parsed) && Array.isArray(parsed.designs)) {
     const state = normalizeState(parsed);

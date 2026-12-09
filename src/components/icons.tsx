@@ -110,11 +110,16 @@ export type IconName =
   | "pathSelect"
   | "directSelect"
   | "paths"
+  | "history"
   | "fillPath"
   | "strokePath"
   | "pathToSelection"
   | "selectionToPath"
-  | "vectorMask";
+  | "vectorMask"
+  | "chevrons"
+  | "printer"
+  | "float"
+  | "resize";
 
 const PATHS: Record<IconName, ReactNode> = {
   move: <path d="M3 2.5l9 4-3.8 1.3L6.9 11.7z M8.3 8.1l3.4 3.4" />,
@@ -169,6 +174,12 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   close: <path d="M4 4l8 8 M12 4l-8 8" />,
   chevron: <path d="M6 4l4 4-4 4" />,
+  // Collapse a dock to icons, or open it back out (points right; rotate for left).
+  chevrons: <path d="M3.5 4l4 4-4 4 M8.5 4l4 4-4 4" />,
+  printer: <path d="M4.5 6V2.5h7V6 M4.5 11.5h-2V6h11v5.5h-2 M4.5 9.5h7v4h-7z" />,
+  // A window lifted off its dock.
+  float: <path d="M5.5 5.5V2.5h8v7h-3 M2.5 5.5h8v8h-8z" />,
+  resize: <path d="M13 7l-6 6 M13 11l-2 2" />,
   more: (
     <>
       <circle cx="3.5" cy="8" r="0.6" fill="currentColor" />
@@ -379,6 +390,13 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   pathSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" fill="currentColor" />,
   directSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" />,
+  history: (
+    <>
+      <path d="M2.6 8A5.4 5.4 0 108 2.6c-1.9 0-3.5 1-4.5 2.4" />
+      <path d="M3.2 2.4v2.8H6" />
+      <path d="M8 5v3.2l2.2 1.4" />
+    </>
+  ),
   paths: (
     <>
       <path d="M2.5 12C4 4 9 4 13.5 4" />

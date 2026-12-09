@@ -59,6 +59,8 @@ const Toolbar = ({
   colors,
   onSelect,
   onContextMenu,
+  side = "left",
+  onStripMenu,
 }: {
   tool: ToolId;
   /** The tool each family slot currently shows, by family id. */
@@ -75,13 +77,26 @@ const Toolbar = ({
   };
   onSelect: (tool: ToolId) => void;
   onContextMenu: (event: React.MouseEvent, tool: ToolId) => void;
+  /** The window edge it sits on. */
+  side?: "left" | "right";
+  /** Right-click on the strip's background (not on a tool): where it docks. */
+  onStripMenu?: (event: React.MouseEvent) => void;
 }) => (
   <nav
     aria-label="Tools"
-    className="flex w-11 shrink-0 flex-col items-center gap-0.5 border-r border-[var(--border)] bg-[var(--surface)] py-2"
+    data-toolbar-side={side}
+    onContextMenu={(e) => {
+      if ((e.target as HTMLElement).closest("button, label, input") || !onStripMenu) return;
+      e.preventDefault();
+      onStripMenu(e);
+    }}
+    // A short window scrolls the strip (wheel or drag), so the colours at its foot stay reachable.
+    className={`no-scrollbar flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-[var(--border)] bg-[var(--surface)] py-2 ${
+      side === "left" ? "border-r" : "border-l"
+    }`}
   >
     {GROUPS.map((group, i) => (
-      <div key={i} className="flex flex-col items-center gap-0.5">
+      <div key={i} className="flex shrink-0 flex-col items-center gap-0.5">
         {i > 0 && <span aria-hidden="true" className="my-1 h-px w-6 bg-[var(--border)]" />}
         {group.map((slot) => {
           const family = familyOf(slot);
@@ -142,7 +157,7 @@ const Toolbar = ({
     ))}
 
     {/* Foreground / background colours, as in Photoshop: X swaps, D resets. */}
-    <div className="mt-auto flex flex-col items-center gap-1 pb-1 pt-3">
+    <div className="mt-auto flex shrink-0 flex-col items-center gap-1 pb-1 pt-3">
       <div className="relative h-9 w-9">
         <label
           title="Background colour"

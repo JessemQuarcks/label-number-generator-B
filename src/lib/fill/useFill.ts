@@ -47,7 +47,8 @@ export interface FillDeps {
   colors: { foreground: string; background: string };
   /** What a fill paints on (the selected pixel layer, its mask, or a new layer); null cancels. */
   beginPaint: () => PaintTarget | null;
-  commitPaint: (target: PaintTarget, src: string) => void;
+  /** Write the fill's pixels as one undo step called `label`. */
+  commitPaint: (target: PaintTarget, src: string, label?: string) => void;
   newPixelLayer: () => RasterElement | null;
   notify: (tone: "info" | "error", message: string) => void;
   /** The AI server's prompt-free removal of the selection; null when it isn't available. */
@@ -250,7 +251,7 @@ export const useFill = (deps: FillDeps) => {
         }
         if (!fill) return false;
         const src = applyFill({ target, base, cov, fill, settings: s });
-        d.commitPaint(target, src);
+        d.commitPaint(target, src, s.contents === "content-aware" ? "Content-Aware Fill" : label);
         return true;
       } catch (e) {
         d.notify("error", e instanceof Error ? e.message : "The fill failed.");
@@ -331,7 +332,7 @@ export const useFill = (deps: FillDeps) => {
           fill = solidFill(grid, d.colors.foreground);
         }
         if (!fill) return false;
-        d.commitPaint(target, applyFill({ target, base, cov, fill, settings: s }));
+        d.commitPaint(target, applyFill({ target, base, cov, fill, settings: s }), "Paint Bucket");
         return true;
       } catch (e) {
         d.notify("error", e instanceof Error ? e.message : "The Paint Bucket failed.");

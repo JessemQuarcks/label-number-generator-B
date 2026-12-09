@@ -13,11 +13,13 @@ import { unregisterCustomFont } from "./fontLoader";
 import { createElement, DEFAULT_PRINT, PRESETS } from "./defaults";
 import {
   exportState,
+  loadRevision,
   loadState,
   MAX_DESIGNS,
   MAX_ELEMENTS,
   MAX_FONTS,
   parseImport,
+  saveRevision,
   saveState,
 } from "./storage";
 import { newId } from "./units";
@@ -37,6 +39,11 @@ import {
   stepItem,
   ungroup,
 } from "./layers";
+import { breakGesture, currentGesture, installGestureTracking } from "./gesture";
+import { labelForKey, Timeline } from "./history";
+import type { Selection } from "./selection/mask";
+import type { StoredSelection } from "./selection/pack";
+import { isPacked, packSelection, peekPacked, unpackSelection } from "./selection/pack";
 import type { HistoryMemory, HistoryStacks } from "./scratch/pager";
 import { hasTokens, HistoryPager, pageIn } from "./scratch/pager";
 import type { ScratchStore } from "./scratch/store";
@@ -64,116 +71,288 @@ const initialState = (): AppState => {
   };
 };
 
-/** What undo restores. Print settings are a run parameter, not the design. */
-interface Snapshot {
+/** The pixel selection of each open design (by design id). */
+export type Selections = Record<string, Selection | null>;
+
+/**
+ * What one history step holds: every design, and every design's pixel
+ * selection. Print settings are a run parameter, not the design, and which
+ * tab is showing is a view, not an edit.
+ */
+export interface HistoryDoc {
   designs: LabelDesign[];
-  activeId: string | null;
+  selections: Record<string, StoredSelection | null>;
 }
 
-const HISTORY_LIMIT = 100;
 /** Wait for edits to settle before moving old undo steps to a scratch disk. */
 const PAGE_DELAY_MS = 800;
-/**
- * Edits with the same key arriving closer together than this collapse into
- * one undo step, so a drag or a burst of typing undoes in one go.
- */
-const COALESCE_MS = 700;
+
+/** What adding each kind of layer is called in the History panel. */
+const ADD_LABELS: Partial<Record<ElementType, string>> = {
+  text: "Type Tool",
+  number: "New Number Layer",
+  shape: "Shape Tool",
+  image: "Place",
+  raster: "New Layer",
+  adjustment: "New Adjustment Layer",
+};
 
 export type SelectMode = "replace" | "toggle" | "add";
 export type ArrangeTo = "front" | "back";
 
+/** A patch that changes nothing (every value already set) leaves the object as it is. */
+const patched = <T extends object>(obj: T, patch: Partial<T>): T => {
+  for (const k of Object.keys(patch) as (keyof T)[]) if (obj[k] !== patch[k]) return { ...obj, ...patch };
+  return obj;
+};
+
+/** Same fields, same values — arrays count as the same when every item is. */
+const sameDesign = (a: LabelDesign, b: LabelDesign): boolean => {
+  if (a === b) return true;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof LabelDesign>;
+  for (const k of keys) {
+    const x = a[k];
+    const y = b[k];
+    if (x === y) continue;
+    if (Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => v === y[i])) continue;
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Smart object contents tabs are a view, not an edit: going back through
+ * history keeps the tabs that are open now (rebuilt from the restored
+ * document if they didn't exist then) and doesn't reopen ones closed since.
+ */
+const reconcileTabs = (restored: LabelDesign[], live: LabelDesign[]): LabelDesign[] => {
+  const liveIds = new Set(live.map((d) => d.id));
+  const out = restored.filter((d) => !d.smartContentOf || liveIds.has(d.id));
+  for (const tab of live) {
+    if (!tab.smartContentOf || out.some((d) => d.id === tab.id)) continue;
+    const parent = out.find((d) => d.id === tab.smartContentOf?.designId);
+    const source = parent && findSource(parent.smartObjects, tab.smartContentOf.sourceId);
+    if (parent && source) out.push(openContentsDesign(parent, source, tab.id));
+  }
+  // A tab whose document is gone goes too.
+  return out.filter((d) => !d.smartContentOf || out.some((p) => p.id === d.smartContentOf?.designId));
+};
+
+/** Selections as a history step keeps them; the live ones stay unpacked until the step is in the past. */
+const packAll = (selections: Record<string, StoredSelection | null>): Record<string, StoredSelection | null> => {
+  let changed = false;
+  const out: Record<string, StoredSelection | null> = {};
+  for (const [id, s] of Object.entries(selections)) {
+    out[id] = s && !isPacked(s) ? packSelection(s) : s;
+    if (out[id] !== s) changed = true;
+  }
+  return changed ? out : selections;
+};
+
 /**
  * Owns all design state and persists it to localStorage, debounced so that
  * dragging an element does not write on every pointer move.
+ *
+ * Every edit goes through `commit`, which applies it synchronously (so two
+ * edits in one tick each see the other) and records the result in the undo
+ * timeline (lib/history.ts). Undo, redo and the History panel move along that
+ * timeline.
  *
  * With a scratch store, undo steps older than `scratch.keepRecent` have their
  * images moved out of memory onto the scratch disks (see scratch/pager.ts).
  */
 export const useDesigns = (scratch?: ScratchStore) => {
   const [state, setState] = useState<AppState>(initialState);
+  const [selections, setSelections] = useState<Selections>({});
+  /**
+   * When each state was last changed. The state the editor opened with keeps
+   * the stamp it was saved under; a project loaded from a file or an autosave
+   * keeps its own; everything else is stamped when it first appears.
+   */
+  const revisions = useRef<WeakMap<AppState, number> | null>(null);
+  if (!revisions.current) revisions.current = new WeakMap([[state, loadRevision() ?? 0]]);
+  const lastRevision = useRef(0);
+  const revision = useMemo(() => {
+    const stamps = revisions.current as WeakMap<AppState, number>;
+    let at = stamps.get(state);
+    if (at === undefined) {
+      at = Math.max(Date.now(), lastRevision.current + 1);
+      stamps.set(state, at);
+    }
+    lastRevision.current = Math.max(lastRevision.current, at);
+    return at;
+  }, [state]);
+  /** The state the editor opened with: while it is still showing, nothing has been done. */
+  const opened = useRef(state);
   /** Ordered: the last id is the primary selection the properties show. */
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const saveTimer = useRef<number | undefined>(undefined);
 
+  useEffect(installGestureTracking, []);
+
   // ---- history -----------------------------------------------------------
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const past = useRef<Snapshot[]>([]);
-  const future = useRef<Snapshot[]>([]);
-  const lastRecord = useRef<{ key: string; at: number } | null>(null);
+  /** The newest state, ahead of React's render: what the next edit builds on. */
+  const live = useRef({ app: state, selections });
+  const timelineRef = useRef<Timeline<HistoryDoc> | null>(null);
+  if (!timelineRef.current) timelineRef.current = new Timeline<HistoryDoc>({ designs: state.designs, selections: {} });
+  const timeline = timelineRef.current;
   const [historyTick, setHistoryTick] = useState(0);
+  const bump = useCallback(() => setHistoryTick((t) => t + 1), []);
 
   /**
-   * Remember the current designs before a change. Called outside the state
-   * updater so React's double-invoked updaters never record twice.
+   * Apply a change now. With `edit` it becomes (or joins) an undo step;
+   * without, it's a change that isn't an edit (switching tabs, opening a
+   * contents tab) and the current step just takes it in.
    */
-  const record = useCallback((key: string) => {
-    const now = Date.now();
-    const last = lastRecord.current;
-    lastRecord.current = { key, at: now };
-    if (last && last.key === key && now - last.at < COALESCE_MS) return;
-    const { designs, activeId } = stateRef.current;
-    past.current = [...past.current.slice(-(HISTORY_LIMIT - 1)), { designs, activeId }];
-    future.current = [];
-    setHistoryTick((t) => t + 1);
-  }, []);
+  const commit = useCallback(
+    (app: AppState, sel: Selections, edit?: { key: string; label?: string }) => {
+      const prev = live.current;
+      if (app === prev.app && sel === prev.selections) return;
+      live.current = { app, selections: sel };
+      if (app !== prev.app) setState(app);
+      if (sel !== prev.selections) setSelections(sel);
+      if (app.designs === prev.app.designs && sel === prev.selections) return; // print settings, active tab
+      const doc: HistoryDoc = { designs: app.designs, selections: sel };
+      if (!edit) {
+        timeline.amend(doc);
+        return;
+      }
+      timeline.record(doc, {
+        key: edit.key,
+        label: edit.label ?? labelForKey(edit.key),
+        ...currentGesture(),
+        at: Date.now(),
+        designId: app.activeId,
+      });
+      bump();
+    },
+    [timeline, bump]
+  );
+
+  /** Change the app state (not as an undo step: callers that are edits use `edit`). */
+  const setApp = useCallback(
+    (fn: (prev: AppState) => AppState, edit?: { key: string; label?: string }) =>
+      commit(fn(live.current.app), live.current.selections, edit),
+    [commit]
+  );
+
+  /**
+   * Run `fn` as one undo step called `label`: every edit it makes (layers,
+   * masks, the selection…) undoes together.
+   */
+  const batch = useCallback(
+    <T,>(label: string, fn: () => T): T => {
+      try {
+        return timeline.batch(label, fn);
+      } finally {
+        bump();
+      }
+    },
+    [timeline, bump]
+  );
+
+  /** The newest step, to `extend` later (see Timeline.extend). */
+  const mark = useCallback(() => timeline.mark(), [timeline]);
+  /** Run `fn` as part of step `entry` (from `mark`) if nothing happened since; else as its own step. */
+  const extend = useCallback(
+    <T,>(entry: number | null, label: string, fn: () => T): T => {
+      try {
+        return timeline.extend(entry, label, fn);
+      } finally {
+        bump();
+      }
+    },
+    [timeline, bump]
+  );
 
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
-  const pager = useRef(new HistoryPager<Snapshot>());
+  const pager = useRef(new HistoryPager<HistoryDoc>());
   /** An undo/redo is reading its step back from a scratch disk. */
   const restoring = useRef(false);
 
-  const restore = useCallback((from: React.MutableRefObject<Snapshot[]>, to: React.MutableRefObject<Snapshot[]>) => {
-    if (restoring.current) return;
-    const snapshot = from.current.at(-1);
-    if (!snapshot) return;
-    const apply = (designsToRestore: LabelDesign[]) => {
-      from.current = from.current.slice(0, -1);
-      const { designs, activeId } = stateRef.current;
-      to.current = [...to.current, { designs, activeId }];
-      lastRecord.current = null;
-      setState((prev) => ({ ...prev, designs: designsToRestore, activeId: snapshot.activeId }));
-      const active = designsToRestore.find((d) => d.id === snapshot.activeId);
-      setSelectedIds((ids) => ids.filter((id) => active?.elements.some((e) => e.id === id)));
-      setHistoryTick((t) => t + 1);
-    };
-    const store = scratchRef.current;
-    if (!store || !hasTokens(snapshot.designs)) return apply(snapshot.designs);
-    // This step's images are on a scratch disk: read them back first. Edits
-    // made meanwhile win — the step stays on the stack for another try.
-    restoring.current = true;
-    const before = stateRef.current;
-    pageIn(snapshot.designs, store).then(
-      (designs) => {
-        restoring.current = false;
-        if (from.current.at(-1) === snapshot && stateRef.current === before) apply(designs);
-      },
-      (error: unknown) => {
-        restoring.current = false;
-        store.reportError(
-          `Couldn't read that undo step back from the scratch disk${error instanceof Error ? ` (${error.message})` : ""}. ` +
-            "Steps before it can't be reached; Edit ▸ Clear undo history lets you carry on."
+  /** Show history entry `index`: undo, redo and the History panel all come here. */
+  const restoreTo = useCallback(
+    (index: number) => {
+      if (restoring.current) return;
+      const entry = timeline.entries[index];
+      if (!entry || index === timeline.cursor) return;
+      const viewId = timeline.designFor(index);
+      const snapshot = entry.state;
+      const apply = (restoredDesigns: LabelDesign[]) => {
+        timeline.moveTo(index);
+        const now = live.current;
+        const designs = reconcileTabs(restoredDesigns, now.app.designs);
+        const has = (id: string | null | undefined) => !!id && designs.some((d) => d.id === id);
+        const fromTab = now.app.designs.find((d) => d.id === now.app.activeId)?.smartContentOf?.designId;
+        const activeId = has(viewId)
+          ? viewId
+          : has(now.app.activeId)
+            ? now.app.activeId
+            : has(fromTab)
+              ? fromTab!
+              : designs[0]?.id ?? null;
+        const sel: Selections = {};
+        for (const [id, s] of Object.entries(snapshot.selections)) {
+          const current = now.selections[id];
+          sel[id] = !s ? null : !isPacked(s) ? s : current && peekPacked(current) === s ? current : unpackSelection(s);
+        }
+        const app = { ...now.app, designs, activeId };
+        live.current = { app, selections: sel };
+        // The step showing now holds what is live: in memory, with today's tabs.
+        timeline.amend({ designs, selections: snapshot.selections });
+        setState(app);
+        setSelections(sel);
+        breakGesture();
+        const active = designs.find((d) => d.id === activeId);
+        setSelectedIds((ids) =>
+          ids.filter((id) => active?.elements.some((e) => e.id === id) || active?.groups?.some((g) => g.id === id))
         );
-      }
-    );
-  }, []);
+        bump();
+      };
+      const store = scratchRef.current;
+      if (!store || !hasTokens(snapshot.designs)) return apply(snapshot.designs);
+      // This step's images are on a scratch disk: read them back first. Edits
+      // made meanwhile win — the step stays where it is for another try.
+      restoring.current = true;
+      const before = live.current;
+      pageIn(snapshot.designs, store).then(
+        (designs) => {
+          restoring.current = false;
+          if (timeline.entries[index]?.id === entry.id && live.current === before) apply(designs);
+        },
+        (error: unknown) => {
+          restoring.current = false;
+          store.reportError(
+            `Couldn't read that undo step back from the scratch disk${error instanceof Error ? ` (${error.message})` : ""}. ` +
+              "Steps before it can't be reached; Edit ▸ Clear undo history lets you carry on."
+          );
+        }
+      );
+    },
+    [timeline, bump]
+  );
 
-  const undo = useCallback(() => restore(past, future), [restore]);
-  const redo = useCallback(() => restore(future, past), [restore]);
-  const canUndo = historyTick >= 0 && past.current.length > 0;
-  const canRedo = historyTick >= 0 && future.current.length > 0;
+  const undo = useCallback(() => restoreTo(timeline.cursor - 1), [restoreTo, timeline]);
+  const redo = useCallback(() => restoreTo(timeline.cursor + 1), [restoreTo, timeline]);
+  /** History panel: go to the state after entry `id`. */
+  const jumpTo = useCallback((id: number) => restoreTo(timeline.indexOf(id)), [restoreTo, timeline]);
+  const canUndo = historyTick >= 0 && timeline.canUndo;
+  const canRedo = historyTick >= 0 && timeline.canRedo;
+  /** The History panel's list, and which entry is showing. Changes identity with the history. */
+  const history = useMemo(
+    () => ({ items: timeline.items(), cursor: timeline.cursor }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [historyTick, timeline]
+  );
 
-  const stacks = useMemo<HistoryStacks<Snapshot>>(
+  const stacks = useMemo<HistoryStacks<HistoryDoc>>(
     () => ({
-      live: () => stateRef.current.designs,
-      stacks: () => [past.current, future.current],
-      replace: (from, to) => {
-        past.current = past.current.map((s) => (s === from ? to : s));
-        future.current = future.current.map((s) => (s === from ? to : s));
-      },
+      live: () => live.current.app.designs,
+      stacks: () => timeline.stacks(),
+      replace: (from, to) => timeline.replaceState(from, to),
     }),
-    []
+    [timeline]
   );
 
   // Re-run paging when the history moves, or the scratch disks or how many
@@ -186,39 +365,112 @@ export const useDesigns = (scratch?: ScratchStore) => {
     return scratch.subscribe(read);
   }, [scratch]);
   useEffect(() => {
-    if (!scratch) return;
-    const t = window.setTimeout(
-      () => void pager.current.run(stacks, scratch, { keepRecent: scratch.keepRecent, page: scratch.canWrite() }),
-      PAGE_DELAY_MS
-    );
+    const t = window.setTimeout(() => {
+      // Steps in the past keep their selections packed (a few KB, not MB).
+      timeline.mapInactive((doc) => {
+        const packedSel = packAll(doc.selections);
+        return packedSel === doc.selections ? doc : { ...doc, selections: packedSel };
+      });
+      if (scratch) void pager.current.run(stacks, scratch, { keepRecent: scratch.keepRecent, page: scratch.canWrite() });
+    }, PAGE_DELAY_MS);
     return () => window.clearTimeout(t);
-  }, [historyTick, scratchConfig, scratch, stacks]);
+  }, [historyTick, scratchConfig, scratch, stacks, timeline]);
 
   /** What the undo history holds, in memory and on scratch disks. */
   const historyMemory = useCallback(
     (): HistoryMemory & { undo: number; redo: number } => ({
       ...pager.current.memory(stacks),
-      undo: past.current.length,
-      redo: future.current.length,
+      undo: timeline.undoCount,
+      redo: timeline.redoCount,
     }),
-    [stacks]
+    [stacks, timeline]
   );
 
   /** Forget every undo and redo step (Photoshop's Purge ▸ Histories); their scratch files follow. */
   const clearHistory = useCallback(() => {
-    past.current = [];
-    future.current = [];
-    lastRecord.current = null;
-    setHistoryTick((t) => t + 1);
+    timeline.reset({ designs: live.current.app.designs, selections: live.current.selections });
+    bump();
+  }, [timeline, bump]);
+
+  /**
+   * Replace everything with another project: one opened from a file, or an
+   * autosaved version. `history: "reset"` starts the undo history over with
+   * it (recovery at start-up: there is nothing sensible to undo to);
+   * `"step"` makes it an undo step, so Undo brings back what was open.
+   */
+  const loadProject = useCallback(
+    (doc: { state: AppState; selections: Selections; revision?: number }, opts: { label: string; history: "reset" | "step" }): AppState => {
+      // A fresh object even when given the same one twice, so the load always registers.
+      const app: AppState = { ...doc.state };
+      if (doc.revision !== undefined) revisions.current?.set(app, doc.revision);
+      if (opts.history === "step") {
+        commit(app, doc.selections, { key: `load-project:${Date.now()}`, label: opts.label });
+      } else {
+        live.current = { app, selections: doc.selections };
+        timeline.reset({ designs: app.designs, selections: doc.selections }, opts.label);
+        opened.current = app;
+        setState(app);
+        setSelections(doc.selections);
+        bump();
+      }
+      breakGesture();
+      setSelectedIds([]);
+      return app;
+    },
+    [commit, timeline, bump]
+  );
+
+  /** Nothing has been changed since the editor opened (or since a project was loaded over it at start-up). */
+  const isUntouched = useCallback(() => live.current.app === opened.current && !timeline.canUndo && !timeline.canRedo, [timeline]);
+
+  /** Replace one design's pixel selection, as an undo step called `label`. */
+  const setSelectionOf = useCallback(
+    (designId: string, value: Selection | null, label: string) => {
+      const sel = live.current.selections;
+      if ((sel[designId] ?? null) === value) return;
+      commit(live.current.app, { ...sel, [designId]: value }, { key: `selection:${label}`, label });
+    },
+    [commit]
+  );
+
+  /**
+   * The active design as the next edit will see it — ahead of the render, so
+   * an operation right after another (in the same tick) builds on it.
+   */
+  const liveActive = useCallback((): LabelDesign | undefined => {
+    const { designs, activeId } = live.current.app;
+    return designs.find((d) => d.id === activeId) ?? designs[0];
   }, []);
+  /** A layer of the active design as it is now (after edits not yet rendered). */
+  const liveElement = useCallback((id: string) => liveActive()?.elements.find((e) => e.id === id), [liveActive]);
+  const liveLayers = useCallback((): LayerState => {
+    const d = liveActive();
+    return { elements: d?.elements ?? [], groups: d?.groups ?? [] };
+  }, [liveActive]);
 
   /** The last save was refused by the browser (storage full). */
   const [saveFailed, setSaveFailed] = useState(false);
+  /** A save waiting for edits to settle; run early when the page is going away. */
+  const pendingSave = useRef<(() => void) | null>(null);
   useEffect(() => {
+    const save = () => {
+      pendingSave.current = null;
+      const ok = saveState(state);
+      // Stamped only when the state went in: a refused save leaves the old stamp with the old state.
+      if (ok) saveRevision(revision);
+      setSaveFailed(!ok);
+    };
+    pendingSave.current = save;
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => setSaveFailed(!saveState(state)), 300);
+    saveTimer.current = window.setTimeout(save, 300);
     return () => window.clearTimeout(saveTimer.current);
-  }, [state]);
+  }, [state, revision]);
+  useEffect(() => {
+    // A reload or a closed tab in the 300 ms after an edit must not lose that edit.
+    const flush = () => pendingSave.current?.();
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
 
   const activeDesign = useMemo(
     () => state.designs.find((d) => d.id === state.activeId) ?? state.designs[0],
@@ -283,28 +535,42 @@ export const useDesigns = (scratch?: ScratchStore) => {
     [activeDesign]
   );
 
-  /** Apply `updater` to the active design only. */
+  /**
+   * Apply `updater` to the active design, as an undo step: calls sharing `key`
+   * within one gesture form one step (see lib/history.ts). `label` names it
+   * in the History panel (it defaults to one read from the key). An updater
+   * that changes nothing makes no step; a null key is a view change that
+   * isn't an undo step at all.
+   */
   const updateActive = useCallback(
-    (updater: (design: LabelDesign) => LabelDesign, key: string) => {
-      record(key);
+    (updater: (design: LabelDesign) => LabelDesign, key: string | null, label?: string) => {
+      const prev = live.current.app;
+      // The design on screen: activeDesign falls back to the first one too.
+      const targetId = prev.designs.some((d) => d.id === prev.activeId) ? prev.activeId : prev.designs[0]?.id;
       const at = Date.now();
-      setState((prev) => {
+      let changed = false;
+      const designs = prev.designs.map((d) => {
+        if (d.id !== targetId) return d;
+        const next = updater(d);
+        if (sameDesign(d, next)) return d;
+        changed = true;
         // Stamped on every change, for "last edited" on the Home screen.
-        const designs = prev.designs.map((d) =>
-          d.id === prev.activeId ? { ...fitPointText(d, updater(d)), updatedAt: at } : d
-        );
-        const active = designs.find((d) => d.id === prev.activeId);
-        // Editing a smart object's contents: the change reaches the document
-        // (and every instance) at once, in the same undo step.
-        return { ...prev, designs: active?.smartContentOf ? propagateContentEdits(designs, active.id) : designs };
+        return { ...fitPointText(d, next), updatedAt: at };
       });
+      if (!changed) return;
+      const active = designs.find((d) => d.id === targetId);
+      // Editing a smart object's contents: the change reaches the document
+      // (and every instance) at once, in the same undo step.
+      const next = { ...prev, designs: active?.smartContentOf ? propagateContentEdits(designs, active.id) : designs };
+      // A null key: a change that isn't an edit (a group folded open), so no undo step.
+      commit(next, live.current.selections, key === null ? undefined : { key, label });
     },
-    [record]
+    [commit]
   );
 
   const patchDesign = useCallback(
     (patch: Partial<LabelDesign>) =>
-      updateActive((d) => ({ ...d, ...patch }), `design:${Object.keys(patch).sort().join()}`),
+      updateActive((d) => patched(d, patch), `design:${Object.keys(patch).sort().join()}`),
     [updateActive]
   );
 
@@ -321,27 +587,32 @@ export const useDesigns = (scratch?: ScratchStore) => {
 
   /** Apply a structural layer operation (groups and order) to the active design. */
   const updateLayers = useCallback(
-    (op: (layers: LayerState) => LayerState, key: string) =>
-      updateActive((design) => {
-        const next = op({ elements: design.elements, groups: design.groups ?? [] });
-        const { groups: _old, ...rest } = design;
-        void _old;
-        // Contents nothing points at any more (a deleted smart object) go too.
-        return pruneSources({ ...rest, elements: next.elements, ...(next.groups.length ? { groups: next.groups } : {}) });
-      }, key),
+    (op: (layers: LayerState) => LayerState, key: string, label?: string) =>
+      updateActive(
+        (design) => {
+          const next = op({ elements: design.elements, groups: design.groups ?? [] });
+          const { groups: _old, ...rest } = design;
+          void _old;
+          // Contents nothing points at any more (a deleted smart object) go too.
+          return pruneSources({ ...rest, elements: next.elements, ...(next.groups.length ? { groups: next.groups } : {}) });
+        },
+        key,
+        label
+      ),
     [updateActive]
   );
 
   const patchElement = useCallback(
-    (id: string, patch: Partial<LabelElement>) =>
+    (id: string, patch: Partial<LabelElement>, label?: string) =>
       updateActive(
         (design) => ({
           ...design,
           elements: design.elements.map((element) =>
-            element.id === id ? ({ ...element, ...patch } as LabelElement) : element
+            element.id === id ? patched(element, patch as Partial<typeof element>) : element
           ),
         }),
-        `patch:${id}:${Object.keys(patch).sort().join()}`
+        `patch:${id}:${Object.keys(patch).sort().join()}`,
+        label
       ),
     [updateActive]
   );
@@ -351,17 +622,16 @@ export const useDesigns = (scratch?: ScratchStore) => {
    * every pointer move of one drag, say — into that single step.
    */
   const patchElements = useCallback(
-    (patches: Record<string, Partial<LabelElement>>, key = "patch-many") =>
+    (patches: Record<string, Partial<LabelElement>>, key = "patch-many", label?: string) =>
       updateActive(
         (design) => ({
           ...design,
           elements: design.elements.map((element) =>
-            patches[element.id]
-              ? ({ ...element, ...patches[element.id] } as LabelElement)
-              : element
+            patches[element.id] ? patched(element, patches[element.id] as Partial<typeof element>) : element
           ),
         }),
-        `${key}:${Object.keys(patches).sort().join()}`
+        `${key}:${Object.keys(patches).sort().join()}`,
+        label
       ),
     [updateActive]
   );
@@ -395,8 +665,9 @@ export const useDesigns = (scratch?: ScratchStore) => {
    */
   const addElement = useCallback(
     (type: ElementType, overrides: Partial<LabelElement> = {}): string | null => {
-      if ((activeDesign?.elements.length ?? 0) >= MAX_ELEMENTS) return null;
-      const element = { ...createElement(type, activeDesign), ...overrides } as LabelElement;
+      const design = liveActive();
+      if (!design || design.elements.length >= MAX_ELEMENTS) return null;
+      const element = { ...createElement(type, design), ...overrides } as LabelElement;
       element.id = newId();
       delete element.groupId;
       const anchor = primaryId;
@@ -405,11 +676,11 @@ export const useDesigns = (scratch?: ScratchStore) => {
         if (!anchor) return appended;
         const into = isGroupId(anchor, layers.groups);
         return moveItems(appended, [element.id], anchor, into ? "inside" : "above");
-      }, `add:${element.id}`);
+      }, `add:${element.id}`, ADD_LABELS[type] ?? "New Layer");
       setSelectedIds([element.id]);
       return element.id;
     },
-    [activeDesign, updateLayers, primaryId]
+    [liveActive, updateLayers, primaryId]
   );
 
   /** Delete layers and groups (a group goes with everything in it). */
@@ -428,18 +699,19 @@ export const useDesigns = (scratch?: ScratchStore) => {
   const duplicateElements = useCallback(
     (ids: string[]) => {
       if (ids.length === 0) return;
-      const room = MAX_ELEMENTS - (activeDesign?.elements.length ?? 0);
-      if (expandSelection(ids, layerState).length > room) return;
+      const layers = liveLayers();
+      const room = MAX_ELEMENTS - layers.elements.length;
+      if (expandSelection(ids, layers).length > room) return;
       // Ids are generated outside the updater so a double-invoked updater
       // still produces the same copies.
       const pool: string[] = Array.from({ length: 200 }, () => newId());
       let used = 0;
       const makeId = () => pool[used++] ?? newId();
-      const preview = duplicateItems(layerState, ids, makeId);
+      const preview = duplicateItems(layers, ids, makeId);
       updateLayers(() => ({ elements: preview.elements, groups: preview.groups }), `duplicate:${Date.now()}`);
       setSelectedIds(preview.copies);
     },
-    [updateLayers, activeDesign, layerState]
+    [updateLayers, liveLayers]
   );
 
   const duplicateElement = useCallback(
@@ -451,42 +723,46 @@ export const useDesigns = (scratch?: ScratchStore) => {
   const groupSelection = useCallback(
     (ids: string[]): string | null => {
       if (ids.length === 0) return null;
-      const n = (groups.length || 0) + 1;
+      const n = liveLayers().groups.length + 1;
       const group: LayerGroup = { id: newId(), name: `Group ${n}`, visible: true, collapsed: false };
       updateLayers((layers) => groupItems(layers, ids, group), `group:${group.id}`);
       setSelectedIds([group.id]);
       return group.id;
     },
-    [updateLayers, groups.length]
+    [updateLayers, liveLayers]
   );
 
   /** Dissolve groups (Ctrl+Shift+G); their contents stay selected. */
   const ungroupSelection = useCallback(
     (ids: string[]) => {
-      const targets = ids.filter((id) => isGroupId(id, groups));
+      const layers = liveLayers();
+      const targets = ids.filter((id) => isGroupId(id, layers.groups));
       if (targets.length === 0) return;
-      const children = layerState.elements
+      const children = layers.elements
         .filter((e) => e.groupId && targets.includes(e.groupId))
         .map((e) => e.id)
-        .concat(groups.filter((g) => g.parentId && targets.includes(g.parentId)).map((g) => g.id));
+        .concat(layers.groups.filter((g) => g.parentId && targets.includes(g.parentId)).map((g) => g.id));
       updateLayers(
         (layers) => targets.reduce((acc, id) => ungroup(acc, id), layers),
         `ungroup:${targets.join()}`
       );
       setSelectedIds(children);
     },
-    [updateLayers, groups, layerState]
+    [updateLayers, liveLayers]
   );
 
   const patchGroup = useCallback(
-    (id: string, patch: Partial<LayerGroup>) =>
+    (id: string, patch: Partial<LayerGroup>) => {
+      const keys = Object.keys(patch).sort().join();
       updateActive(
         (design) => ({
           ...design,
-          groups: (design.groups ?? []).map((g) => (g.id === id ? { ...g, ...patch } : g)),
+          groups: (design.groups ?? []).map((g) => (g.id === id ? patched(g, patch) : g)),
         }),
-        `group-patch:${id}:${Object.keys(patch).sort().join()}`
-      ),
+        // Folding a group open or shut is how the Layers panel looks, not an edit.
+        keys === "collapsed" ? null : `group-patch:${id}:${keys}`
+      );
+    },
     [updateActive]
   );
 
@@ -499,7 +775,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
 
   /** Edit one layer's effect stack. */
   const updateEffects = useCallback(
-    (id: string, fn: (effects: LayerEffect[]) => LayerEffect[]) =>
+    (id: string, fn: (effects: LayerEffect[]) => LayerEffect[], label = "Effects") =>
       updateActive(
         (design) => ({
           ...design,
@@ -511,7 +787,8 @@ export const useDesigns = (scratch?: ScratchStore) => {
             return (effects.length ? { ...rest, effects } : rest) as LabelElement;
           }),
         }),
-        `effects:${id}`
+        `effects:${id}`,
+        label
       ),
     [updateActive]
   );
@@ -528,7 +805,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
   /** Layer ▸ Smart Objects ▸ Convert to Smart Object. Returns the new layer's id. */
   const convertSelectionToSmartObject = useCallback(
     (ids: string[], name?: string): string | null => {
-      const design = activeDesign;
+      const design = liveActive();
       if (!design) return null;
       const makeId = idPool();
       const preview = convertToSmartObject(
@@ -551,7 +828,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([preview.id]);
       return preview.id;
     },
-    [activeDesign, updateActive]
+    [liveActive, updateActive]
   );
 
   /**
@@ -560,7 +837,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
    */
   const smartObjectViaCopy = useCallback(
     (id: string): string | null => {
-      const design = activeDesign;
+      const design = liveActive();
       const el = design?.elements.find((e) => e.id === id);
       if (!design || !isSmartObject(el)) return null;
       if (design.elements.length >= MAX_ELEMENTS) return null;
@@ -580,13 +857,13 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([copyId]);
       return copyId;
     },
-    [activeDesign, updateActive]
+    [liveActive, updateActive]
   );
 
   /** Layer ▸ Smart Objects ▸ Convert to Layers. Returns the group the layers come back in. */
   const smartObjectToLayers = useCallback(
     (id: string): string | null => {
-      const design = activeDesign;
+      const design = liveActive();
       if (!design) return null;
       const makeId = idPool();
       const next = convertToLayers(
@@ -609,7 +886,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([next.groupId]);
       return next.groupId;
     },
-    [activeDesign, updateActive]
+    [liveActive, updateActive]
   );
 
   /**
@@ -645,17 +922,18 @@ export const useDesigns = (scratch?: ScratchStore) => {
    * change in the same tick (a smart object that was just created).
    */
   const updateElement = useCallback(
-    (id: string, fn: (el: LabelElement) => Partial<LabelElement> | null, key: string) =>
+    (id: string, fn: (el: LabelElement) => Partial<LabelElement> | null, key: string, label?: string) =>
       updateActive(
         (d) => ({
           ...d,
           elements: d.elements.map((e) => {
             if (e.id !== id) return e;
             const patch = fn(e);
-            return patch ? ({ ...e, ...patch } as LabelElement) : e;
+            return patch ? patched(e, patch as Partial<typeof e>) : e;
           }),
         }),
-        `${key}:${id}`
+        `${key}:${id}`,
+        label
       ),
     [updateActive]
   );
@@ -676,32 +954,32 @@ export const useDesigns = (scratch?: ScratchStore) => {
    */
   const openSmartContents = useCallback(
     (id: string): string | null => {
-      const design = activeDesign;
+      const design = liveActive();
       const el = design?.elements.find((e) => e.id === id);
       if (!design || !isSmartObject(el)) return null;
       const source = findSource(design.smartObjects, el.sourceId);
       if (!source) return null;
-      const open = stateRef.current.designs.find(
+      const open = live.current.app.designs.find(
         (d) => d.smartContentOf?.designId === design.id && d.smartContentOf.sourceId === source.id
       );
       if (open) {
-        setState((prev) => ({ ...prev, activeId: open.id }));
+        setApp((prev) => ({ ...prev, activeId: open.id }));
         setSelectedIds([]);
         return open.id;
       }
-      if (stateRef.current.designs.length >= MAX_DESIGNS) return null;
+      if (live.current.app.designs.length >= MAX_DESIGNS) return null;
       const contents = openContentsDesign(design, source, newId());
       // Opening contents isn't an edit: nothing to undo.
-      setState((prev) => ({ ...prev, designs: [...prev.designs, contents], activeId: contents.id }));
+      setApp((prev) => ({ ...prev, designs: [...prev.designs, contents], activeId: contents.id }));
       setSelectedIds([]);
       return contents.id;
     },
-    [activeDesign]
+    [liveActive, setApp]
   );
 
   /** Close a contents tab. Its edits are already on the document; this just drops the tab. */
   const closeSmartContents = useCallback((id: string) => {
-    setState((prev) => {
+    setApp((prev) => {
       const tab = prev.designs.find((d) => d.id === id);
       if (!tab?.smartContentOf) return prev;
       // Contents opened from inside these contents close with them.
@@ -725,7 +1003,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       };
     });
     setSelectedIds([]);
-  }, []);
+  }, [setApp]);
 
   /** Move a layer or group one step through the stacking order, within its group. */
   const reorderElement = useCallback(
@@ -782,7 +1060,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
    */
   const soloVisible = useCallback(
     (id: string) => {
-      const d = activeDesign;
+      const d = liveActive();
       if (!d) return;
       const groups = d.groups ?? [];
       const layers: LayerState = { elements: d.elements, groups };
@@ -826,42 +1104,47 @@ export const useDesigns = (scratch?: ScratchStore) => {
         `solo:${id}:${Date.now()}`
       );
     },
-    [activeDesign, updateActive]
+    [liveActive, updateActive]
   );
 
-  const selectDesign = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, activeId: id }));
-    setSelectedIds([]);
-  }, []);
+  const selectDesign = useCallback(
+    (id: string) => {
+      setApp((prev) => (prev.activeId === id ? prev : { ...prev, activeId: id }));
+      setSelectedIds([]);
+    },
+    [setApp]
+  );
 
   const addDesign = useCallback(
     (design: LabelDesign) => {
-      record(`add-design:${design.id}`);
-      setState((prev) =>
-        prev.designs.length >= MAX_DESIGNS
-          ? prev
-          : { ...prev, designs: [...prev.designs, { ...design, updatedAt: design.updatedAt ?? Date.now() }], activeId: design.id }
+      setApp(
+        (prev) =>
+          prev.designs.length >= MAX_DESIGNS
+            ? prev
+            : { ...prev, designs: [...prev.designs, { ...design, updatedAt: design.updatedAt ?? Date.now() }], activeId: design.id },
+        { key: `add-design:${design.id}`, label: "New Document" }
       );
       setSelectedIds([]);
     },
-    [record]
+    [setApp]
   );
 
   const duplicateDesign = useCallback(() => {
+    const d = liveActive();
+    if (!d) return;
     const copy: LabelDesign = {
-      ...activeDesign,
+      ...d,
       id: newId(),
-      name: `${activeDesign.name} copy`,
+      name: `${d.name} copy`,
       // Element ids change; group ids can stay, they are scoped to the design.
-      elements: activeDesign.elements.map((e) => ({ ...e, id: newId() })),
+      elements: d.elements.map((e) => ({ ...e, id: newId() })),
     };
     addDesign(copy);
-  }, [activeDesign, addDesign]);
+  }, [liveActive, addDesign]);
 
   const deleteDesign = useCallback(
     (id: string) => {
-      record(`delete-design:${id}:${Date.now()}`);
-      setState((prev) => {
+      setApp((prev) => {
         // Never leave the app with nothing to edit.
         if (prev.designs.length <= 1) return prev;
         // Contents opened from this design close with it.
@@ -871,10 +1154,10 @@ export const useDesigns = (scratch?: ScratchStore) => {
           designs,
           activeId: prev.activeId === id ? designs[0].id : prev.activeId,
         };
-      });
+      }, { key: `delete-design:${id}:${Date.now()}`, label: "Close Document" });
       setSelectedIds([]);
     },
-    [record]
+    [setApp]
   );
 
   const addFont = useCallback(
@@ -908,31 +1191,33 @@ export const useDesigns = (scratch?: ScratchStore) => {
 
   const setPrint = useCallback(
     (patch: Partial<PrintSettings>) =>
-      setState((prev) => ({ ...prev, print: { ...prev.print, ...patch } })),
-    []
+      setApp((prev) => ({ ...prev, print: { ...prev.print, ...patch } })),
+    [setApp]
   );
 
   /** Merge imported designs alongside the existing ones, never replacing them. */
   const importJson = useCallback(
     (text: string): number => {
       const { designs: imported, print } = parseImport(text);
-      const room = Math.max(0, MAX_DESIGNS - stateRef.current.designs.length);
-      const existingIds = new Set(stateRef.current.designs.map((d) => d.id));
+      const room = Math.max(0, MAX_DESIGNS - live.current.app.designs.length);
+      const existingIds = new Set(live.current.app.designs.map((d) => d.id));
       const fresh = imported
         .slice(0, room)
         .map((design) => (existingIds.has(design.id) ? { ...design, id: newId() } : design));
       if (!fresh.length) return 0;
-      record(`import:${Date.now()}`);
-      setState((prev) => ({
-        ...prev,
-        designs: [...prev.designs, ...fresh],
-        activeId: fresh[0].id,
-        print: print ?? prev.print,
-      }));
+      setApp(
+        (prev) => ({
+          ...prev,
+          designs: [...prev.designs, ...fresh],
+          activeId: fresh[0].id,
+          print: print ?? prev.print,
+        }),
+        { key: `import:${Date.now()}`, label: "Import" }
+      );
       setSelectedIds([]);
       return fresh.length;
     },
-    [record]
+    [setApp]
   );
 
   const exportJson = useCallback(
@@ -999,8 +1284,24 @@ export const useDesigns = (scratch?: ScratchStore) => {
     redo,
     canUndo,
     canRedo,
+    /** The History panel's entries and which one is showing. */
+    history,
+    /** Show the state after history entry `id` (History panel click). */
+    jumpTo,
+    /** Run `fn` as one undo step called `label`. */
+    batch,
+    mark,
+    extend,
+    liveElement,
+    /** Every design's pixel selection; useSelection reads and writes it here so it's part of history. */
+    selections,
+    setSelectionOf,
     saveFailed,
     historyMemory,
     clearHistory,
+    /** When the designs and print run were last changed (ms since 1970). */
+    revision,
+    loadProject,
+    isUntouched,
   };
 };

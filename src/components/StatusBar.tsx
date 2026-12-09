@@ -16,6 +16,8 @@ const StatusBar = ({
   onShowFonts,
   memory,
   onMemory,
+  autosave,
+  onAutosave,
 }: {
   hint: string;
   unit: Unit;
@@ -28,6 +30,9 @@ const StatusBar = ({
   /** The editor's memory at the last check, if there was one. */
   memory: string | null;
   onMemory: () => void;
+  /** Autosave, in a word or two ("Saved 14:32"), and whether it needs attention. */
+  autosave?: { label: string; title: string; alert: boolean } | null;
+  onAutosave?: () => void;
 }) => {
   const pointer = usePointerMm();
   return (
@@ -56,6 +61,17 @@ const StatusBar = ({
         {pointer ? `X ${fmt(pointer.x, unit)}  Y ${fmt(pointer.y, unit)} ${unit}` : ""}
       </span>
       <span className="shrink-0">Previewing #{previewNumber}</span>
+      {autosave && (
+        <button
+          type="button"
+          onClick={onAutosave}
+          data-testid="autosave-status"
+          className={`shrink-0 tabular-nums hover:underline ${autosave.alert ? "font-medium text-[var(--danger)]" : "hover:text-[var(--text)]"}`}
+          title={autosave.title}
+        >
+          {autosave.label}
+        </button>
+      )}
       <button
         type="button"
         onClick={onMemory}

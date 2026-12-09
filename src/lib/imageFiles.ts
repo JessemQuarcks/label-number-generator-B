@@ -32,8 +32,9 @@ const mimeOf = (file: File): string => {
 
 export const isImageFile = (file: File): boolean => IMAGE_MIME_TYPES.has(mimeOf(file));
 
+/** Exported designs, or a saved project (`.labelproj`, which is JSON too). */
 export const isJsonFile = (file: File): boolean =>
-  file.type === "application/json" || file.name.toLowerCase().endsWith(".json");
+  file.type === "application/json" || /\.(json|labelproj)$/i.test(file.name);
 
 /** Read an image into a data URL, so it is embedded in the design. */
 export const readImageFile = (file: File): Promise<string> => {

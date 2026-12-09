@@ -20,3 +20,6 @@ export const ModelManagerDialog = lazyComponent(() => import("./ModelManagerDial
 export const NewProjectDialog = lazyComponent(() => import("./NewProjectDialog").then((m) => m.default));
 export const HomeSettingsDialog = lazyComponent(() => import("./HomeSettingsDialog").then((m) => m.default));
 export const AdjustmentEditor = lazyComponent(() => import("./AdjustmentEditor").then((m) => m.default));
+export const DataMergeDialog = lazyComponent(() => import("./DataMergeDialog").then((m) => m.default));
+export const ExportDialog = lazyComponent(() => import("./ExportDialog").then((m) => m.default));
+export const AutosaveDialog = lazyComponent(() => import("./AutosaveDialog").then((m) => m.default));

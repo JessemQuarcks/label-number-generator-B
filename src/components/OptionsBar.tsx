@@ -12,7 +12,8 @@ import type {
 } from "../types";
 import type { ToolId } from "../lib/tools";
 import { toolById } from "../lib/tools";
-import type { MoveToolPrefs, SelectToolDefaults, ToolDefaults } from "../lib/workspace";
+import type { MoveToolPrefs, OptionsBarOverflow, SelectToolDefaults, ToolDefaults } from "../lib/workspace";
+import { OverflowStrip } from "./OverflowStrip";
 import TransformOptions from "./TransformOptions";
 import type { TransformOptionsProps } from "./TransformOptions";
 import type { SelectionMode } from "../lib/selection/mask";
@@ -102,6 +103,10 @@ export interface OptionsBarProps {
   paths?: Omit<PathOptionsProps, "tool">;
   /** The Paint Bucket: patterns defined so far, Edit ▸ Fill…, and whether a fill is running. */
   fill?: { patterns: CustomPattern[]; busy: string | null; onOpenDialog: () => void };
+  /** When the options don't fit one row: wrap (the default) or scroll sideways. */
+  overflow?: OptionsBarOverflow;
+  /** Right-click on the bar's background. */
+  onBarMenu?: (event: React.MouseEvent) => void;
 }
 
 const InlineText = ({
@@ -179,6 +184,8 @@ const OptionsBar = ({
   select,
   paths,
   fill,
+  overflow = "wrap",
+  onBarMenu,
 }: OptionsBarProps) => {
   const def = toolById(tool);
   const [shapeMenu, setShapeMenu] = useState(false);
@@ -852,19 +859,30 @@ const OptionsBar = ({
     <div
       role="toolbar"
       aria-label={`${def.label} tool options`}
-      className="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)] px-3"
+      data-overflow={overflow}
+      onContextMenu={(e) => {
+        // Right-click on the bar itself (not on one of its controls): how it lays out.
+        if ((e.target as HTMLElement).closest("button, input, select, label, [role=switch]") || !onBarMenu) return;
+        e.preventDefault();
+        onBarMenu(e);
+      }}
+      className={`flex shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 ${
+        overflow === "wrap" ? "min-h-9 py-1" : "h-9"
+      }`}
     >
-      <span className="flex shrink-0 items-center gap-1.5 pr-1 text-[11px] font-semibold text-[var(--text)]">
-        {def.label}
-        <kbd className="rounded-[3px] border border-[var(--border)] px-1 font-sans text-[9.5px] font-medium text-[var(--text-faint)]">
-          {def.shortcut}
-        </kbd>
-      </span>
-      <BarDivider />
-      <div className="flex min-w-0 shrink-0 items-center gap-2">
+      {/* Every control stays reachable however narrow the window: the row wraps, or scrolls. */}
+      <OverflowStrip mode={overflow} label="tool options">
+        <span className="flex shrink-0 items-center gap-1.5 pr-1 text-[11px] font-semibold text-[var(--text)]">
+          {def.label}
+          <kbd className="rounded-[3px] border border-[var(--border)] px-1 font-sans text-[9.5px] font-medium text-[var(--text-faint)]">
+            {def.shortcut}
+          </kbd>
+        </span>
+        <BarDivider />
         {transform ? <TransformOptions {...transform} /> : content()}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-3 pl-3">
+      </OverflowStrip>
+      {/* Kept beside the first row, never wrapped away from it. */}
+      <div className={`flex h-7 shrink-0 items-center gap-3 pl-1 ${overflow === "wrap" ? "self-start" : ""}`}>
         <Toggle label="Grid" checked={view.grid} onChange={view.onGrid} />
         <Toggle label="Snap" checked={view.snap} onChange={view.onSnap} />
       </div>

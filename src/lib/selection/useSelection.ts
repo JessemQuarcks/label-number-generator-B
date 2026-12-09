@@ -90,6 +90,13 @@ interface Deps {
   ai: AiApi;
   previewNumber: number;
   notify: (tone: "info" | "error", message: string) => void;
+  /**
+   * Every design's selection, kept by the design store so that selection
+   * changes are undo steps like any other edit.
+   */
+  store: Record<string, Selection | null>;
+  /** Replace one design's selection, as an undo step called `label`. */
+  commit: (designId: string, value: Selection | null, label: string) => void;
 }
 
 /**
@@ -97,9 +104,10 @@ interface Deps {
  * the selection tools' gestures, Select ▸ commands (including the AI ones),
  * loading a layer's pixels or mask, and the Select and Mask session.
  */
-export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }: Deps) => {
+export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, store, commit }: Deps) => {
   const size: SelectionSize = useMemo(() => selectionSize(design.width, design.height), [design.width, design.height]);
-  const [store, setStore] = useState<Record<string, Selection | null>>({});
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
   const previous = useRef<Record<string, Selection | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [refine, setRefine] = useState<RefineSession | null>(null);
@@ -113,34 +121,35 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
   const latest = useRef({ selection, design, layer, prefs, size, previewNumber });
   latest.current = { selection, design, layer, prefs, size, previewNumber };
 
-  /** Replace the selection (null deselects). Empty selections count as none. */
-  const setSelection = useCallback(
-    (next: Selection | null) => {
-      const id = latest.current.design.id;
-      const value = next && !isEmptySelection(next, 2) ? next : null;
-      setStore((s) => {
-        const current = s[id] ?? null;
-        if (current && !value) previous.current[id] = current;
-        return { ...s, [id]: value };
-      });
-    },
-    []
-  );
+  /**
+   * Replace the selection (null deselects), as an undo step called `label`.
+   * Empty selections count as none.
+   */
+  const setSelection = useCallback((next: Selection | null, label = "Selection") => {
+    const id = latest.current.design.id;
+    const value = next && !isEmptySelection(next, 2) ? next : null;
+    const current = latest.current.selection;
+    if (current && !value) previous.current[id] = current;
+    commitRef.current(id, value, label);
+    // Two changes in one tick (Select All, then Inverse) build on each other.
+    latest.current = { ...latest.current, selection: value };
+  }, []);
 
   const apply = useCallback(
-    (shape: Selection, mode: SelectionMode) => setSelection(combine(latest.current.selection, shape, mode)),
+    (shape: Selection, mode: SelectionMode, label = "Selection") =>
+      setSelection(combine(latest.current.selection, shape, mode), label),
     [setSelection]
   );
 
-  const deselect = useCallback(() => setSelection(null), [setSelection]);
+  const deselect = useCallback(() => setSelection(null, "Deselect"), [setSelection]);
   const reselect = useCallback(() => {
     const prev = previous.current[latest.current.design.id];
-    if (prev) setSelection(prev);
+    if (prev) setSelection(prev, "Reselect");
   }, [setSelection]);
-  const selectAll = useCallback(() => setSelection(fullSelection(latest.current.size)), [setSelection]);
+  const selectAll = useCallback(() => setSelection(fullSelection(latest.current.size), "Select All"), [setSelection]);
   const invert = useCallback(() => {
     const { selection: sel, size: sz } = latest.current;
-    setSelection(sel ? invertSelection(sel) : fullSelection(sz));
+    setSelection(sel ? invertSelection(sel) : fullSelection(sz), "Select Inverse");
   }, [setSelection]);
 
   /** Select ▸ Modify, with `amountMm` in label millimetres. */
@@ -156,7 +165,14 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
         smooth: smoothSelection,
         border: borderSelection,
       };
-      setSelection(ops[kind](sel, px));
+      const labels: Record<ModifyKind, string> = {
+        expand: "Expand Selection",
+        contract: "Contract Selection",
+        feather: "Feather Selection",
+        smooth: "Smooth Selection",
+        border: "Border Selection",
+      };
+      setSelection(ops[kind](sel, px), labels[kind]);
     },
     [setSelection]
   );
@@ -244,7 +260,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
           notify("info", `${label}: nothing found there. Try another spot, a box around the object, or another model.`);
           return;
         }
-        apply(shape, mode);
+        apply(shape, mode, label);
       } catch (e) {
         if (!isCancel(e)) notify("error", e instanceof Error ? e.message : `${label} failed.`);
       } finally {
@@ -306,7 +322,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
           }
           const r = { x: g.rect.x * sz.pxPerMm, y: g.rect.y * sz.pxPerMm, width: g.rect.width * sz.pxPerMm, height: g.rect.height * sz.pxPerMm };
           const shape = g.kind === "rect" ? fillRect(sz, r, p.antiAlias) : fillEllipse(sz, r, p.antiAlias);
-          apply(featherNew(shape), g.mode);
+          apply(featherNew(shape), g.mode, g.kind === "rect" ? "Rectangular Marquee" : "Elliptical Marquee");
           return;
         }
         case "lasso": {
@@ -315,7 +331,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
             if (g.mode === "new") deselect();
             return;
           }
-          apply(featherNew(fillPolygon(sz, pts, p.antiAlias)), g.mode);
+          apply(featherNew(fillPolygon(sz, pts, p.antiAlias)), g.mode, "Lasso");
           return;
         }
         case "wand": {
@@ -325,7 +341,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
             if (!rgba) throw new Error("This browser can't read the label's pixels (a remote image may block it).");
             const at = toPx(g.point);
             const mask = magicWand(rgba, at.x, at.y, { tolerance: p.tolerance, contiguous: p.contiguous, antiAlias: p.antiAlias });
-            apply(withData(sz, mask), g.mode);
+            apply(withData(sz, mask), g.mode, "Magic Wand");
           } catch (e) {
             notify("error", e instanceof Error ? e.message : "Magic wand failed.");
           } finally {
@@ -357,7 +373,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
               tolerance: p.tolerance,
               reach: 6,
             });
-            apply(withData(sz, mask), mode);
+            apply(withData(sz, mask), mode, "Quick Selection");
           } catch (e) {
             notify("error", e instanceof Error ? e.message : "Quick selection failed.");
           } finally {
@@ -403,7 +419,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
       }
       const alpha = new Uint8ClampedArray(sz.width * sz.height);
       for (let i = 0; i < alpha.length; i += 1) alpha[i] = rgba.data[i * 4 + 3];
-      apply(withData(sz, alpha), mode);
+      apply(withData(sz, alpha), mode, "Load Selection");
     },
     [apply, notify]
   );
@@ -417,7 +433,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify }
         notify("error", "Couldn't read that mask in this browser.");
         return;
       }
-      apply(maskPixelsToSelection(gray, el.mask.pxWidth, el.mask.pxHeight, el, latest.current.size), mode);
+      apply(maskPixelsToSelection(gray, el.mask.pxWidth, el.mask.pxHeight, el, latest.current.size), mode, "Load Selection");
     },
     [apply, notify]
   );

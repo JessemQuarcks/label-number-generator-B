@@ -43,6 +43,16 @@ if (!("PointerEvent" in globalThis)) {
 }
 
 /**
+ * jsdom's window is 1024 px wide, which is narrow enough for the editor to
+ * fold its docks to icons (see `compactSides`). Tests describe the editor on
+ * a desktop screen; the ones about narrow windows set the width themselves.
+ */
+const DESKTOP_WIDTH = 1440;
+beforeEach(() => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: DESKTOP_WIDTH });
+});
+
+/**
  * The big dialogs load on demand. The app fetches them in the background
  * just after it starts; tests begin from that settled state, so a dialog
  * opens in the same render as the click that asked for it. (Loading itself

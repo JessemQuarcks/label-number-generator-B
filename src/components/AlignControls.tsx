@@ -123,7 +123,7 @@ const AlignControls = ({
   }
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       <span className="text-[11px] text-[var(--text-faint)]">Align</span>
       {switcher}
       {buttons}

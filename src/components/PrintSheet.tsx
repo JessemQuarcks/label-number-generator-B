@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import type { LabelDesign, PrintSettings } from "../types";
 import Label from "./Label";
 import { numberSeries } from "../lib/numbering";
+import { activeData, applyRow } from "../lib/printData";
 
 interface PrintSheetProps {
   design: LabelDesign;
@@ -16,8 +17,10 @@ interface PrintSheetProps {
 }
 
 /**
- * The print output: `count` labels numbered from `startNumber`, laid out at
- * true physical size. Hidden on screen; only `@media print` reveals it.
+ * The print output, laid out at true physical size: `count` labels numbered
+ * from `startNumber` — or, with a CSV attached to this design, one label per
+ * row with its mapped layers filled in (serial numbers keep counting from
+ * `startNumber`). Hidden on screen; only `@media print` reveals it.
  *
  * Nothing here is visible while editing, so it never holds an edit up: the
  * sheet follows the design at low priority (the canvas re-renders first, and
@@ -63,11 +66,22 @@ const PrintSheet = memo(function PrintSheet({ design, print, fontsReady = true }
   }, []);
 
   const shown = printing ? latest : deferred;
+  const data = activeData(shown.print, shown.design);
+  // One design per row, built once per change to the design or the data: a
+  // change to the gap or the start number then redraws no label's layers.
+  const rowDesigns = useMemo(
+    () => (data ? data.rows.map((row) => applyRow(shown.design, data.mapping, row)) : null),
+    [data, shown.design]
+  );
+  const numbers = useMemo(
+    () => numberSeries(rowDesigns ? { ...shown.print, count: rowDesigns.length } : shown.print),
+    [shown.print, rowDesigns]
+  );
   return (
     <div className="print-sheet" style={{ gap: `${shown.print.gap}mm` }}>
       {fontsReady
-        ? numberSeries(shown.print).map((value) => (
-            <Label key={value} design={shown.design} number={value} hidePlaceholders />
+        ? numbers.map((value, index) => (
+            <Label key={value} design={rowDesigns?.[index] ?? shown.design} number={value} hidePlaceholders />
           ))
         : null}
     </div>

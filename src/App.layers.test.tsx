@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { STORAGE_KEY } from "./lib/storage";
+import { WORKSPACE_KEY } from "./lib/workspace";
 import { PX_PER_MM } from "./lib/units";
 import type { AppState, ImageElement, LabelDesign, LabelElement, ShapeElement } from "./types";
 
@@ -128,6 +129,167 @@ describe("Layers panel", () => {
     fireEvent.click(row("Box B"));
     fireEvent.click(screen.getByRole("button", { name: "Delete selected layers" }));
     await waitFor(() => expect(savedEl("Box B")).toBeUndefined());
+  });
+});
+
+describe("layer rows", () => {
+  const rect = (el: HTMLElement, height = 40, width = 240) =>
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ top: 0, height, left: 0, width, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) });
+  /** jsdom's drag events carry no pointer position; these do. */
+  const dragAt = (type: "dragOver" | "drop", el: HTMLElement, clientX: number, clientY: number) => {
+    const event = createEvent[type](el, { dataTransfer: dt() });
+    Object.defineProperty(event, "clientX", { value: clientX });
+    Object.defineProperty(event, "clientY", { value: clientY });
+    return fireEvent(el, event);
+  };
+  const thumb = (id: string) => document.querySelector(`[data-layer-thumb="${id}"]`) as HTMLElement | null;
+
+  it("shows each layer's own content as its thumbnail", () => {
+    seed();
+    render(<App />);
+    // The picture itself, and the shape in its own colour: not a type icon.
+    expect(thumb("img")?.querySelector("img")?.getAttribute("src")).toBe("photo.png");
+    expect(thumb("boxa")?.innerHTML).toMatch(/255,\s*0,\s*0|#ff0000/i);
+    // The thumbnail is decoration: the row is still found by the layer's name alone.
+    expect(row("Box A")).toBeInTheDocument();
+  });
+
+  it("sets opacity and blend mode from the row", async () => {
+    seed();
+    render(<App />);
+    fireEvent.change(screen.getByLabelText("Opacity of Box A"), { target: { value: "40" } });
+    await waitFor(() => expect(savedEl("Box A")?.opacity).toBe(40));
+    // Out-of-range input is not committed.
+    fireEvent.change(screen.getByLabelText("Opacity of Box A"), { target: { value: "400" } });
+
+    await userEvent.selectOptions(screen.getByLabelText("Blend mode of Box A"), "multiply");
+    await waitFor(() => expect(savedEl("Box A")?.layerStyle?.blendMode).toBe("multiply"));
+    expect(savedEl("Box A")?.opacity).toBe(40);
+    expect(printed().innerHTML).toContain("mix-blend-mode: multiply");
+
+    await userEvent.selectOptions(screen.getByLabelText("Blend mode of Box A"), "normal");
+    await waitFor(() => expect(savedEl("Box A")?.layerStyle).toBeUndefined());
+  });
+
+  it("renames a layer in place on double-click", async () => {
+    seed();
+    render(<App />);
+    await userEvent.dblClick(row("Box A"));
+    const field = screen.getByRole("textbox", { name: "Rename Box A" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Banner{Enter}");
+    await waitFor(() => expect(order()).toEqual(["Photo", "Banner", "Box B", "Box C"]));
+    expect(row("Banner")).toBeInTheDocument();
+  });
+
+  it("drags a layer out of the bottom of its group by dropping to the left of it", async () => {
+    // Top first: Box C · Pair [ Box B, Box A ]
+    seed({
+      groups: [{ id: "g", name: "Pair", visible: true, collapsed: false }],
+      elements: [{ ...box("Box A", 0), groupId: "g" }, { ...box("Box B", 20), groupId: "g" }, box("Box C", 40)],
+    });
+    render(<App />);
+    const last = rowBox("Box A");
+    rect(last);
+    fireEvent.dragStart(rowBox("Box B"), { dataTransfer: dt() });
+    // Lower half of the group's last row, over its indent: out of the group, beneath it.
+    dragAt("dragOver", last, 10, 36);
+    dragAt("drop", last, 10, 36);
+    await waitFor(() => expect(savedEl("Box B")?.groupId).toBeUndefined());
+    expect(order()).toEqual(["Box B", "Box A", "Box C"]);
+    expect(savedEl("Box A")?.groupId).toBe("g");
+  });
+
+  it("keeps a layer in its group when dropped under the last row without moving left", async () => {
+    seed({
+      groups: [{ id: "g", name: "Pair", visible: true, collapsed: false }],
+      elements: [{ ...box("Box A", 0), groupId: "g" }, { ...box("Box B", 20), groupId: "g" }, box("Box C", 40)],
+    });
+    render(<App />);
+    const last = rowBox("Box A");
+    rect(last);
+    fireEvent.dragStart(rowBox("Box C"), { dataTransfer: dt() });
+    dragAt("dragOver", last, 200, 36);
+    dragAt("drop", last, 200, 36);
+    await waitFor(() => expect(savedEl("Box C")?.groupId).toBe("g"));
+    expect(order()).toEqual(["Box C", "Box A", "Box B"]);
+  });
+
+  it("drops into the top of an open group from the lower part of its row", async () => {
+    seed({
+      groups: [{ id: "g", name: "Pair", visible: true, collapsed: false }],
+      elements: [{ ...box("Box A", 0), groupId: "g" }, { ...box("Box B", 20), groupId: "g" }, box("Box C", 40)],
+    });
+    render(<App />);
+    const target = rowBox("Pair");
+    rect(target);
+    fireEvent.dragStart(rowBox("Box C"), { dataTransfer: dt() });
+    dragAt("dragOver", target, 200, 38);
+    dragAt("drop", target, 200, 38);
+    await waitFor(() => expect(savedEl("Box C")?.groupId).toBe("g"));
+    expect(order()).toEqual(["Box A", "Box B", "Box C"]);
+
+    // The top edge of the same row drops above the group instead, outside it.
+    fireEvent.dragStart(rowBox("Box C"), { dataTransfer: dt() });
+    rect(rowBox("Pair"));
+    dragAt("dragOver", rowBox("Pair"), 200, 3);
+    dragAt("drop", rowBox("Pair"), 200, 3);
+    await waitFor(() => expect(savedEl("Box C")?.groupId).toBeUndefined());
+    expect(order()).toEqual(["Box A", "Box B", "Box C"]);
+  });
+
+  it("does not start a drag from a field on the row", () => {
+    seed();
+    render(<App />);
+    fireEvent.pointerDown(screen.getByLabelText("Opacity of Box A"));
+    const started = fireEvent.dragStart(rowBox("Box A"), { dataTransfer: dt() });
+    expect(started).toBe(false);
+  });
+
+  it("changes thumbnail size and background from the panel options, and remembers them", async () => {
+    seed();
+    render(<App />);
+    expect(thumb("boxa")?.style.width).toBe("38px");
+    await userEvent.click(screen.getByRole("button", { name: "Layers panel options" }));
+    const dialog = screen.getByRole("dialog", { name: "Layers panel options" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Large" }));
+    expect(thumb("boxa")?.style.width).toBe("60px");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Black" }));
+    expect(thumb("boxa")?.className).not.toContain("thumb-checker");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Colour" }));
+    fireEvent.change(within(dialog).getByLabelText("Background colour"), { target: { value: "#336699" } });
+    expect(thumb("boxa")?.style.backgroundColor).toBe("rgb(51, 102, 153)");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "None" }));
+    expect(thumb("boxa")).toBeNull();
+    expect(row("Box A")).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole("switch", { name: "Blend mode and opacity on every row" }));
+    expect(screen.queryByLabelText("Opacity of Box A")).toBeNull();
+
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(WORKSPACE_KEY) ?? "{}").layersPanel).toMatchObject({
+        thumbSize: "none",
+        thumbBackground: "custom",
+        thumbColor: "#336699",
+        showBlending: false,
+      })
+    );
+  });
+
+  it("colours a layer from its row menu", async () => {
+    seed();
+    render(<App />);
+    fireEvent.contextMenu(rowBox("Box A"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Colour" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Red" }));
+    await waitFor(() => expect(savedEl("Box A")?.colorTag).toBe("red"));
+    expect(savedEl("Box B")?.colorTag).toBeUndefined();
+
+    fireEvent.contextMenu(rowBox("Box A"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Colour" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "No colour" }));
+    await waitFor(() => expect(savedEl("Box A")?.colorTag).toBeUndefined());
   });
 });
 
