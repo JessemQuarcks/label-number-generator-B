@@ -37,9 +37,7 @@ import { BIT_DEPTHS, COLOR_MODELS, colorModeOf, galleryAllowed } from "./colorMo
 import { isSmartTransformed } from "./smartObjects";
 import type { Unit } from "../types";
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-const MOD = isMac ? "⌘" : "Ctrl+";
-const SHIFT = isMac ? "⇧" : "Shift+";
+import { shortcutLabel as sc, toolShortcut } from "./shortcuts";
 
 export type BarKey = "showToolbar" | "showOptionsBar" | "showTabs" | "showStatusBar";
 
@@ -162,6 +160,18 @@ export interface MenuCommands {
   /** Rename and delete saved workspaces. */
   manageWorkspaces: () => void;
   shortcuts: () => void;
+  /** Edit ▸ Preset library… */
+  presetLibrary: () => void;
+  /** Edit ▸ Find and replace… */
+  findReplace: () => void;
+  /** Link the selected layers (or, with `all`, every layer) with the same layer on the other designs. */
+  linkMatching: (all: boolean) => void;
+  /** Take the selected layers out of their links. */
+  unlinkLayers: () => void;
+  /** Go to the same layer on the next (or previous) design. */
+  stepLinked: (direction: 1 | -1) => void;
+  /** Whether an edit to a linked layer reaches the others, and whether moves and resizes do. */
+  setLinkSync: (patch: { sync?: boolean; geometry?: boolean }) => void;
   /** Memory & scratch disks, on one of its pages. */
   memory: (tab: MemoryTab) => void;
   /** Forget every undo/redo step, freeing the memory and scratch space they hold. */
@@ -301,6 +311,15 @@ export interface MenuContext {
   lastFilter?: FilterKind | null;
   /** A path is active (shown in the Paths panel and on the canvas). */
   hasActivePath?: boolean;
+  /** Linked layers: the syncing switches, and what the selection has to do with links. */
+  link?: {
+    sync: boolean;
+    geometry: boolean;
+    /** A selected layer is linked to a layer on another design. */
+    selectedLinked: boolean;
+    /** There is another design to link with. */
+    otherDesigns: boolean;
+  };
 }
 
 const sep: MenuEntry = { kind: "separator" };
@@ -333,10 +352,10 @@ export const guideToggleItems = (ctx: MenuContext): MenuEntry[] => {
   const g = ctx.workspace.guides;
   const { cmd } = ctx;
   return [
-    { label: "Rulers", shortcut: `${MOD}R`, checked: g.showRulers, onSelect: cmd.toggleRulers },
-    { label: "Guides", shortcut: `${MOD};`, checked: g.showGuides, onSelect: cmd.toggleGuides },
-    { label: "Lock guides", shortcut: `${MOD}${isMac ? "⌥" : "Alt+"};`, checked: g.locked, onSelect: cmd.toggleLockGuides },
-    { label: "Snap to guides", shortcut: `${MOD}${SHIFT};`, checked: g.snap, onSelect: cmd.toggleSnapGuides },
+    { label: "Rulers", shortcut: sc("view.rulers"), checked: g.showRulers, onSelect: cmd.toggleRulers },
+    { label: "Guides", shortcut: sc("view.guides"), checked: g.showGuides, onSelect: cmd.toggleGuides },
+    { label: "Lock guides", shortcut: sc("view.lockGuides"), checked: g.locked, onSelect: cmd.toggleLockGuides },
+    { label: "Snap to guides", shortcut: sc("view.snapGuides"), checked: g.snap, onSelect: cmd.toggleSnapGuides },
   ];
 };
 
@@ -383,20 +402,20 @@ export const newDesignItems = (ctx: MenuContext): MenuEntry[] => [
 ];
 
 const arrangeItems = (ctx: MenuContext, disabled: boolean): MenuEntry[] => [
-  { label: "Bring to front", shortcut: `${MOD}${SHIFT}]`, onSelect: () => ctx.cmd.arrange("front"), disabled },
+  { label: "Bring to front", shortcut: sc("layer.front"), onSelect: () => ctx.cmd.arrange("front"), disabled },
   {
     label: "Bring forward",
-    shortcut: `${MOD}]`,
+    shortcut: sc("layer.forward"),
     onSelect: () => ctx.cmd.reorder(1),
     disabled: disabled || ctx.selectedCount !== 1,
   },
   {
     label: "Send backward",
-    shortcut: `${MOD}[`,
+    shortcut: sc("layer.backward"),
     onSelect: () => ctx.cmd.reorder(-1),
     disabled: disabled || ctx.selectedCount !== 1,
   },
-  { label: "Send to back", shortcut: `${MOD}${SHIFT}[`, onSelect: () => ctx.cmd.arrange("back"), disabled },
+  { label: "Send to back", shortcut: sc("layer.back"), onSelect: () => ctx.cmd.arrange("back"), disabled },
 ];
 
 const alignItems = (ctx: MenuContext, toLabel: boolean, disabled: boolean): MenuEntry[] => [
@@ -534,7 +553,7 @@ const imageItems = (ctx: MenuContext): MenuEntry[] => {
   const none = !image || ctx.selectedCount !== 1;
   const noSrc = none || !image?.src;
   return [
-    { label: "Crop", shortcut: "C", onSelect: ctx.cmd.crop, disabled: noSrc },
+    { label: "Crop", shortcut: toolShortcut("crop"), onSelect: ctx.cmd.crop, disabled: noSrc },
     { label: "Clear crop", onSelect: ctx.cmd.clearCrop, disabled: none || !isCropped(image?.crop) },
     sep,
     ...effectItems(ctx),
@@ -642,7 +661,6 @@ export const layerPickerItems = (
         })),
       ];
 
-const ALT = isMac ? "⌥" : "Alt+";
 
 /** Layer ▸ Smart Objects. */
 export const smartObjectItems = (ctx: MenuContext): MenuEntry[] => {
@@ -696,7 +714,7 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
   return [
     {
       label: ctx.lastFilter ? `Last Filter (${filterLabel(ctx.lastFilter)})` : "Last Filter",
-      shortcut: `${MOD}${ALT}F`,
+      shortcut: sc("filter.last"),
       onSelect: cmd.lastFilter,
       disabled: !ctx.lastFilter || none,
     },
@@ -709,7 +727,7 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
     sep,
     {
       label: "Camera Raw Filter…",
-      shortcut: `${MOD}${SHIFT}A`,
+      shortcut: sc("filter.cameraRaw"),
       onSelect: () => cmd.filter("cameraRaw"),
       disabled: none,
     },
@@ -721,13 +739,13 @@ export const filterItems = (ctx: MenuContext): MenuEntry[] => {
     },
     {
       label: "Liquify…",
-      shortcut: `${MOD}${SHIFT}X`,
+      shortcut: sc("filter.liquify"),
       onSelect: () => cmd.filter("liquify"),
       disabled: none,
     },
     {
       label: "Vanishing Point…",
-      shortcut: `${MOD}${ALT}V`,
+      shortcut: sc("filter.vanishingPoint"),
       onSelect: () => cmd.filter("vanishingPoint"),
       disabled: none,
     },
@@ -837,10 +855,10 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
   const { cmd, hasPixelSelection } = ctx;
   const layer = ctx.selectedCount === 1 ? ctx.selected : null;
   return [
-    { label: "All", shortcut: `${MOD}A`, onSelect: cmd.selectAllPixels },
-    { label: "Deselect", shortcut: `${MOD}D`, onSelect: cmd.deselectPixels, disabled: !hasPixelSelection },
-    { label: "Reselect", shortcut: `${MOD}${SHIFT}D`, onSelect: cmd.reselect, disabled: !ctx.canReselect },
-    { label: "Inverse", shortcut: `${MOD}${SHIFT}I`, onSelect: cmd.inverse },
+    { label: "All", shortcut: sc("select.all"), onSelect: cmd.selectAllPixels },
+    { label: "Deselect", shortcut: sc("select.deselect"), onSelect: cmd.deselectPixels, disabled: !hasPixelSelection },
+    { label: "Reselect", shortcut: sc("select.reselect"), onSelect: cmd.reselect, disabled: !ctx.canReselect },
+    { label: "Inverse", shortcut: sc("select.inverse"), onSelect: cmd.inverse },
     sep,
     { kind: "heading", label: "AI" },
     { label: "Subject", onSelect: cmd.selectSubject, disabled: !ctx.aiCan("subject") },
@@ -848,7 +866,7 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
     { label: "Sky", onSelect: cmd.selectSky, disabled: !ctx.aiCan("segment_text") },
     { label: "Objects by description…", onSelect: cmd.selectByDescription, disabled: !ctx.aiCan("segment_text") },
     sep,
-    { label: "Select and Mask…", shortcut: `${MOD}${isMac ? "⌥" : "Alt+"}R`, onSelect: cmd.selectAndMask, disabled: !hasPixelSelection },
+    { label: "Select and Mask…", shortcut: sc("select.refine"), onSelect: cmd.selectAndMask, disabled: !hasPixelSelection },
     {
       kind: "submenu",
       label: "Modify",
@@ -858,19 +876,19 @@ const selectItems = (ctx: MenuContext): MenuEntry[] => {
         { label: "Smooth…", onSelect: () => cmd.modifySelection("smooth") },
         { label: "Expand…", onSelect: () => cmd.modifySelection("expand") },
         { label: "Contract…", onSelect: () => cmd.modifySelection("contract") },
-        { label: "Feather…", shortcut: `${SHIFT}F6`, onSelect: () => cmd.modifySelection("feather") },
+        { label: "Feather…", shortcut: sc("select.feather"), onSelect: () => cmd.modifySelection("feather") },
       ],
     },
     sep,
     { label: "Load from layer pixels", onSelect: cmd.loadLayerPixels, disabled: !layer },
     { label: "Load from layer mask", onSelect: cmd.loadLayerMask, disabled: !layer?.mask },
-    { label: "Load from path…", shortcut: `${MOD}Enter`, onSelect: cmd.pathMakeSelection, disabled: !ctx.hasActivePath },
+    { label: "Load from path…", shortcut: sc("select.fromPath"), onSelect: cmd.pathMakeSelection, disabled: !ctx.hasActivePath },
     { label: "Make work path from selection…", onSelect: cmd.makeWorkPath, disabled: !hasPixelSelection },
     sep,
     { kind: "heading", label: "Tools" },
     ...TOOL_FAMILIES.filter((f) => ["marquee", "lasso", "select"].includes(f.id)).flatMap((f) => f.tools).map((id) => {
       const t = TOOLS.find((x) => x.id === id);
-      return { label: t?.label ?? id, shortcut: t?.shortcut, checked: ctx.tool === id, onSelect: () => cmd.setTool(id) };
+      return { label: t?.label ?? id, shortcut: toolShortcut(id), checked: ctx.tool === id, onSelect: () => cmd.setTool(id) };
     }),
   ];
 };
@@ -917,7 +935,7 @@ export const toolbarStripMenu = (ctx: MenuContext): MenuEntry[] => [
   ...toolbarSideItems(ctx),
   sep,
   { label: "Hide tools", onSelect: () => ctx.cmd.toggleBar("showToolbar") },
-  { label: "Distraction-free mode", shortcut: "F", onSelect: ctx.cmd.toggleFocus },
+  { label: "Distraction-free mode", shortcut: sc("view.focus"), onSelect: ctx.cmd.toggleFocus },
 ];
 
 /** Right-click on the options bar's background. */
@@ -954,12 +972,12 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         },
         sep,
         { label: "Open project…", onSelect: cmd.openProject },
-        { label: "Save project…", shortcut: `${MOD}S`, onSelect: cmd.saveProject },
+        { label: "Save project…", shortcut: sc("file.save"), onSelect: cmd.saveProject },
         { label: "Autosave & recovery…", onSelect: cmd.autosave },
         sep,
         { label: "Place Embedded…", onSelect: cmd.placeEmbedded },
-        { label: "Import…", shortcut: `${MOD}O`, onSelect: cmd.importFile },
-        { label: "Export image or PDF…", shortcut: `${MOD}${SHIFT}E`, onSelect: cmd.exportImage },
+        { label: "Import…", shortcut: sc("file.import"), onSelect: cmd.importFile },
+        { label: "Export image or PDF…", shortcut: sc("file.export"), onSelect: cmd.exportImage },
         { label: "Export this design…", onSelect: cmd.exportActive },
         { label: "Export all designs…", onSelect: cmd.exportAll },
         sep,
@@ -967,24 +985,26 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Delete design…", onSelect: cmd.deleteDesign, disabled: ctx.designs.length <= 1, danger: true },
         sep,
         { label: "Labels from CSV…", onSelect: cmd.dataMerge },
-        { label: "Print…", shortcut: `${MOD}P`, onSelect: cmd.print },
+        { label: "Print…", shortcut: sc("file.print"), onSelect: cmd.print },
       ],
     },
     {
       label: "Edit",
       items: [
-        { label: ctx.canUndo && ctx.undoLabel ? `Undo ${ctx.undoLabel}` : "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },
-        { label: ctx.canRedo && ctx.redoLabel ? `Redo ${ctx.redoLabel}` : "Redo", shortcut: `${MOD}${SHIFT}Z`, onSelect: cmd.redo, disabled: !ctx.canRedo },
+        { label: ctx.canUndo && ctx.undoLabel ? `Undo ${ctx.undoLabel}` : "Undo", shortcut: sc("edit.undo"), onSelect: cmd.undo, disabled: !ctx.canUndo },
+        { label: ctx.canRedo && ctx.redoLabel ? `Redo ${ctx.redoLabel}` : "Redo", shortcut: sc("edit.redo"), onSelect: cmd.redo, disabled: !ctx.canRedo },
         sep,
-        { label: "Duplicate", shortcut: `${MOD}D`, onSelect: cmd.duplicate, disabled: nothing },
-        { label: "Delete", shortcut: "Del", onSelect: cmd.deleteSelection, disabled: nothing },
+        { label: "Duplicate", shortcut: sc("edit.duplicate"), onSelect: cmd.duplicate, disabled: nothing },
+        { label: "Delete", shortcut: sc("edit.delete"), onSelect: cmd.deleteSelection, disabled: nothing },
         sep,
-        { label: "Select all layers", shortcut: `${MOD}A`, onSelect: cmd.selectAll },
+        { label: "Select all layers", shortcut: sc("edit.selectAllLayers"), onSelect: cmd.selectAll },
         { label: "Deselect", shortcut: "Esc", onSelect: cmd.deselect, disabled: nothing },
+        sep,
+        { label: "Find and replace…", shortcut: sc("edit.findReplace"), onSelect: cmd.findReplace },
         sep,
         {
           label: "Free Transform",
-          shortcut: `${MOD}T`,
+          shortcut: sc("edit.transform"),
           onSelect: () => cmd.transform("free"),
           disabled: nothing && !ctx.transform,
           checked: ctx.transform ? ctx.transform.mode === "free" : undefined,
@@ -994,9 +1014,9 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         { label: "Puppet Warp", onSelect: () => cmd.filter("puppetWarp"), disabled: ctx.selectedCount !== 1 || ctx.groupSelected },
         { label: "Perspective Warp", onSelect: () => cmd.filter("perspectiveWarp"), disabled: ctx.selectedCount !== 1 || ctx.groupSelected },
         sep,
-        { label: "Fill…", shortcut: `${SHIFT}F5`, onSelect: () => cmd.fill() },
-        { label: "Fill with foreground colour", shortcut: `${isMac ? "⌥" : "Alt+"}⌫`, onSelect: () => cmd.quickFill("foreground") },
-        { label: "Fill with background colour", shortcut: `${MOD}⌫`, onSelect: () => cmd.quickFill("background") },
+        { label: "Fill…", shortcut: sc("edit.fill"), onSelect: () => cmd.fill() },
+        { label: "Fill with foreground colour", shortcut: sc("edit.fillForeground"), onSelect: () => cmd.quickFill("foreground") },
+        { label: "Fill with background colour", shortcut: sc("edit.fillBackground"), onSelect: () => cmd.quickFill("background") },
         { label: "Content-Aware Fill…", onSelect: () => cmd.fill("content-aware"), disabled: !ctx.hasPixelSelection },
         { label: "Define Pattern…", onSelect: cmd.definePattern },
         sep,
@@ -1016,6 +1036,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
         sep,
         { label: "Clear undo history", onSelect: cmd.clearHistory, disabled: !ctx.canUndo && !ctx.canRedo },
         { label: "Memory & scratch disks…", onSelect: () => cmd.memory("usage") },
+        { label: "Preset library…", onSelect: cmd.presetLibrary },
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
       ],
     },
@@ -1027,23 +1048,24 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           kind: "submenu",
           label: "New layer",
           items: [
-            { label: "Text", shortcut: "T", onSelect: () => cmd.addLayer("text") },
-            { label: "Serial number", shortcut: "N", onSelect: () => cmd.addLayer("number") },
-            { label: "Shape", shortcut: "U", onSelect: () => cmd.addLayer("shape") },
+            { label: "Text", shortcut: toolShortcut("text"), onSelect: () => cmd.addLayer("text") },
+            { label: "Serial number", shortcut: toolShortcut("number"), onSelect: () => cmd.addLayer("number") },
+            { label: "Shape", shortcut: toolShortcut("shape"), onSelect: () => cmd.addLayer("shape") },
             { label: "Pixel layer", onSelect: cmd.newPixelLayer },
             { label: "Image (Place Embedded…)", onSelect: cmd.placeEmbedded },
             sep,
-            { label: "Layer via copy", shortcut: `${MOD}J`, onSelect: cmd.layerViaCopy, disabled: !ctx.hasPixelSelection },
+            { label: "Layer via copy", shortcut: sc("layer.viaCopy"), onSelect: cmd.layerViaCopy, disabled: !ctx.hasPixelSelection },
           ],
         },
         { kind: "submenu", label: "New fill layer", items: fillLayerItems(cmd) },
         { kind: "submenu", label: "New adjustment layer", items: adjustmentLayerItems(cmd) },
         { kind: "submenu", label: "Layer mask", items: maskItems(ctx), disabled: selectedCount !== 1 },
         { kind: "submenu", label: "Vector mask", items: vectorMaskItems(ctx), disabled: selectedCount !== 1 },
-        { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group, disabled: nothing },
-        { label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
+        { label: "Group layers", shortcut: sc("layer.group"), onSelect: cmd.group, disabled: nothing },
+        { label: "Ungroup", shortcut: sc("layer.ungroup"), onSelect: cmd.ungroup, disabled: !ctx.groupSelected },
         sep,
         { kind: "submenu", label: "Smart Objects", items: smartObjectItems(ctx) },
+        { kind: "submenu", label: "Linked layers", items: linkedItems(ctx) },
         { kind: "submenu", label: "Rasterize", items: rasterizeItems(ctx), disabled: selectedCount !== 1 },
         sep,
         ...effectItems(ctx),
@@ -1069,10 +1091,10 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
     {
       label: "View",
       items: [
-        { label: "Zoom in", shortcut: "+", onSelect: cmd.zoomIn },
-        { label: "Zoom out", shortcut: "−", onSelect: cmd.zoomOut },
-        { label: "Fit on screen", shortcut: `${MOD}0`, checked: ctx.zoomIsFit, onSelect: cmd.fit },
-        { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
+        { label: "Zoom in", shortcut: sc("view.zoomIn"), onSelect: cmd.zoomIn },
+        { label: "Zoom out", shortcut: sc("view.zoomOut"), onSelect: cmd.zoomOut },
+        { label: "Fit on screen", shortcut: sc("view.fit"), checked: ctx.zoomIsFit, onSelect: cmd.fit },
+        { label: "Actual size", shortcut: sc("view.actualSize"), onSelect: cmd.actualSize },
         {
           kind: "submenu",
           label: "Zoom to",
@@ -1088,7 +1110,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           onSelect: () => cmd.togglePanel("navigator"),
         },
         sep,
-        { label: "Grid", shortcut: `${MOD}'`, checked: ctx.showGrid, onSelect: cmd.toggleGrid },
+        { label: "Grid", shortcut: sc("view.grid"), checked: ctx.showGrid, onSelect: cmd.toggleGrid },
         { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
         sep,
         ...guideToggleItems(ctx),
@@ -1102,7 +1124,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           ],
         },
         sep,
-        { label: "Distraction-free mode", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
+        { label: "Distraction-free mode", shortcut: sc("view.focus"), checked: ws.focusMode, onSelect: cmd.toggleFocus },
       ],
     },
     {
@@ -1131,7 +1153,7 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
           checked: ws.autoCompact,
           onSelect: cmd.toggleAutoCompact,
         },
-        { label: "Distraction-free mode", shortcut: "F", checked: ws.focusMode, onSelect: cmd.toggleFocus },
+        { label: "Distraction-free mode", shortcut: sc("view.focus"), checked: ws.focusMode, onSelect: cmd.toggleFocus },
         sep,
         // Resetting the panels is Workspace ▸ Reset “…” (above); the full reset, appearance and all, is in this dialog.
         { label: "Appearance & workspace…", onSelect: cmd.appearance },
@@ -1140,13 +1162,13 @@ export const buildMenuBar = (ctx: MenuContext): MenuDef[] => {
     {
       label: "Help",
       items: [
-        { label: "Keyboard shortcuts", shortcut: "?", onSelect: cmd.shortcuts },
+        { label: "Keyboard shortcuts", shortcut: sc("help.shortcuts"), onSelect: cmd.shortcuts },
         { label: "Reduce memory use…", onSelect: () => cmd.memory("tips") },
         sep,
         { kind: "heading", label: "Tools" },
         ...TOOLS.map((t) => ({
           label: `${t.label} tool`,
-          shortcut: t.shortcut,
+          shortcut: toolShortcut(t.id),
           checked: ctx.tool === t.id,
           onSelect: () => cmd.setTool(t.id),
         })),
@@ -1254,12 +1276,12 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
           },
         ]
       : []),
-    { label: "Duplicate", shortcut: `${MOD}D`, onSelect: cmd.duplicate },
-    { label: "Delete", shortcut: "Del", onSelect: cmd.deleteSelection, danger: true },
+    { label: "Duplicate", shortcut: sc("edit.duplicate"), onSelect: cmd.duplicate },
+    { label: "Delete", shortcut: sc("edit.delete"), onSelect: cmd.deleteSelection, danger: true },
     ...(!multi ? [{ label: visibleLabel, onSelect: cmd.toggleVisible }] : []),
     { kind: "submenu", label: "Colour", items: colorTagItems(ctx) },
     sep,
-    { label: "Free Transform", shortcut: `${MOD}T`, onSelect: () => cmd.transform("free") },
+    { label: "Free Transform", shortcut: sc("edit.transform"), onSelect: () => cmd.transform("free") },
     { kind: "submenu", label: "Transform", items: transformItems(ctx) },
     ...(!multi && !groupSelected
       ? [
@@ -1268,15 +1290,34 @@ export const buildLayerMenu = (ctx: MenuContext): MenuEntry[] => {
         ]
       : []),
     sep,
-    { label: "Group layers", shortcut: `${MOD}G`, onSelect: cmd.group },
-    ...(groupSelected ? [{ label: "Ungroup", shortcut: `${MOD}${SHIFT}G`, onSelect: cmd.ungroup }] : []),
+    { label: "Group layers", shortcut: sc("layer.group"), onSelect: cmd.group },
+    ...(groupSelected ? [{ label: "Ungroup", shortcut: sc("layer.ungroup"), onSelect: cmd.ungroup }] : []),
     ...(selected?.type === "smart" && !multi ? [] : [{ label: "Convert to Smart Object", onSelect: cmd.convertToSmartObject }]),
+    { kind: "submenu" as const, label: "Linked layers", items: linkedItems(ctx) },
     sep,
     { kind: "submenu", label: "Arrange", items: arrangeItems(ctx, false) },
     ...(multi
       ? [{ kind: "submenu" as const, label: "Align selection", items: alignItems(ctx, false, false) }]
       : []),
     { kind: "submenu", label: "Align to label", items: alignItems(ctx, true, false) },
+  ];
+};
+
+/** Layer ▸ Linked layers: the same layer on several designs, kept in step. */
+const linkedItems = (ctx: MenuContext): MenuEntry[] => {
+  const { cmd, link } = ctx;
+  const none = ctx.selectedCount === 0;
+  const can = !!link?.otherDesigns;
+  return [
+    { label: "Link with the same layer on other designs", onSelect: () => cmd.linkMatching(false), disabled: none || !can },
+    { label: "Link every layer with its match on other designs", onSelect: () => cmd.linkMatching(true), disabled: !can },
+    { label: "Unlink", onSelect: cmd.unlinkLayers, disabled: !link?.selectedLinked },
+    sep,
+    { label: "Next linked layer", shortcut: sc("layer.nextLinked"), onSelect: () => cmd.stepLinked(1), disabled: !link?.selectedLinked },
+    { label: "Previous linked layer", shortcut: sc("layer.prevLinked"), onSelect: () => cmd.stepLinked(-1), disabled: !link?.selectedLinked },
+    sep,
+    { label: "Sync edits to linked layers", checked: !!link?.sync, onSelect: () => cmd.setLinkSync({ sync: !link?.sync }) },
+    { label: "Sync position and size too", checked: !!link?.geometry, onSelect: () => cmd.setLinkSync({ geometry: !link?.geometry }), disabled: !link?.sync },
   ];
 };
 
@@ -1325,14 +1366,14 @@ export const buildCanvasMenu = (ctx: MenuContext): MenuEntry[] => {
     },
     { kind: "submenu", label: "New fill or adjustment layer", items: fillOrAdjustmentItems(cmd) },
     sep,
-    { label: "Select all layers", shortcut: `${MOD}A`, onSelect: cmd.selectAll },
-    { label: "Undo", shortcut: `${MOD}Z`, onSelect: cmd.undo, disabled: !ctx.canUndo },
+    { label: "Select all layers", shortcut: sc("edit.selectAllLayers"), onSelect: cmd.selectAll },
+    { label: "Undo", shortcut: sc("edit.undo"), onSelect: cmd.undo, disabled: !ctx.canUndo },
     sep,
-    { label: "Fit on screen", shortcut: `${MOD}0`, onSelect: cmd.fit },
-    { label: "Actual size", shortcut: `${MOD}1`, onSelect: cmd.actualSize },
-    { label: "Grid", shortcut: "G", checked: ctx.showGrid, onSelect: cmd.toggleGrid },
+    { label: "Fit on screen", shortcut: sc("view.fit"), onSelect: cmd.fit },
+    { label: "Actual size", shortcut: sc("view.actualSize"), onSelect: cmd.actualSize },
+    { label: "Grid", shortcut: sc("view.grid"), checked: ctx.showGrid, onSelect: cmd.toggleGrid },
     { label: "Snap to grid", checked: ctx.snap, onSelect: cmd.toggleSnap },
-    { label: "Rulers", shortcut: `${MOD}R`, checked: ctx.workspace.guides.showRulers, onSelect: cmd.toggleRulers },
+    { label: "Rulers", shortcut: sc("view.rulers"), checked: ctx.workspace.guides.showRulers, onSelect: cmd.toggleRulers },
     { kind: "submenu", label: "Guides", items: [...guideToggleItems(ctx).slice(1), sep, ...guideItems(ctx)] },
     sep,
     { label: "Label properties…", onSelect: () => cmd.properties("document") },
@@ -1346,17 +1387,20 @@ export const buildToolMenu = (ctx: MenuContext, tool: ToolId, resetDefaults: () 
   const family = TOOL_FAMILIES.find((f) => f.tools.includes(tool));
   if (family) {
     return [
-      { kind: "heading", label: `${family.label} · Shift+${def?.shortcut ?? ""} cycles` },
+      {
+        kind: "heading",
+        label: sc(`toolCycle.${family.id}`) ? `${family.label} · ${sc(`toolCycle.${family.id}`)} cycles` : family.label,
+      },
       ...family.tools.map((id) => {
         const t = TOOLS.find((x) => x.id === id);
-        return { label: t?.label ?? id, shortcut: t?.shortcut, checked: ctx.tool === id, onSelect: () => ctx.cmd.setTool(id) };
+        return { label: t?.label ?? id, shortcut: toolShortcut(id), checked: ctx.tool === id, onSelect: () => ctx.cmd.setTool(id) };
       }),
       sep,
       { label: "Show tool options bar", checked: ctx.workspace.showOptionsBar, onSelect: () => ctx.cmd.toggleBar("showOptionsBar") },
     ];
   }
   return [
-    { kind: "heading", label: `${def?.label ?? ""} tool · ${def?.shortcut ?? ""}` },
+    { kind: "heading", label: toolShortcut(tool) ? `${def?.label ?? ""} tool · ${toolShortcut(tool)}` : `${def?.label ?? ""} tool` },
     { label: "Use this tool", onSelect: () => ctx.cmd.setTool(tool), checked: ctx.tool === tool },
     ...(hasDefaults ? [{ label: "Reset tool defaults", onSelect: resetDefaults }] : []),
     sep,

@@ -393,6 +393,8 @@ export const duplicateItems = (
     const copy = { ...e, id: makeId(), x: e.x + offset, y: e.y + offset, name: name ?? e.name } as LabelElement;
     if (groupId) copy.groupId = groupId;
     else delete copy.groupId;
+    // A copy stands alone: a link is between the same layer on different designs.
+    delete copy.linkId;
     return copy;
   };
 

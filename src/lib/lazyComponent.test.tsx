@@ -53,6 +53,20 @@ describe("components that load on demand", () => {
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 
+  it("keeps what was typed into it when it is re-rendered after its code arrives", async () => {
+    // A dialog opened before its code had loaded must not be rebuilt — and emptied — by the next render.
+    let finish!: () => void;
+    const Field = ({ label }: { label: string }) => <input aria-label={label} defaultValue="" />;
+    const Lazy = lazyComponent(() => new Promise<typeof Field>((resolve) => (finish = () => resolve(Field))));
+    const { rerender } = render(<Lazy label="Find" />);
+    await act(async () => finish());
+    const field = (await screen.findByLabelText("Find")) as HTMLInputElement;
+    field.value = "farm";
+    rerender(<Lazy label="Find" />);
+    expect(screen.getByLabelText("Find")).toBe(field);
+    expect((screen.getByLabelText("Find") as HTMLInputElement).value).toBe("farm");
+  });
+
   it("renders nothing by default while loading", () => {
     const { load } = controlled();
     const Lazy = lazyComponent(load);

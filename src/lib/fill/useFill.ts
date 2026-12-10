@@ -4,6 +4,7 @@
  * paints on, which area it covers and what it is made of, so all of them
  * behave alike and share their settings.
  */
+import type { ActionCommand } from "../actions/model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LabelDesign, RasterElement, VectorPath } from "../../types";
 import { DEFAULT_PATTERN } from "../gradients";
@@ -55,6 +56,8 @@ export interface FillDeps {
   notify: (tone: "info" | "error", message: string) => void;
   /** The AI server's prompt-free removal of the selection; null when it isn't available. */
   aiRemove: (() => void) | null;
+  /** Run an edit that is a recordable command (see lib/actions). Optional: without it, nothing is recorded. */
+  asCommand?: <T>(cmd: ActionCommand, fn: () => T) => T;
 }
 
 /** Where a fill goes: the whole target or selection, or a path's area. */
@@ -254,7 +257,11 @@ export const useFill = (deps: FillDeps) => {
         }
         if (!fill) return false;
         const src = applyFill({ target, base, cov, fill, settings: s });
-        d.commitPaint(target, src, s.contents === "content-aware" ? "Content-Aware Fill" : label);
+        const commit = () => d.commitPaint(target, src, s.contents === "content-aware" ? "Content-Aware Fill" : label);
+        // Recorded with the colour it used, so an action fills the same colour whatever the toolbar's are then.
+        const recorded: FillSettings = solid && (s.contents === "foreground" || s.contents === "background") ? { ...s, contents: "color", color: solid } : s;
+        if (d.asCommand && area.kind === "selection") d.asCommand({ type: "fill", settings: recorded }, commit);
+        else commit();
         return true;
       } catch (e) {
         if (isCancelled(e)) d.notify("info", "Content-Aware Fill cancelled.");

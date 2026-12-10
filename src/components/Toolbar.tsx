@@ -3,6 +3,7 @@ import type { ToolId } from "../lib/tools";
 import { familyOf, TOOLS } from "../lib/tools";
 import { SHAPE_ICONS, shapeDef } from "../lib/shapes";
 import { Icon } from "./icons";
+import { ariaShortcuts, shortcutLabel, toolActionId, toolShortcut, useKeymap } from "../lib/shortcuts";
 import type { IconName } from "./icons";
 
 const TOOL_ICONS: Record<ToolId, IconName> = {
@@ -83,7 +84,10 @@ const Toolbar = ({
   side?: "left" | "right";
   /** Right-click on the strip's background (not on a tool): where it docks. */
   onStripMenu?: (event: React.MouseEvent) => void;
-}) => (
+}) => {
+  // Tooltips and key badges follow the user's shortcuts.
+  const keymap = useKeymap();
+  return (
   <nav
     aria-label="Tools"
     data-toolbar-side={side}
@@ -114,15 +118,21 @@ const Toolbar = ({
             <button
               key={slot}
               type="button"
-              title={
-                isShape
-                  ? `${label} tool (U) · right-click or Shift+U for more shapes`
-                  : family
-                    ? `${def.label} tool (${def.shortcut}) · right-click or Shift+${def.shortcut} for the other ${family.label.toLowerCase()}`
-                    : `${def.label} tool (${def.shortcut})`
-              }
+              title={(() => {
+                const key = toolShortcut(id, keymap);
+                const own = key ? ` (${key})` : "";
+                if (isShape) {
+                  const next = shortcutLabel("tool.nextShape", keymap);
+                  return `${label} tool${own} · right-click${next ? ` or ${next}` : ""} for more shapes`;
+                }
+                if (family) {
+                  const cycle = shortcutLabel(`toolCycle.${family.id}`, keymap);
+                  return `${def.label} tool${own} · right-click${cycle ? ` or ${cycle}` : ""} for the other ${family.label.toLowerCase()}`;
+                }
+                return `${def.label} tool${own}`;
+              })()}
               aria-label={isShape ? "Shape tool" : `${def.label} tool`}
-              aria-keyshortcuts={def.shortcut}
+              aria-keyshortcuts={ariaShortcuts(toolActionId(id), keymap)}
               aria-pressed={active}
               onClick={() => onSelect(id)}
               onContextMenu={(e) => {
@@ -150,7 +160,7 @@ const Toolbar = ({
                   active ? "text-[var(--accent-text)] opacity-80" : "text-[var(--text-faint)]"
                 }`}
               >
-                {def.shortcut}
+                {toolShortcut(id, keymap)}
               </span>
             </button>
           );
@@ -210,6 +220,7 @@ const Toolbar = ({
       </div>
     </div>
   </nav>
-);
+  );
+};
 
 export default Toolbar;

@@ -124,6 +124,12 @@ export interface ElementBase {
    * means none.
    */
   vectorMask?: VectorMask;
+  /**
+   * Linked layers: layers that share a link id — the same layer repeated on
+   * other designs — can take each other's edits (see lib/linkedLayers.ts).
+   * Optional: unset means the layer stands alone.
+   */
+  linkId?: string;
 }
 
 /* -------------------------------------------------------------------------

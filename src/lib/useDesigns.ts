@@ -58,6 +58,10 @@ import {
   pruneSources,
 } from "./smartObjects";
 import type { Guide, SmartObjectSource } from "../types";
+import { getLinkPrefs, syncLinkedLayers } from "./linkedLayers";
+import { Recorder } from "./actions/recorder";
+import type { RecItem } from "./actions/recorder";
+import type { ActionCommand } from "./actions/model";
 
 const initialState = (): AppState => {
   const restored = loadState();
@@ -104,6 +108,12 @@ export type ArrangeTo = "front" | "back";
 const patched = <T extends object>(obj: T, patch: Partial<T>): T => {
   for (const k of Object.keys(patch) as (keyof T)[]) if (obj[k] !== patch[k]) return { ...obj, ...patch };
   return obj;
+};
+
+/** What an edit changed on linked layers, carried to the rest of each link — when syncing is switched on. */
+const carryLinked = (before: LabelDesign[], after: LabelDesign[], activeId: string | null | undefined, exclude?: ReadonlySet<string>) => {
+  const prefs = getLinkPrefs();
+  return prefs.sync ? syncLinkedLayers(before, after, { geometry: prefs.geometry, activeId, exclude }) : after;
 };
 
 /** Same fields, same values — arrays count as the same when every item is. */
@@ -185,7 +195,21 @@ export const useDesigns = (scratch?: ScratchStore) => {
   /** The state the editor opened with: while it is still showing, nothing has been done. */
   const opened = useRef(state);
   /** Ordered: the last id is the primary selection the properties show. */
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIdsState] = useState<string[]>([]);
+  /** The layer selection as it is now, ahead of the render: what a recorded step started from. */
+  const selRef = useRef<string[]>([]);
+  const setSelectedIds = useCallback((next: string[] | ((ids: string[]) => string[])) => {
+    const value = typeof next === "function" ? next(selRef.current) : next;
+    selRef.current = value;
+    setSelectedIdsState(value);
+  }, []);
+
+  // ---- recording actions ---------------------------------------------------
+  const recorderRef = useRef<Recorder | null>(null);
+  if (!recorderRef.current) recorderRef.current = new Recorder();
+  const recorder = recorderRef.current;
+  const [recordVersion, setRecordVersion] = useState(0);
+  const recordChanged = useCallback(() => setRecordVersion(recorder.version), [recorder]);
   const saveTimer = useRef<number | undefined>(undefined);
 
   useEffect(installGestureTracking, []);
@@ -217,16 +241,23 @@ export const useDesigns = (scratch?: ScratchStore) => {
         timeline.amend(doc);
         return;
       }
+      const label = edit.label ?? labelForKey(edit.key);
       timeline.record(doc, {
         key: edit.key,
-        label: edit.label ?? labelForKey(edit.key),
+        label,
         ...currentGesture(),
         at: Date.now(),
         designId: app.activeId,
       });
+      if (recorder.active) {
+        // The label the step ends up with: a batch names its step itself.
+        const entry = timeline.entries[timeline.cursor];
+        recorder.onRecord(entry.id, { designs: prev.app.designs, selections: prev.selections }, doc, entry.label || label, app.activeId, selRef.current);
+        recordChanged();
+      }
       bump();
     },
-    [timeline, bump]
+    [timeline, bump, recorder, recordChanged]
   );
 
   /** Change the app state (not as an undo step: callers that are edits use `edit`). */
@@ -250,6 +281,42 @@ export const useDesigns = (scratch?: ScratchStore) => {
     },
     [timeline, bump]
   );
+
+  /**
+   * Group everything until the returned function is called into one undo
+   * step called `label` — an action playing, whose steps wait for filters to
+   * render in between.
+   */
+  const beginGroup = useCallback(
+    (label: string) => {
+      const close = timeline.open(label);
+      return () => {
+        close();
+        bump();
+      };
+    },
+    [timeline, bump]
+  );
+
+  /** Start recording an action: from now on, edits and layer choices are kept. */
+  const startRecording = useCallback(() => {
+    recorder.start();
+    recordChanged();
+  }, [recorder, recordChanged]);
+
+  /** Stop recording, and hand over what was recorded. */
+  const stopRecording = useCallback((): RecItem[] => {
+    const items = recorder.stop();
+    recordChanged();
+    return items;
+  }, [recorder, recordChanged]);
+
+  /** Run `fn`, an edit that is the command `cmd`: while recording, its step replays as that command. */
+  const asCommand = useCallback(<T,>(cmd: ActionCommand, fn: () => T): T => {
+    const out = recorder.asCommand(cmd, fn);
+    if (recorder.active) recordChanged();
+    return out;
+  }, [recorder, recordChanged]);
 
   /** The newest step, to `extend` later (see Timeline.extend). */
   const mark = useCallback(() => timeline.mark(), [timeline]);
@@ -281,6 +348,10 @@ export const useDesigns = (scratch?: ScratchStore) => {
       const snapshot = entry.state;
       const apply = (restoredDesigns: LabelDesign[]) => {
         timeline.moveTo(index);
+        if (recorder.active) {
+          recorder.onRestore(entry.id);
+          recordChanged();
+        }
         const now = live.current;
         const designs = reconcileTabs(restoredDesigns, now.app.designs);
         const has = (id: string | null | undefined) => !!id && designs.some((d) => d.id === id);
@@ -330,7 +401,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
         }
       );
     },
-    [timeline, bump]
+    [timeline, bump, recorder, recordChanged, setSelectedIds]
   );
 
   const undo = useCallback(() => restoreTo(timeline.cursor - 1), [restoreTo, timeline]);
@@ -417,7 +488,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([]);
       return app;
     },
-    [commit, timeline, bump]
+    [commit, timeline, bump, setSelectedIds]
   );
 
   /** Nothing has been changed since the editor opened (or since a project was loaded over it at start-up). */
@@ -511,13 +582,34 @@ export const useDesigns = (scratch?: ScratchStore) => {
     return activeDesign?.elements.filter((e) => ids.has(e.id)) ?? [];
   }, [activeDesign, liveSelectedIds, layerState]);
 
+  /**
+   * A selection the user made (a click, a marquee, Select All layers). While
+   * recording it is a step: what an action works on depends on it.
+   */
+  const userSelect = useCallback(
+    (next: string[] | ((ids: string[]) => string[]), all = false) => {
+      const before = selRef.current;
+      setSelectedIds(next);
+      const after = selRef.current;
+      if (!recorder.active || (after.length === before.length && after.every((id, i) => id === before[i]))) return;
+      const { designs, activeId } = live.current.app;
+      const design = designs.find((d) => d.id === activeId) ?? designs[0];
+      if (!design) return;
+      const layers = after.map((id) => design.elements.find((e) => e.id === id)?.name).filter((n): n is string => n !== undefined);
+      const groupNames = after.map((id) => design.groups?.find((g) => g.id === id)?.name).filter((n): n is string => n !== undefined);
+      recorder.onSelect({ kind: "select", designId: design.id, all, layers: all ? [] : layers, groups: all ? [] : groupNames });
+      recordChanged();
+    },
+    [setSelectedIds, recorder, recordChanged]
+  );
+
   const setSelectedId = useCallback(
-    (id: string | null) => setSelectedIds(id ? [id] : []),
-    []
+    (id: string | null) => userSelect(id ? [id] : []),
+    [userSelect]
   );
 
   const selectElement = useCallback((id: string, mode: SelectMode = "replace") => {
-    setSelectedIds((ids) => {
+    userSelect((ids) => {
       if (mode === "replace") return [id];
       if (ids.includes(id)) {
         // Re-clicking with a modifier makes a layer primary (add) or drops it (toggle).
@@ -526,13 +618,13 @@ export const useDesigns = (scratch?: ScratchStore) => {
       }
       return [...ids, id];
     });
-  }, []);
+  }, [userSelect]);
 
-  const setSelection = useCallback((ids: string[]) => setSelectedIds(ids), []);
+  const setSelection = useCallback((ids: string[]) => userSelect(ids), [userSelect]);
 
   const selectAll = useCallback(
-    () => setSelectedIds(activeDesign?.elements.map((e) => e.id) ?? []),
-    [activeDesign]
+    () => userSelect(activeDesign?.elements.map((e) => e.id) ?? [], true),
+    [activeDesign, userSelect]
   );
 
   /**
@@ -561,9 +653,46 @@ export const useDesigns = (scratch?: ScratchStore) => {
       const active = designs.find((d) => d.id === targetId);
       // Editing a smart object's contents: the change reaches the document
       // (and every instance) at once, in the same undo step.
-      const next = { ...prev, designs: active?.smartContentOf ? propagateContentEdits(designs, active.id) : designs };
+      const edited = active?.smartContentOf ? propagateContentEdits(designs, active.id) : designs;
+      // An edit to a linked layer reaches the same layer on the other designs, in the same undo step.
+      const next = { ...prev, designs: key === null ? edited : carryLinked(prev.designs, edited, targetId) };
       // A null key: a change that isn't an edit (a group folded open), so no undo step.
       commit(next, live.current.selections, key === null ? undefined : { key, label });
+    },
+    [commit]
+  );
+
+  /**
+   * Apply `updater` to every design at once, as one undo step — Find and
+   * Replace across designs, linking layers. It returns a design unchanged
+   * where it has nothing to do. `localIds` are layers whose changes stay
+   * where they are instead of reaching their linked layers; `sync: false`
+   * carries nothing at all. False when nothing changed.
+   */
+  const editDesigns = useCallback(
+    (
+      updater: (design: LabelDesign) => LabelDesign,
+      key: string,
+      label?: string,
+      opts: { localIds?: ReadonlySet<string>; sync?: boolean } = {}
+    ): boolean => {
+      const prev = live.current.app;
+      const at = Date.now();
+      const touched: string[] = [];
+      let designs = prev.designs.map((d) => {
+        const next = updater(d);
+        if (next === d || sameDesign(d, next)) return d;
+        touched.push(d.id);
+        return { ...fitPointText(d, next), updatedAt: at };
+      });
+      if (touched.length === 0) return false;
+      // Smart object contents open in a tab flow back into their document, as any edit there does.
+      for (const id of touched) {
+        if (designs.find((d) => d.id === id)?.smartContentOf) designs = propagateContentEdits(designs, id);
+      }
+      if (opts.sync !== false) designs = carryLinked(prev.designs, designs, prev.activeId, opts.localIds);
+      commit({ ...prev, designs }, live.current.selections, { key, label });
+      return true;
     },
     [commit]
   );
@@ -680,7 +809,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([element.id]);
       return element.id;
     },
-    [liveActive, updateLayers, primaryId]
+    [liveActive, updateLayers, primaryId, setSelectedIds]
   );
 
   /** Delete layers and groups (a group goes with everything in it). */
@@ -690,7 +819,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       updateLayers((layers) => deleteItems(layers, ids), `delete:${ids.join()}:${Date.now()}`);
       setSelectedIds((current) => current.filter((id) => !ids.includes(id)));
     },
-    [updateLayers]
+    [updateLayers, setSelectedIds]
   );
 
   const deleteElement = useCallback((id: string) => deleteElements([id]), [deleteElements]);
@@ -711,7 +840,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       updateLayers(() => ({ elements: preview.elements, groups: preview.groups }), `duplicate:${Date.now()}`);
       setSelectedIds(preview.copies);
     },
-    [updateLayers, liveLayers]
+    [updateLayers, liveLayers, setSelectedIds]
   );
 
   const duplicateElement = useCallback(
@@ -729,7 +858,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([group.id]);
       return group.id;
     },
-    [updateLayers, liveLayers]
+    [updateLayers, liveLayers, setSelectedIds]
   );
 
   /** Dissolve groups (Ctrl+Shift+G); their contents stay selected. */
@@ -748,7 +877,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       );
       setSelectedIds(children);
     },
-    [updateLayers, liveLayers]
+    [updateLayers, liveLayers, setSelectedIds]
   );
 
   const patchGroup = useCallback(
@@ -828,7 +957,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([preview.id]);
       return preview.id;
     },
-    [liveActive, updateActive]
+    [liveActive, updateActive, setSelectedIds]
   );
 
   /**
@@ -857,7 +986,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([copyId]);
       return copyId;
     },
-    [liveActive, updateActive]
+    [liveActive, updateActive, setSelectedIds]
   );
 
   /** Layer ▸ Smart Objects ▸ Convert to Layers. Returns the group the layers come back in. */
@@ -886,7 +1015,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([next.groupId]);
       return next.groupId;
     },
-    [liveActive, updateActive]
+    [liveActive, updateActive, setSelectedIds]
   );
 
   /**
@@ -974,7 +1103,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([]);
       return contents.id;
     },
-    [liveActive, setApp]
+    [liveActive, setApp, setSelectedIds]
   );
 
   /** Close a contents tab. Its edits are already on the document; this just drops the tab. */
@@ -1003,7 +1132,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       };
     });
     setSelectedIds([]);
-  }, [setApp]);
+  }, [setApp, setSelectedIds]);
 
   /** Move a layer or group one step through the stacking order, within its group. */
   const reorderElement = useCallback(
@@ -1112,7 +1241,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setApp((prev) => (prev.activeId === id ? prev : { ...prev, activeId: id }));
       setSelectedIds([]);
     },
-    [setApp]
+    [setApp, setSelectedIds]
   );
 
   const addDesign = useCallback(
@@ -1126,7 +1255,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       );
       setSelectedIds([]);
     },
-    [setApp]
+    [setApp, setSelectedIds]
   );
 
   const duplicateDesign = useCallback(() => {
@@ -1157,7 +1286,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       }, { key: `delete-design:${id}:${Date.now()}`, label: "Close Document" });
       setSelectedIds([]);
     },
-    [setApp]
+    [setApp, setSelectedIds]
   );
 
   const addFont = useCallback(
@@ -1217,7 +1346,7 @@ export const useDesigns = (scratch?: ScratchStore) => {
       setSelectedIds([]);
       return fresh.length;
     },
-    [setApp]
+    [setApp, setSelectedIds]
   );
 
   const exportJson = useCallback(
@@ -1225,6 +1354,9 @@ export const useDesigns = (scratch?: ScratchStore) => {
       exportState(scope === "all" ? state.designs : [activeDesign], state.print),
     [state.designs, state.print, activeDesign]
   );
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const recorded = useMemo(() => [...recorder.items], [recordVersion, recorder]);
 
   return {
     state,
@@ -1256,6 +1388,15 @@ export const useDesigns = (scratch?: ScratchStore) => {
     patchDesign,
     /** Change the active design with a function of its latest state; calls sharing `key` form one undo step. */
     updateDesign: updateActive,
+    editDesigns,
+    beginGroup,
+    startRecording,
+    stopRecording,
+    asCommand,
+    /** Recording an action right now. */
+    recording: recordVersion >= 0 && recorder.active,
+    /** What has been recorded so far; changes identity as it grows. */
+    recorded,
     setGuides,
     patchElement,
     patchElements,

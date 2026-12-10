@@ -155,6 +155,8 @@ interface CanvasProps {
   paths?: CanvasPaths;
   /** The Clone Stamp and Spot Healing Brush. Optional: without it they do nothing. */
   retouch?: CanvasRetouch;
+  /** A layer to mark out — Find and Replace's current match, a linked layer just jumped to. Optional. */
+  highlightId?: string | null;
 }
 
 export interface PaintSession {
@@ -275,7 +277,25 @@ const Canvas = ({
   guides,
   paths,
   retouch,
+  highlightId,
 }: CanvasProps) => {
+  // The marked layer is drawn even when it is hidden, so a match on a switched-off layer can still be found.
+  const highlighted = highlightId ? design.elements.find((e) => e.id === highlightId) ?? null : null;
+  const highlightRef = useRef<SVGPolygonElement>(null);
+  useEffect(() => {
+    const node = highlightRef.current;
+    const viewport = viewportRef.current;
+    if (!node || !viewport) return;
+    // Bring the marked layer into view when it is scrolled out of it.
+    const r = node.getBoundingClientRect();
+    const v = viewport.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return;
+    const margin = 24;
+    if (r.left < v.left + margin) viewport.scrollLeft -= v.left + margin - r.left;
+    else if (r.right > v.right - margin) viewport.scrollLeft += r.right - (v.right - margin);
+    if (r.top < v.top + margin) viewport.scrollTop -= v.top + margin - r.top;
+    else if (r.bottom > v.bottom - margin) viewport.scrollTop += r.bottom - (v.bottom - margin);
+  }, [highlightId, design.id, viewportRef]);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [marquee, setMarquee] = useState<Rect | null>(null);
@@ -1457,6 +1477,29 @@ const Canvas = ({
                     </g>
                   );
                 })}
+              </svg>
+            )}
+
+            {highlighted && (
+              <svg
+                aria-hidden="true"
+                data-find-highlight={highlighted.id}
+                className="find-highlight pointer-events-none absolute left-0 top-0 overflow-visible"
+                width="1"
+                height="1"
+              >
+                {(() => {
+                  const pts = outlineOf(highlighted)
+                    .map((p) => `${px(p.x)},${px(p.y)}`)
+                    .join(" ");
+                  return (
+                    // Keyed by the layer, so the pulse plays again for each one gone to.
+                    <g key={highlighted.id}>
+                      <polygon points={pts} fill="none" stroke="#fff" strokeWidth={6} strokeOpacity={0.9} strokeLinejoin="round" />
+                      <polygon ref={highlightRef} className="find-highlight-ring" points={pts} strokeWidth={3} strokeLinejoin="round" />
+                    </g>
+                  );
+                })()}
               </svg>
             )}
 

@@ -22,4 +22,6 @@ export const HomeSettingsDialog = lazyComponent(() => import("./HomeSettingsDial
 export const AdjustmentEditor = lazyComponent(() => import("./AdjustmentEditor").then((m) => m.default));
 export const DataMergeDialog = lazyComponent(() => import("./DataMergeDialog").then((m) => m.default));
 export const ExportDialog = lazyComponent(() => import("./ExportDialog").then((m) => m.default));
+export const PresetLibraryDialog = lazyComponent(() => import("./PresetLibraryDialog").then((m) => m.default));
+export const FindReplaceDialog = lazyComponent(() => import("./FindReplaceDialog").then((m) => m.default));
 export const AutosaveDialog = lazyComponent(() => import("./AutosaveDialog").then((m) => m.default));

@@ -15,6 +15,8 @@ export interface CameraRawUserPreset {
   patch: CameraRawPresetPatch;
   /** When it was saved (ms since 1970). */
   created: number;
+  /** The preset library group it is filed under, if any. */
+  group?: string;
 }
 
 /** Most presets kept, and the longest name. */
@@ -110,6 +112,7 @@ export const normalizeUserPresets = (v: unknown): CameraRawUserPreset[] => {
       name: cleanName(item.name, `Preset ${out.length + 1}`),
       patch: normalizePresetPatch(item.patch),
       created: typeof item.created === "number" && Number.isFinite(item.created) ? item.created : 0,
+      ...(cleanName(item.group, "").slice(0, 40) ? { group: cleanName(item.group, "").slice(0, 40) } : {}),
     });
     if (out.length >= USER_PRESET_LIMIT) break;
   }
@@ -136,6 +139,7 @@ export const loadUserPresets = (): CameraRawUserPreset[] => {
 };
 
 /** Write the list; false if storage is full or unavailable. */
+export const writeUserPresets = (list: CameraRawUserPreset[]): boolean => write(list);
 const write = (list: CameraRawUserPreset[]): boolean => {
   const store = storage();
   if (!store) return false;

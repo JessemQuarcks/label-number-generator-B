@@ -1,7 +1,7 @@
 import type { LabelDesign } from "../types";
 import type { HomePrefs, HomeSort } from "../lib/home";
 import { DEFAULT_HOME, hideProject, MAX_PREVIEWS_LIMIT, moveProject, orderedProjects, showProject, sizeLabel } from "../lib/home";
-import { Modal } from "./Dialogs";
+import { Modal, ShortcutsSection } from "./Dialogs";
 import { Button, IconButton, NumberInput, SegmentedControl, Toggle } from "./controls";
 import { Icon } from "./icons";
 
@@ -14,11 +14,13 @@ const HomeSettingsDialog = ({
   designs,
   prefs,
   onPrefs,
+  onShortcuts,
   onClose,
 }: {
   designs: LabelDesign[];
   prefs: HomePrefs;
   onPrefs: (next: HomePrefs) => void;
+  onShortcuts: () => void;
   onClose: () => void;
 }) => {
   const ordered = orderedProjects(designs, prefs);
@@ -110,6 +112,8 @@ const HomeSettingsDialog = ({
             </ul>
           </section>
         )}
+
+        <ShortcutsSection onOpen={onShortcuts} />
 
         <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
           <Button

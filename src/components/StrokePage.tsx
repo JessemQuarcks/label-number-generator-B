@@ -328,7 +328,7 @@ const StrokePage = ({ strokes, selected, onChange, onSelect }: StrokePageProps) 
                   return;
                 }
                 setPresets(next);
-                setPresetPick(presetName.trim().slice(0, 60));
+                setPresetPick(next[next.length - 1].name);
                 setNote(`Saved "${presetName.trim()}".`);
                 setPresetName("");
               }}

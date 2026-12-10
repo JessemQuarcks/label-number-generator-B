@@ -157,6 +157,36 @@ export class Timeline<S> {
     }
   }
 
+  /**
+   * Like `batch`, for work that waits in between (playing an action: a
+   * filter renders, then the next step runs). Everything recorded until the
+   * returned function is called is one step called `label`. Calling it again
+   * does nothing. The caller keeps other edits out meanwhile.
+   */
+  open(label: string): () => void {
+    if (this.batchDepth === 0) {
+      this.batchLabel = label;
+      this.batchEntry = null;
+    }
+    this.batchDepth++;
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      this.batchDepth--;
+      if (this.batchDepth === 0) {
+        if (this.batchEntry !== null) this.sealed = true;
+        this.batchLabel = null;
+        this.batchEntry = null;
+      }
+    };
+  }
+
+  /** The id of the entry at the cursor (the base's too). */
+  get currentId(): number {
+    return this.list[this.index].id;
+  }
+
   /** The step at the cursor, for `extend` (null at the base). */
   mark(): number | null {
     return this.index > 0 ? this.list[this.index].id : null;

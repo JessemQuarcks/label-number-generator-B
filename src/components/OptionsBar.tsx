@@ -12,6 +12,8 @@ import type {
 } from "../types";
 import type { ToolId } from "../lib/tools";
 import { toolById } from "../lib/tools";
+import { toolShortcut, useKeymap } from "../lib/shortcuts";
+import { presetsOf, useLibrary } from "../lib/presets/library";
 import type { MoveToolPrefs, OptionsBarOverflow, SelectToolDefaults, ToolDefaults } from "../lib/workspace";
 import { OverflowStrip } from "./OverflowStrip";
 import ZoomField from "./ZoomField";
@@ -204,6 +206,8 @@ const OptionsBar = ({
   onBarMenu,
 }: OptionsBarProps) => {
   const def = toolById(tool);
+  const toolKey = toolShortcut(tool, useKeymap());
+  const savedBrushes = presetsOf(useLibrary(), "brush");
   const [shapeMenu, setShapeMenu] = useState(false);
   const [presetMenu, setPresetMenu] = useState(false);
   const brush = toolDefaults.brush;
@@ -649,7 +653,12 @@ const OptionsBar = ({
                     <MenuList
                       label="Brush presets"
                       onClose={() => setPresetMenu(false)}
-                      items={BRUSH_PRESETS.map((p) => ({ label: p.label, onSelect: () => setBrush(p.settings) }))}
+                      items={[
+                        ...BRUSH_PRESETS.map((p) => ({ label: p.label, onSelect: () => setBrush(p.settings) })),
+                        // The user's own, from the preset library.
+                        ...(savedBrushes.length ? [{ kind: "separator" as const }] : []),
+                        ...savedBrushes.map((p) => ({ label: p.name, onSelect: () => setBrush(p.data) })),
+                      ]}
                     />
                   </div>
                 </>
@@ -926,9 +935,11 @@ const OptionsBar = ({
       <OverflowStrip mode={overflow} label="tool options">
         <span className="flex shrink-0 items-center gap-1.5 pr-1 text-[11px] font-semibold text-[var(--text)]">
           {def.label}
-          <kbd className="rounded-[3px] border border-[var(--border)] px-1 font-sans text-[9.5px] font-medium text-[var(--text-faint)]">
-            {def.shortcut}
-          </kbd>
+          {toolKey && (
+            <kbd className="rounded-[3px] border border-[var(--border)] px-1 font-sans text-[9.5px] font-medium text-[var(--text-faint)]">
+              {toolKey}
+            </kbd>
+          )}
         </span>
         <BarDivider />
         {transform ? <TransformOptions {...transform} /> : content()}

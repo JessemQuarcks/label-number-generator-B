@@ -115,6 +115,10 @@ export type IconName =
   | "history"
   | "character"
   | "navigator"
+  | "play"
+  | "record"
+  | "stop"
+  | "actions"
   | "textLeft"
   | "textCenter"
   | "textRight"
@@ -412,6 +416,15 @@ const PATHS: Record<IconName, ReactNode> = {
   pathSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" fill="currentColor" />,
   directSelect: <path d="M4 2l8.5 7H8.3l2.3 4.6-1.6.8-2.3-4.6L4 12.6z" />,
   character: <path d="M2.5 12.5L6 3.5l3.5 9 M3.8 9.5h4.4 M11.5 3.5v9 M10 3.5h3 M10 12.5h3" />,
+  play: <path d="M5 3.2v9.6L12.6 8z" fill="currentColor" />,
+  record: <circle cx="8" cy="8" r="4.2" fill="currentColor" stroke="none" />,
+  stop: <rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor" stroke="none" />,
+  actions: (
+    <>
+      <path d="M2.5 3.5h6 M2.5 7h6 M2.5 10.5h4" />
+      <path d="M10 8.5v5l4-2.5z" fill="currentColor" />
+    </>
+  ),
   navigator: (
     <>
       <rect x="2" y="3" width="12" height="10" rx="1" />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ActionCommand } from "../actions/model";
 import type { LabelDesign, LabelElement } from "../../types";
 import type { Rect } from "../imageEdit";
 import type { SelectToolDefaults } from "../workspace";
@@ -97,6 +98,8 @@ interface Deps {
   store: Record<string, Selection | null>;
   /** Replace one design's selection, as an undo step called `label`. */
   commit: (designId: string, value: Selection | null, label: string) => void;
+  /** Run an edit that is a recordable command (see lib/actions). Optional: without it, nothing is recorded. */
+  asCommand?: <T>(cmd: ActionCommand, fn: () => T) => T;
 }
 
 /**
@@ -104,10 +107,14 @@ interface Deps {
  * the selection tools' gestures, Select ▸ commands (including the AI ones),
  * loading a layer's pixels or mask, and the Select and Mask session.
  */
-export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, store, commit }: Deps) => {
+export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, store, commit, asCommand }: Deps) => {
   const size: SelectionSize = useMemo(() => selectionSize(design.width, design.height), [design.width, design.height]);
   const commitRef = useRef(commit);
   commitRef.current = commit;
+  const recordRef = useRef(asCommand);
+  recordRef.current = asCommand;
+  /** An edit that is the command `cmd`, for recording actions. */
+  const rec = <T,>(cmd: ActionCommand, fn: () => T): T => (recordRef.current ? recordRef.current(cmd, fn) : fn());
   const previous = useRef<Record<string, Selection | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [refine, setRefine] = useState<RefineSession | null>(null);
@@ -141,15 +148,15 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, 
     [setSelection]
   );
 
-  const deselect = useCallback(() => setSelection(null, "Deselect"), [setSelection]);
+  const deselect = useCallback(() => rec({ type: "deselect" }, () => setSelection(null, "Deselect")), [setSelection]);
   const reselect = useCallback(() => {
     const prev = previous.current[latest.current.design.id];
-    if (prev) setSelection(prev, "Reselect");
+    if (prev) rec({ type: "reselect" }, () => setSelection(prev, "Reselect"));
   }, [setSelection]);
-  const selectAll = useCallback(() => setSelection(fullSelection(latest.current.size), "Select All"), [setSelection]);
+  const selectAll = useCallback(() => rec({ type: "selectAll" }, () => setSelection(fullSelection(latest.current.size), "Select All")), [setSelection]);
   const invert = useCallback(() => {
     const { selection: sel, size: sz } = latest.current;
-    setSelection(sel ? invertSelection(sel) : fullSelection(sz), "Select Inverse");
+    rec({ type: "invertSelection" }, () => setSelection(sel ? invertSelection(sel) : fullSelection(sz), "Select Inverse"));
   }, [setSelection]);
 
   /** Select ▸ Modify, with `amountMm` in label millimetres. */
@@ -172,7 +179,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, 
         smooth: "Smooth Selection",
         border: "Border Selection",
       };
-      setSelection(ops[kind](sel, px), labels[kind]);
+      rec({ type: "modifySelection", modify: kind, amount: amountMm }, () => setSelection(ops[kind](sel, px), labels[kind]));
     },
     [setSelection]
   );
@@ -322,7 +329,10 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, 
           }
           const r = { x: g.rect.x * sz.pxPerMm, y: g.rect.y * sz.pxPerMm, width: g.rect.width * sz.pxPerMm, height: g.rect.height * sz.pxPerMm };
           const shape = g.kind === "rect" ? fillRect(sz, r, p.antiAlias) : fillEllipse(sz, r, p.antiAlias);
-          apply(featherNew(shape), g.mode, g.kind === "rect" ? "Rectangular Marquee" : "Elliptical Marquee");
+          const rect = g.rect;
+          rec({ type: "selectShape", shape: g.kind, rect: { ...rect }, mode: g.mode }, () =>
+            apply(featherNew(shape), g.mode, g.kind === "rect" ? "Rectangular Marquee" : "Elliptical Marquee")
+          );
           return;
         }
         case "lasso": {
@@ -331,7 +341,7 @@ export const useSelection = ({ design, layer, prefs, ai, previewNumber, notify, 
             if (g.mode === "new") deselect();
             return;
           }
-          apply(featherNew(fillPolygon(sz, pts, p.antiAlias)), g.mode, "Lasso");
+          rec({ type: "selectLasso", points: g.points.map((q) => ({ x: q.x, y: q.y })), mode: g.mode }, () => apply(featherNew(fillPolygon(sz, pts, p.antiAlias)), g.mode, "Lasso"));
           return;
         }
         case "wand": {

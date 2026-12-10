@@ -21,6 +21,8 @@ import SatinPage from "./SatinPage";
 import { ColorOverlayPage, GradientOverlayPage, PatternOverlayPage } from "./OverlayPages";
 import BlendIfSlider from "./BlendIfSlider";
 import StrokePage from "./StrokePage";
+import { presetsOf, useLibrary } from "../lib/presets/library";
+import SavePreset from "./SavePreset";
 import Label from "./Label";
 import { Button, Select, Slider } from "./controls";
 import { Icon } from "./icons";
@@ -321,6 +323,7 @@ const LayerStyleDialog = ({ layerName, initial, advanced, inGroup, initialPage =
     return toggleSingle(initial, initialPage, true);
   });
   const [preview, setPreview] = useState(true);
+  const savedStyles = presetsOf(useLibrary(), "layerStyle");
   const [strokeSel, setStrokeSel] = useState<number[]>([0]);
   // Adjustment layers have no pixels to style, so only Blending Options applies.
   const [pageId, setPageId] = useState<string>(advanced ? initialPage : "blending");
@@ -515,6 +518,36 @@ const LayerStyleDialog = ({ layerName, initial, advanced, inGroup, initialPage =
               Preview
             </label>
             <StyleSwatch draft={draft} />
+            {advanced && (
+              <div className="mt-1 flex flex-col gap-1.5 border-t border-[var(--border)] pt-2">
+                <select
+                  aria-label="Saved styles"
+                  title="Give the layer a style saved in the preset library"
+                  className="w-full cursor-pointer rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-1 text-[11px] text-[var(--text)] disabled:opacity-50"
+                  value=""
+                  disabled={savedStyles.length === 0}
+                  onChange={(e) => {
+                    const p = savedStyles.find((x) => x.id === e.target.value);
+                    // The layer's own opacity stays; the preset brings the blending options and effects.
+                    if (p) setDraft({ ...draft, layerStyle: structuredClone(p.data) });
+                  }}
+                >
+                  <option value="">{savedStyles.length ? "Apply a saved style…" : "No saved styles"}</option>
+                  {savedStyles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <SavePreset
+                  kind="layerStyle"
+                  data={draft.layerStyle}
+                  label="Save style…"
+                  disabled={!draft.layerStyle}
+                  disabledTitle="Switch on a style or change a blending option first"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>

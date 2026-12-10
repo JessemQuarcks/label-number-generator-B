@@ -92,7 +92,7 @@ const BORDER_STYLES = [
 const FITS = ["contain", "cover", "fill"] as const;
 const UNITS = ["mm", "cm"] as const;
 
-const normalizeBorder = (value: unknown, fallback: Border = DEFAULT_BORDER): Border => {
+export const normalizeBorder = (value: unknown, fallback: Border = DEFAULT_BORDER): Border => {
   if (!isRecord(value)) return { ...fallback };
   return {
     style: asEnum(value.style, BORDER_STYLES, fallback.style),
@@ -394,14 +394,14 @@ const normalizeFilterGallery = (value: Record<string, unknown>): FilterGallerySe
 const COLOR_MODEL_IDS = COLOR_MODELS.map((m) => m.model);
 
 /** Image ▸ Mode; undefined for the default (RGB, 8-bit), so older saves round-trip unchanged. */
-const normalizeColorMode = (value: unknown): ColorMode | undefined => {
+export const normalizeColorMode = (value: unknown): ColorMode | undefined => {
   if (!isRecord(value)) return undefined;
   const model = asEnum(value.model, COLOR_MODEL_IDS, "rgb");
   const depth = value.depth === 16 ? 16 : 8;
   return model === "rgb" && depth === 8 ? undefined : { model, depth };
 };
 
-const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
+export const normalizeFilterSettings = (value: unknown): FilterSettings | null => {
   if (!isRecord(value)) return null;
   if (typeof value.kind !== "string" || !(FILTER_KINDS as readonly string[]).includes(value.kind)) return null;
   const kind = value.kind as FilterSettings["kind"];
@@ -633,7 +633,7 @@ const normalizeSource = (value: unknown, depth: number): SmartObjectSource | nul
   };
 };
 
-const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
+export const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
   if (!isRecord(value)) return null;
   const type = asEnum(value.type, ["text", "number", "image", "shape", "raster", "adjustment", "smart"] as const, "text");
 
@@ -663,6 +663,7 @@ const normalizeElement = (value: unknown, depth = 0): LabelElement | null => {
     ...(value.flipX === true ? { flipX: true } : {}),
     ...(value.flipY === true ? { flipY: true } : {}),
     ...(value.lockAspect === true ? { lockAspect: true } : {}),
+    ...(typeof value.linkId === "string" && value.linkId ? { linkId: value.linkId.slice(0, 100) } : {}),
     ...(() => {
       const distort = normalizeDistort(value.distort);
       return distort ? { distort } : {};

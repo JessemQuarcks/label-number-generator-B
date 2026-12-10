@@ -104,6 +104,10 @@ export interface LayerListProps {
   onSmartFilterMove?: (elementId: string, filterId: string, toIndex: number) => void;
   /** Click the filter mask: Shift disables it, Ctrl/⌘ loads it as a selection. */
   onFilterMaskClick?: (elementId: string, event: React.MouseEvent) => void;
+  /** Linked layers: how many layers share each link id, so linked rows can say so. */
+  linkSizes?: ReadonlyMap<string, number>;
+  /** Click a row's link badge: go to the same layer on the next design. */
+  onStepLinked?: (elementId: string) => void;
 }
 
 /** Every blend mode, in Photoshop's groups. Built once: each row's menu shares it. */
@@ -253,6 +257,8 @@ const LayerList = ({
   onSmartFilterContextMenu,
   onSmartFilterMove,
   onFilterMaskClick,
+  linkSizes,
+  onStepLinked,
 }: LayerListProps) => {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filters, setFilters] = useState<ElementType[]>([]);
@@ -1019,6 +1025,21 @@ const LayerList = ({
                             onDoubleClick={() => setRenaming(el.id)}
                           >
                             {el.name}
+                          </button>
+                        )}
+                        {el.linkId && (linkSizes?.get(el.linkId) ?? 0) > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`${el.name} is linked to ${(linkSizes?.get(el.linkId) ?? 0) - 1} more — go to the next`}
+                            title={`Linked: the same layer on ${(linkSizes?.get(el.linkId) ?? 0) - 1} more ${(linkSizes?.get(el.linkId) ?? 0) === 2 ? "design" : "designs"} · click to go to the next`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStepLinked?.(el.id);
+                            }}
+                            className="flex h-[18px] shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--accent-soft)] px-1 text-[10px] font-medium leading-none text-[var(--accent)] hover:brightness-125"
+                          >
+                            <Icon name="link" size={10} />
+                            <span aria-hidden="true">{linkSizes?.get(el.linkId)}</span>
                           </button>
                         )}
                         {el.vectorMask && <Badge icon="vectorMask" title="Has a vector mask" label="has a vector mask" />}

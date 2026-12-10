@@ -94,6 +94,29 @@ describe("Timeline", () => {
     expect(t.items().map((i) => i.label)).toEqual(["Open", "Outer"]);
   });
 
+  it("an open group spans waits: everything until it closes is one step, and inner batches and extends join it", async () => {
+    const t = new Timeline("s0");
+    t.record("before", meta({ key: "a", gesture: 1 }));
+    const close = t.open("Action: Tidy");
+    t.record("1", meta({ key: "filter", label: "Gaussian Blur", gesture: 2 }));
+    await Promise.resolve();
+    t.batch("Fill", () => t.record("2", meta({ key: "fill", gesture: 3 })));
+    const mark = t.mark();
+    t.extend(mark, "Layer", () => t.record("3", meta({ key: "layer", gesture: 4 })));
+    close();
+    close();
+    expect(t.items().map((i) => i.label)).toEqual(["Open", "Edit", "Action: Tidy"]);
+    expect(t.current).toBe("3");
+    // Closed: the next edit is a step of its own, and undo takes the whole group back.
+    t.record("4", meta({ key: "a", gesture: 1 }));
+    expect(t.undoCount).toBe(3);
+    expect(t.moveTo(1)?.state).toBe("before");
+    // A group with nothing in it adds nothing.
+    const empty = t.open("Action: Nothing");
+    empty();
+    expect(t.items()).toHaveLength(4);
+  });
+
   it("extends a marked step when nothing happened since, and starts a new one when something did", () => {
     const t = new Timeline("s0");
     t.record("layer", meta({ key: "add:L", label: "New Layer", gesture: 1 }));

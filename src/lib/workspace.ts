@@ -24,7 +24,7 @@ import { DEFAULT_GUIDE_PREFS, normalizeGuidePrefs } from "./guides";
  */
 export const WORKSPACE_KEY = "label-number-generator:workspace:v1";
 
-export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths" | "history" | "character" | "navigator";
+export type PanelId = "layers" | "properties" | "brush" | "fonts" | "print" | "ai" | "paths" | "history" | "character" | "navigator" | "actions";
 export type DockSide = "left" | "right";
 
 export const PANEL_TITLES: Record<PanelId, string> = {
@@ -38,6 +38,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   history: "History",
   character: "Character",
   navigator: "Navigator",
+  actions: "Actions",
 };
 
 /**
@@ -388,7 +389,7 @@ export const DEFAULT_AI: AiPrefs = {
   negativePrompt: "",
 };
 
-export const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths", "history", "character", "navigator"];
+export const PANEL_IDS: PanelId[] = ["layers", "properties", "brush", "fonts", "print", "ai", "paths", "history", "character", "navigator", "actions"];
 
 /** Where a panel first floats: each a step down and right of the last, so none hides another. */
 const defaultFloat = (id: PanelId): FloatRect => {
@@ -423,8 +424,10 @@ export const defaultWorkspace = (): WorkspacePrefs => ({
     character: docked("character", "right", true, true),
     // Window ▸ Navigator: the whole label in miniature, to pan and zoom from.
     navigator: docked("navigator", "right"),
+    // Window ▸ Actions: record steps, and play them back on any document.
+    actions: docked("actions", "right", false),
   },
-  panelOrder: ["layers", "paths", "fonts", "navigator", "history", "properties", "character", "ai", "brush", "print"],
+  panelOrder: ["layers", "paths", "fonts", "navigator", "history", "properties", "character", "ai", "brush", "print", "actions"],
   activeTabs: {},
   flyout: null,
   layersPanel: { ...DEFAULT_LAYERS_PANEL },

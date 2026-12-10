@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 
 /**
@@ -39,8 +39,13 @@ export function lazyComponent<P extends object>(load: Loader<P>, fallback: React
   };
   const Deferred = lazy(() => fetch().then((component) => ({ default: component }))) as unknown as ComponentType<P>;
   const Wrapper = (props: P) => {
+    // Each instance keeps rendering the way it started. Switching an open
+    // dialog from the deferred component to the loaded one — when its code
+    // arrives mid-life — would mount a different element in its place and
+    // drop everything typed into it.
+    const [direct] = useState(() => loaded !== null);
     const Loaded = loaded;
-    if (Loaded) return <Loaded {...props} />;
+    if (direct && Loaded) return <Loaded {...props} />;
     return (
       <Suspense fallback={fallback}>
         <Deferred {...props} />

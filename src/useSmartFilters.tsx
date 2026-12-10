@@ -6,6 +6,7 @@
  * Kept out of App so App only wires it up; everything that changes the
  * design goes through useDesigns, so it is all undoable.
  */
+import type { ActionCommand } from "./lib/actions/model";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
@@ -108,6 +109,8 @@ export interface SmartFiltersDeps {
   colors?: { foreground: string; background: string };
   /** Image ▸ Mode: change the design's colour mode (to RGB, when the Filter Gallery needs it). */
   setColorMode?: (mode: ColorMode) => void;
+  /** Run an edit that is a recordable command (see lib/actions). Optional: without it, nothing is recorded. */
+  asCommand?: <T>(cmd: ActionCommand, fn: () => T) => T;
 }
 
 interface FilterSession {
@@ -220,14 +223,17 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     setLastFilter(s);
   };
 
-  /** Add a smart filter, or change the pixels — no dialog. */
-  const applyNow = async (el: LabelElement, s: FilterSettings) => {
+  /** An edit that is the command `cmd`, for recording actions. */
+  const rec = <T,>(cmd: ActionCommand, fn: () => T): T => (deps.asCommand ? deps.asCommand(cmd, fn) : fn());
+
+  /** Add a smart filter, or change the pixels — no dialog. True when the filter was applied. */
+  const applyNow = async (el: LabelElement, s: FilterSettings): Promise<boolean> => {
     remember(s);
     const target = filterTarget(el);
     if (target === "smart" && isSmartObject(el)) {
       // Filtering with a selection: the filter shows only there (a filter mask from it).
       const mask = !el.filterMask ? filterMaskFromSelection(el, selection) : null;
-      designs.updateElement(
+      rec({ type: "filter", settings: s }, () => designs.updateElement(
         el.id,
         (cur) =>
           isSmartObject(cur)
@@ -235,30 +241,55 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
             : null,
         `smart-filter-add:${Date.now()}`,
         filterLabel(s)
-      );
+      ));
       notify("info", `Added ${filterLabel(s)} as a smart filter on "${el.name}". Switch it off or edit it in the Layers panel.`);
-      return;
+      return true;
     }
     if (target === "pixels" && (el.type === "raster" || el.type === "image")) {
       setBusy(true);
       try {
         // In a worker, with its progress (and Cancel) in the indicator: the editor stays usable while it runs.
         const patch = await withActivity(filterLabel(s), el.name, (io) => filterLayerPixels(el, s, selection, io));
-        if (!patch) return notify("error", "Couldn't read this layer's pixels in this browser.");
+        if (!patch) {
+          notify("error", "Couldn't read this layer's pixels in this browser.");
+          return false;
+        }
         // The layer may have been edited, moved or deleted meanwhile: the result is of a picture that is no longer there.
         const now = designRef.current.elements.find((e) => e.id === el.id);
         if (!now || (now.type !== "raster" && now.type !== "image") || now.src !== el.src || now.x !== el.x || now.y !== el.y || now.width !== el.width || now.height !== el.height) {
-          return notify("info", `"${el.name}" changed while ${filterLabel(s)} was running, so the filter was not applied.`);
+          notify("info", `"${el.name}" changed while ${filterLabel(s)} was running, so the filter was not applied.`);
+          return false;
         }
-        designs.patchElement(el.id, patch as Partial<LabelElement>, filterLabel(s));
+        rec({ type: "filter", settings: s }, () => designs.patchElement(el.id, patch as Partial<LabelElement>, filterLabel(s)));
+        return true;
       } catch (error) {
         if (isCancelled(error)) notify("info", `${filterLabel(s)} cancelled — "${el.name}" is as it was.`);
         else notify("error", `${filterLabel(s)} failed: ${error instanceof Error ? error.message : "unknown error"}`);
+        return false;
       } finally {
         releaseLayerPixels();
         setBusy(false);
       }
     }
+    return false;
+  };
+
+  /**
+   * Playing an action: apply a recorded filter to `el` straight away, with
+   * no dialog. The reason it can't, in words, or null when it was applied.
+   */
+  const applyRecorded = async (el: LabelElement | null, settings: FilterSettings): Promise<string | null> => {
+    if (!el) return "it needs one selected layer";
+    const target = filterTarget(el);
+    if (target === "none") return `“${el.name}” has no pixels for ${filterLabel(settings)} to work on`;
+    if (target === "needsConversion") return `“${el.name}” is a ${el.type} layer — record Convert to Smart Object or Rasterize before the filter`;
+    if (settings.kind === "filterGallery") {
+      const avail = filterGalleryAvailability(colorMode);
+      if (!avail.ok) return avail.reason;
+    }
+    // Each run gets its own grain, as it does from the menu.
+    const s = "seed" in settings ? ({ ...settings, seed: newSeed() } as FilterSettings) : settings;
+    return (await applyNow(el, s)) ? null : `${filterLabel(settings)} didn’t apply`;
   };
 
   /**
@@ -691,7 +722,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
 
   const convertToSmartObject = () => {
     if (!selectedIds.length) return notify("info", "Select the layers to put in a smart object.");
-    const id = designs.convertSelectionToSmartObject(selectedIds);
+    const id = rec({ type: "convertToSmartObject" }, () => designs.convertSelectionToSmartObject(selectedIds));
     if (id) notify("info", "Converted to a smart object. The original layers are kept inside — Layer ▸ Smart Objects ▸ Edit Contents.");
   };
 
@@ -707,7 +738,7 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
         notify("error", "Couldn't rasterize in this browser.");
         return null;
       }
-      designs.replaceElement(el.id, raster, "rasterize");
+      rec({ type: "rasterize" }, () => designs.replaceElement(el.id, raster, "rasterize"));
       notify("info", `Rasterized "${el.name}" into a pixel layer.`);
       return raster;
     } finally {
@@ -1068,5 +1099,9 @@ export const useSmartFilters = (deps: SmartFiltersDeps) => {
     dialogs,
     dialogOpen: !!session || !!blending || !!prompt,
     busy,
+    /** Playing an action: a recorded filter, applied with no dialog. */
+    applyRecorded,
+    /** Playing an action: rasterize the selected layer, and wait for it. */
+    rasterize: (el: LabelElement | null) => rasterize(el),
   };
 };

@@ -594,3 +594,26 @@ body.panel-dragging * {
   background-size: 8px 8px;
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
 }
+
+/* Find and Replace's current match, or a linked layer just jumped to, on the canvas. */
+.find-highlight-ring {
+  fill: rgba(255, 196, 0, 0.16);
+  stroke: #f5a400;
+  animation: find-pulse 0.9s ease-in-out 3;
+}
+@keyframes find-pulse {
+  0%,
+  100% {
+    stroke-opacity: 1;
+    fill-opacity: 1;
+  }
+  50% {
+    stroke-opacity: 0.25;
+    fill-opacity: 0.2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-highlight-ring {
+    animation: none;
+  }
+}

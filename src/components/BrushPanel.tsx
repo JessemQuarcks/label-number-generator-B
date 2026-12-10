@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { BrushControl, BrushSettings } from "../lib/brush";
+import { presetsOf, useLibrary } from "../lib/presets/library";
+import SavePreset from "./SavePreset";
 import { BLEND_MODES, BRUSH_MAX, BRUSH_MIN, BRUSH_PRESETS, BRUSH_TIPS, DEFAULT_BRUSH } from "../lib/brush";
 import { Button, ColorInput, SegmentedControl, Select, Slider, Toggle } from "./controls";
 
@@ -27,11 +29,15 @@ const CONTROLS: { label: string; value: BrushControl }[] = [
 const BrushPanel = ({
   brush,
   onChange,
+  onManagePresets,
 }: {
   brush: BrushSettings;
   onChange: (patch: Partial<BrushSettings>) => void;
+  /** Open the preset library. */
+  onManagePresets?: () => void;
 }) => {
   const [section, setSection] = useState<Section>("tip");
+  const saved = presetsOf(useLibrary(), "brush");
   const pct = (label: string, key: keyof BrushSettings, min = 0, max = 100, suffix = "%", step = 1) => (
     <Slider
       label={label}
@@ -58,6 +64,24 @@ const BrushPanel = ({
                     {p.label}
                   </Button>
                 ))}
+              </div>
+              {saved.length > 0 && (
+                <div role="group" aria-label="Your brush presets" className="flex flex-wrap gap-1">
+                  {saved.map((p) => (
+                    // Like the built-in ones, a saved brush keeps the colours in use.
+                    <Button key={p.id} onClick={() => onChange(p.data)} title={p.group ? `${p.name} — ${p.group}` : p.name}>
+                      {p.name}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap items-start gap-1">
+                <SavePreset kind="brush" data={brush} label="Save brush as preset…" />
+                {onManagePresets && (
+                  <Button variant="ghost" onClick={onManagePresets} title="Rename, group, export and import presets">
+                    Preset library…
+                  </Button>
+                )}
               </div>
             </div>
             <Select label="Tip shape" value={brush.tip} options={BRUSH_TIPS} onChange={(tip) => onChange({ tip })} />

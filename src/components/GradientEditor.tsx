@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import type { Gradient, PatternKind, PatternSpec } from "../types";
 import { GRADIENT_PRESETS, gradientPreviewCss, PATTERNS, sampleGradient, sortedStops } from "../lib/gradients";
 import { rgbToHex } from "../lib/filterGraph";
+import { presetsOf, useLibrary } from "../lib/presets/library";
+import SavePreset from "./SavePreset";
 import { Button, ColorInput, Select, Slider, Toggle } from "./controls";
 
 /**
@@ -19,6 +21,7 @@ export const GradientEditor = ({
   label?: string;
 }) => {
   const stops = gradient.stops;
+  const saved = presetsOf(useLibrary(), "gradient");
   const [active, setActive] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
   const current = stops[Math.min(active, stops.length - 1)];
@@ -56,15 +59,21 @@ export const GradientEditor = ({
       <Select
         label={`${label} preset`}
         value=""
-        options={[{ label: "Choose a preset…", value: "" }, ...GRADIENT_PRESETS.map((p) => ({ label: p.label, value: p.key }))]}
+        options={[
+          { label: "Choose a preset…", value: "" },
+          ...GRADIENT_PRESETS.map((p) => ({ label: p.label, value: p.key })),
+          // The user's own, from the preset library.
+          ...saved.map((p) => ({ label: `★ ${p.name}`, value: p.id })),
+        ]}
         onChange={(key) => {
-          const p = GRADIENT_PRESETS.find((x) => x.key === key);
+          const p = GRADIENT_PRESETS.find((x) => x.key === key)?.gradient ?? saved.find((x) => x.id === key)?.data;
           if (p) {
-            onChange({ stops: p.gradient.stops.map((s) => ({ ...s })) });
+            onChange({ stops: p.stops.map((s) => ({ ...s })) });
             setActive(0);
           }
         }}
       />
+      <SavePreset kind="gradient" data={gradient} label={`Save ${label.toLowerCase()} as preset…`} />
       <div className="flex flex-col gap-1">
         <span className="text-[11px] font-medium text-[var(--text-dim)]">{label}</span>
         <div

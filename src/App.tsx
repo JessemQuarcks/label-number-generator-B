@@ -20,7 +20,8 @@ import { usePanelLayout } from "./components/usePanelLayout";
 import type { PanelChrome } from "./components/Dock";
 import { ContextMenu, MenuBar } from "./components/Menu";
 import type { ContextMenuState } from "./components/Menu";
-import { AppearanceDialog, ShortcutsDialog } from "./components/Dialogs";
+import { AppearanceDialog } from "./components/Dialogs";
+import ShortcutsDialog from "./components/ShortcutsDialog";
 import { ManageWorkspacesDialog, SaveWorkspaceDialog, WorkspaceSwitcher } from "./components/WorkspaceDialogs";
 import { useSavedWorkspaces } from "./lib/workspaces";
 import { DistractionFreeExit } from "./components/DistractionFree";
@@ -45,14 +46,25 @@ import { useFontsReady } from "./lib/useFontsReady";
 import { findMissingFonts, fontSignature } from "./lib/fontAvailability";
 import { FONT_OPTIONS } from "./lib/fonts";
 import type { ToolId } from "./lib/tools";
-import { familyForKey, familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, toolById, toolForKey } from "./lib/tools";
+import { familyOf, isSelectionTool, nextInFamily, TOOL_FAMILIES, TOOLS, toolById } from "./lib/tools";
+import { actionsFor, eventToBinding, getKeymap, useKeymap } from "./lib/shortcuts";
 import { useAi } from "./lib/ai/useAi";
 import { cameraRawAi } from "./lib/cameraRawAi";
 import { liquifyFaceFinder } from "./lib/liquifyAi";
 import type { ColorMode } from "./types";
 import { colorModeLabel, colorModeOf, convertColorMode, enabledGalleryFilters, galleryAllowed } from "./lib/colorMode";
 import { useModelManager } from "./lib/ai/useModelManager";
-import { AutosaveDialog, DataMergeDialog, ExportDialog, HomeSettingsDialog, LayerStyleDialog, MemoryDialog, ModelManagerDialog, NewProjectDialog } from "./components/lazy";
+import { AutosaveDialog, DataMergeDialog, ExportDialog, HomeSettingsDialog, LayerStyleDialog, MemoryDialog, ModelManagerDialog, FindReplaceDialog, NewProjectDialog, PresetLibraryDialog } from "./components/lazy";
+import LinkedLayerBar from "./components/LinkedLayerBar";
+import ActionsPanel from "./components/ActionsPanel";
+import type { ActionCommand, ActionDef, StepOp } from "./lib/actions/model";
+import { isUnsupported, layerTypeName, playable } from "./lib/actions/model";
+import { toSteps } from "./lib/actions/recorder";
+import { editPatches, resolveTarget, selectionFor } from "./lib/actions/apply";
+import { appendSteps, createAction } from "./lib/actions/store";
+import { newId } from "./lib/units";
+import type { ReplaceOutcome } from "./lib/findReplace";
+import { linkFamily, linkMatching, linkSizes as countLinks, setLinkPrefs, stepLinked, unlinkLayers, useLinkPrefs } from "./lib/linkedLayers";
 import type { LayerStyleDraft, LayerStylePage } from "./components/LayerStyleDialog";
 import { DEFAULT_GLOBAL_LIGHT, tidyStyle } from "./lib/layerStyle";
 import { useGenerative } from "./lib/ai/useGenerative";
@@ -215,6 +227,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     setSelection,
     selectAll,
     patchDesign,
+    editDesigns,
     updateDesign,
     setGuides,
     patchElement,
@@ -278,6 +291,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   /** The New project dialog, and the preset it opened on. */
   const [newProject, setNewProject] = useState<{ initial?: PresetChoice } | null>(null);
   const [homeSettings, setHomeSettings] = useState(false);
+  // Menus show the user's shortcuts, so they rebuild when the keymap changes (here or in another tab).
+  useKeymap();
 
   const [tool, setToolState] = useState<ToolId>("move");
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -293,6 +308,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   const [dialog, setDialog] = useState<
     | "appearance"
     | "shortcuts"
+    | "presets"
     | "describe"
     | { kind: "modify"; modify: ModifyKind }
     | { kind: "expand"; id: string }
@@ -342,11 +358,32 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   const scale = zoom === 0 ? fitScale : zoom;
   const selectedCount = selectedIds.length;
 
+  /** While an action plays, messages are collected for its report instead of flashing past. */
+  const playbackRef = useRef<{ notes: { tone: "info" | "error"; message: string }[] } | null>(null);
   const notify = useCallback((tone: "info" | "error", message: string) => {
+    if (playbackRef.current) {
+      playbackRef.current.notes.push({ tone, message });
+      return;
+    }
     setStatus({ tone, message });
     window.clearTimeout(statusTimer.current);
     statusTimer.current = window.setTimeout(() => setStatus(null), tone === "error" ? 6000 : 3500);
   }, []);
+
+  /* ---------------------------------------------------------------------
+   * Find and Replace, and linked layers
+   * ------------------------------------------------------------------ */
+
+  /** Find and Replace is a floating window, not a modal: the canvas stays live beside it. */
+  const [findOpen, setFindOpen] = useState(false);
+  /** The layer marked on the canvas: Find and Replace's current match… */
+  const [findMark, setFindMark] = useState<{ designId: string; elementId: string } | null>(null);
+  /** …or, for a moment, a linked layer just gone to. */
+  const [linkMark, setLinkMark] = useState<{ designId: string; elementId: string } | null>(null);
+  const linkMarkTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(linkMarkTimer.current), []);
+  const linkPrefs = useLinkPrefs();
+  const linkCounts = useMemo(() => countLinks(state.designs), [state.designs]);
 
   /* ---------------------------------------------------------------------
    * AI, pixel selection and generative editing
@@ -365,6 +402,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     notify,
     store: designs.selections,
     commit: designs.setSelectionOf,
+    asCommand: designs.asCommand,
   });
   const gen = useGenerative({
     design: activeDesign,
@@ -1106,17 +1144,29 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     patchElements(patches, key);
   };
 
+  /** An edit that is a recordable command: while recording an action, its step replays as `cmd`. */
+  const rec = designs.asCommand;
+
   const alignSelection = (alignment: Alignment, target = ws.alignTarget) => {
     const ref = alignReference(alignBoxes, target, activeDesign);
     if (!ref) return;
-    applyItemMoves(align(alignBoxes, alignment, ref), `align:${Date.now()}`);
+    rec({ type: "align", alignment, target }, () => applyItemMoves(align(alignBoxes, alignment, ref), `align:${Date.now()}`));
   };
 
   const distributeSelection = (direction: Distribution) => {
     const target = alignBoxes.length < 2 ? "canvas" : ws.alignTarget;
     const ref = alignReference(alignBoxes, target, activeDesign);
     if (!ref) return;
-    applyItemMoves(distribute(alignBoxes, direction, ref), `distribute:${Date.now()}`);
+    rec({ type: "distribute", direction }, () => applyItemMoves(distribute(alignBoxes, direction, ref), `distribute:${Date.now()}`));
+  };
+
+  /* ---------- layer order and copies, recordable ---------- */
+
+  const duplicateSelected = () => rec({ type: "duplicateLayers" }, () => duplicateElements(selectedIds));
+  const arrangeSelected = (to: "front" | "back") => rec({ type: "arrange", to }, () => arrangeElements(selectedIds, to));
+  const reorderSelected = (direction: 1 | -1) => {
+    const target = selected ?? selectedGroup;
+    if (target) rec({ type: "reorder", direction }, () => reorderElement(target.id, direction));
   };
 
   /* ---------------------------------------------------------------------
@@ -1154,10 +1204,10 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
 
   const groupSelected = () => {
     if (selectedIds.length === 0) return;
-    groupSelection(selectedIds);
+    rec({ type: "groupLayers" }, () => groupSelection(selectedIds));
     openProperties("group", "group");
   };
-  const ungroupSelected = () => ungroupSelection(selectedIds);
+  const ungroupSelected = () => rec({ type: "ungroupLayers" }, () => ungroupSelection(selectedIds));
 
   /**
    * The layer a stroke or fill made for itself, and its undo step: the
@@ -1302,6 +1352,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     newPixelLayer: () => newPixelLayer(true),
     notify,
     aiRemove: ai.can("remove") || ai.can("inpaint") ? () => void gen.remove() : null,
+    asCommand: designs.asCommand,
   });
 
   /** What a fill would land on, in words, for the Fill dialog. */
@@ -1323,10 +1374,12 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (!el) return notify("info", "Select one layer to mask.");
     const mask = await buildMask(el, kind, sel.hasSelection ? sel.selection : null);
     if (!mask) return notify("info", "Make a selection first.");
-    batch("Add Layer Mask", () => {
-      patchElement(el.id, { mask });
-      if (kind === "reveal-selection" || kind === "hide-selection") sel.deselect();
-    });
+    rec({ type: "addMask", mask: kind }, () =>
+      batch("Add Layer Mask", () => {
+        patchElement(el.id, { mask });
+        if (kind === "reveal-selection" || kind === "hide-selection") sel.deselect();
+      })
+    );
   };
 
   /** The Layers panel's mask button: from the selection if there is one, else reveal all. */
@@ -1341,7 +1394,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     const el = maskTargetLayer();
     if (!el?.mask) return;
     const mask = await invertMaskOf(el);
-    if (mask) patchElement(el.id, { mask }, "Invert Mask");
+    if (mask) rec({ type: "invertMask" }, () => patchElement(el.id, { mask }, "Invert Mask"));
   };
 
   const applyMask = async () => {
@@ -1349,14 +1402,14 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (el?.type !== "raster" || !el.mask) return;
     const src = await applyMaskToRaster(el);
     if (!src) return notify("error", "Couldn't apply the mask in this browser.");
-    patchElement(el.id, { src, mask: undefined } as Partial<LabelElement>, "Apply Layer Mask");
+    rec({ type: "applyMask" }, () => patchElement(el.id, { src, mask: undefined } as Partial<LabelElement>, "Apply Layer Mask"));
     setMaskTarget(null);
   };
 
   const deleteMask = () => {
     const el = maskTargetLayer();
     if (!el?.mask) return;
-    patchElement(el.id, { mask: undefined }, "Delete Layer Mask");
+    rec({ type: "deleteMask" }, () => patchElement(el.id, { mask: undefined }, "Delete Layer Mask"));
     setMaskTarget(null);
   };
 
@@ -1377,17 +1430,18 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (!el || !s) return notify("info", "Select one layer to delete pixels from.");
     if (el.type === "raster" && !maskLayer) {
       const src = await clearRasterPixels(el, s);
-      if (src) patchElement(el.id, { src } as Partial<LabelElement>, "Clear");
+      if (src) rec({ type: "clearPixels" }, () => patchElement(el.id, { src } as Partial<LabelElement>, "Clear"));
       return;
     }
-    patchElement(el.id, { mask: await hideSelectionInMask(el, s) }, "Clear");
+    const mask = await hideSelectionInMask(el, s);
+    rec({ type: "clearPixels" }, () => patchElement(el.id, { mask }, "Clear"));
   };
 
   const layerViaCopy = async () => {
     if (!sel.selection || !sel.hasSelection) return;
     const overrides = await copySelectedPixels(activeDesign, sel.selection, selectedCount === 1 ? selected : null, state.print.startNumber);
     if (!overrides) return notify("error", "Couldn't copy those pixels in this browser.");
-    if (!batch("Layer via Copy", () => addElement("image", overrides as Partial<LabelElement>))) notify("error", "This design has reached its layer limit.");
+    if (!rec({ type: "layerViaCopy" }, () => batch("Layer via Copy", () => addElement("image", overrides as Partial<LabelElement>)))) notify("error", "This design has reached its layer limit.");
   };
 
   /* ---------- path commands ---------- */
@@ -1663,6 +1717,69 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     setView("editor");
   };
 
+  /** Go to a layer on any design: open the design if need be, and select the layer. */
+  const goToLayer = (designId: string, elementId: string) => {
+    if (designId !== activeDesign.id) openProject(designId);
+    setSelection([elementId]);
+  };
+
+  /** One undo step that swaps in designs worked out beforehand (a replace, a link). */
+  const commitDesigns = (next: LabelDesign[], label: string, opts?: { localIds?: ReadonlySet<string>; sync?: boolean }) => {
+    const byId = new Map(next.map((d) => [d.id, d]));
+    return editDesigns((d) => byId.get(d.id) ?? d, `${label}:${Date.now()}`, label, opts);
+  };
+
+  const applyFindReplace = (outcome: ReplaceOutcome, label: string) => commitDesigns(outcome.designs, label, { localIds: outcome.localIds });
+
+  const isLinked = (el: LabelElement | null | undefined) => !!el?.linkId && (linkCounts.get(el.linkId) ?? 0) > 1;
+
+  /** The same layer on the next (or previous) design. */
+  const stepLinkedLayer = (direction: 1 | -1, fromId = selected?.id) => {
+    const next = fromId ? stepLinked(state.designs, activeDesign.id, fromId, direction) : null;
+    if (!next) {
+      notify("info", "This layer isn’t linked to a layer on another design. Layer ▸ Linked layers links it.");
+      return;
+    }
+    goToLayer(next.member.designId, next.member.elementId);
+    setLinkMark({ designId: next.member.designId, elementId: next.member.elementId });
+    window.clearTimeout(linkMarkTimer.current);
+    linkMarkTimer.current = window.setTimeout(() => setLinkMark(null), 3000);
+    notify("info", `“${next.member.elementName}” on “${next.member.designName}” — ${next.index + 1} of ${next.total} linked layers.`);
+  };
+
+  /** Link the selected layers — or every layer — with the same layer on the other designs. */
+  const linkLayers = (all: boolean) => {
+    if (isContentsDesign(activeDesign)) return notify("info", "Layers inside a smart object can’t be linked across designs.");
+    const ids = all ? null : designs.selectedElements.map((e) => e.id);
+    if (ids && ids.length === 0) return;
+    const out = linkMatching(state.designs, activeDesign.id, ids);
+    if (out.searched === 0) return notify("info", "There is no other design to link with yet.");
+    const missed = out.unmatched.length
+      ? ` No match for ${out.unmatched.slice(0, 3).map((n) => `“${n}”`).join(", ")}${out.unmatched.length > 3 ? ` and ${out.unmatched.length - 3} more` : ""}.`
+      : "";
+    if (out.linked === 0) {
+      return notify(
+        "info",
+        out.matched > 0
+          ? `Already linked.${missed}`
+          : `No layer of the same kind and name on the other designs.${all ? "" : missed} Layers are matched by name, so give them the same name first.`
+      );
+    }
+    commitDesigns(out.designs, "Link Layers", { sync: false });
+    notify(
+      "info",
+      `Linked ${out.matched} ${out.matched === 1 ? "layer" : "layers"} with ${out.linked} on other designs.${missed} ` +
+        (linkPrefs.sync ? "From now on an edit to one changes the others; what differs today is kept." : "Syncing is off, so edits stay local until it is switched on.")
+    );
+  };
+
+  const unlinkSelected = () => {
+    const ids = designs.selectedElements.filter((e) => e.linkId).map((e) => e.id);
+    if (ids.length === 0) return;
+    commitDesigns(unlinkLayers(state.designs, activeDesign.id, ids), "Unlink Layers", { sync: false });
+    notify("info", ids.length === 1 ? "Unlinked. This layer now changes on its own." : `Unlinked ${ids.length} layers.`);
+  };
+
   const createProject = (design: LabelDesign) => {
     if (state.designs.length >= MAX_DESIGNS) {
       notify("error", `You have ${MAX_DESIGNS} projects, the most this browser keeps. Delete one to make room.`);
@@ -1726,6 +1843,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     detectFaces: liquifyFaceFinder(ai),
     colors: { foreground: brush.color, background: brush.secondaryColor },
     setColorMode: (mode) => setColorMode(mode),
+    asCommand: designs.asCommand,
     settle: () => {
       if (transform) commitTransform();
       if (crop) commitCrop();
@@ -1737,12 +1855,12 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
    * and RGB brings its colour back. A mode the Filter Gallery can't run in
    * switches its smart filters off (they stay in the Layers panel).
    */
-  function setColorMode(mode: ColorMode) {
+  function setColorMode(mode: ColorMode, confirmed = false) {
     const cur = colorModeOf(activeDesign);
     if (cur.model === mode.model && cur.depth === mode.depth) return;
     const off = !galleryAllowed(mode) ? enabledGalleryFilters(activeDesign) : 0;
-    if (off && !window.confirm(`${colorModeLabel(mode)} can't run the Filter Gallery. ${off === 1 ? "Its smart filter" : `${off} Filter Gallery smart filters`} will be switched off — switch back to RGB or Grayscale to turn ${off === 1 ? "it" : "them"} on again. Continue?`)) return;
-    batch(colorModeLabel(mode), () => patchDesign(convertColorMode(activeDesign, mode)));
+    if (off && !confirmed && !window.confirm(`${colorModeLabel(mode)} can't run the Filter Gallery. ${off === 1 ? "Its smart filter" : `${off} Filter Gallery smart filters`} will be switched off — switch back to RGB or Grayscale to turn ${off === 1 ? "it" : "them"} on again. Continue?`)) return;
+    rec({ type: "colorMode", mode }, () => batch(colorModeLabel(mode), () => patchDesign(convertColorMode(activeDesign, mode))));
     notify("info", `Mode: ${colorModeLabel(mode)}.${mode.model === "grayscale" ? " The design shows and prints in grey; RGB Color brings the colour back." : ""}`);
   }
 
@@ -1775,6 +1893,277 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     if (next.length === designGuides.length) return notify("info", "Those guides are already there.");
     setGuides(next, "guide-shape");
     if (!ws.guides.showGuides) setGuidePrefs({ showGuides: true });
+  };
+
+  /* ---------------------------------------------------------------------
+   * Actions: recording and playing
+   * ------------------------------------------------------------------ */
+
+  /** Where the steps being recorded go: a new action, or the end of one already there. */
+  const recordTarget = useRef<{ kind: "new"; name: string } | { kind: "append"; id: string; name: string } | null>(null);
+  const [playing, setPlaying] = useState<{ name: string; step: number; total: number; label: string } | null>(null);
+  const stopRequested = useRef(false);
+
+  // Playing waits for the editor to show each step before the next: the
+  // commands read what is selected, and what is selected is the render's.
+  const [, setRenderTick] = useState(0);
+  const renderWaiters = useRef<(() => void)[]>([]);
+  useEffect(() => {
+    if (renderWaiters.current.length === 0) return;
+    const waiting = renderWaiters.current;
+    renderWaiters.current = [];
+    waiting.forEach((resolve) => resolve());
+  });
+  const nextRender = () =>
+    new Promise<void>((resolve) => {
+      renderWaiters.current.push(resolve);
+      setRenderTick((t) => t + 1);
+    });
+
+  const startRecording = (target: { kind: "new"; name: string } | { kind: "append"; id: string; name: string }) => {
+    if (playing) return;
+    recordTarget.current = target;
+    designs.startRecording();
+    notify("info", `Recording “${target.name}”. Work as usual — each step is listed in the Actions panel. Stop when you’re done.`);
+  };
+
+  /** Stop recording; `keep: false` throws the steps away. */
+  const stopRecording = (keep = true) => {
+    const items = designs.stopRecording();
+    const target = recordTarget.current;
+    recordTarget.current = null;
+    if (!keep || !target) {
+      notify("info", "Recording cancelled — nothing was saved.");
+      return;
+    }
+    const steps = toSteps(items);
+    if (steps.length === 0) {
+      notify("info", `Nothing was recorded, so “${target.name}” wasn’t ${target.kind === "new" ? "saved" : "changed"}.`);
+      return;
+    }
+    const result = target.kind === "new" ? createAction(target.name, steps) : appendSteps(target.id, steps);
+    const skipped = steps.filter(isUnsupported).length;
+    if (!result.ok) {
+      notify("error", result.message);
+      return;
+    }
+    notify(
+      skipped ? "error" : "info",
+      `Saved “${target.name}”: ${steps.length} ${steps.length === 1 ? "step" : "steps"}.` +
+        (skipped ? ` ${skipped} can’t be played back and ${skipped === 1 ? "is" : "are"} marked in the list — delete ${skipped === 1 ? "it" : "them"} or leave ${skipped === 1 ? "it" : "them"} off.` : "")
+    );
+  };
+
+  /** One command of a step, run through the same code as the menus. The reason it couldn't run, or null. */
+  const runCommand = async (c: ActionCommand): Promise<string | null> => {
+    const one = selectedCount === 1 ? selected : null;
+    const needsLayer = "it needs one selected layer";
+    const needsPixels = "it needs a pixel selection, and there is none";
+    switch (c.type) {
+      case "filter":
+        return smart.applyRecorded(one, c.settings);
+      case "fill":
+        return (await fills.run(c.settings)) ? null : "the fill didn’t apply";
+      case "selectAll":
+        sel.selectAll();
+        return null;
+      case "deselect":
+        sel.deselect();
+        return null;
+      case "invertSelection":
+        sel.invert();
+        return null;
+      case "reselect":
+        if (!sel.canReselect) return "there is no earlier selection to bring back";
+        sel.reselect();
+        return null;
+      case "modifySelection":
+        if (!sel.hasSelection) return needsPixels;
+        sel.modify(c.modify, c.amount);
+        return null;
+      case "selectShape":
+        await sel.handleGesture({ kind: c.shape, rect: c.rect, mode: c.mode });
+        return null;
+      case "selectLasso":
+        await sel.handleGesture({ kind: "lasso", points: c.points, mode: c.mode });
+        return null;
+      case "addMask":
+        if (!one) return needsLayer;
+        if ((c.mask === "reveal-selection" || c.mask === "hide-selection") && !sel.hasSelection) return needsPixels;
+        await addMask(c.mask);
+        return null;
+      case "invertMask":
+      case "applyMask":
+      case "deleteMask":
+        if (!one) return needsLayer;
+        if (!one.mask) return `“${one.name}” has no layer mask`;
+        if (c.type === "applyMask" && one.type !== "raster") return `only pixel layers can have their mask applied, and “${one.name}” is a ${layerTypeName(one.type)} layer`;
+        if (c.type === "invertMask") await invertMask();
+        else if (c.type === "applyMask") await applyMask();
+        else deleteMask();
+        return null;
+      case "clearPixels":
+        if (!one) return needsLayer;
+        if (!sel.hasSelection) return needsPixels;
+        await clearSelectedPixels();
+        return null;
+      case "layerViaCopy":
+        if (!sel.hasSelection) return needsPixels;
+        await layerViaCopy();
+        return null;
+      case "rasterize":
+        if (!one) return needsLayer;
+        if (one.type === "image" || one.type === "raster") return null;
+        return (await smart.rasterize(one)) ? null : `“${one.name}” couldn’t be rasterized`;
+      case "convertToSmartObject":
+        if (selectedIds.length === 0) return "it needs selected layers";
+        smart.commands.convertToSmartObject();
+        return null;
+      case "duplicateLayers":
+        if (selectedIds.length === 0) return "it needs selected layers";
+        duplicateSelected();
+        return null;
+      case "groupLayers":
+        if (selectedIds.length === 0) return "it needs selected layers";
+        groupSelected();
+        return null;
+      case "ungroupLayers":
+        if (!selectedGroup) return "it needs a selected group";
+        ungroupSelected();
+        return null;
+      case "arrange":
+        if (selectedIds.length === 0) return "it needs selected layers";
+        arrangeSelected(c.to);
+        return null;
+      case "reorder":
+        if (!selected && !selectedGroup) return "it needs a selected layer";
+        reorderSelected(c.direction);
+        return null;
+      case "align":
+        if (selectedIds.length === 0) return "it needs selected layers";
+        alignSelection(c.alignment, c.target);
+        return null;
+      case "distribute":
+        if (selectedIds.length < 2) return "it needs at least two selected layers";
+        distributeSelection(c.direction);
+        return null;
+      case "colorMode":
+        setColorMode(c.mode, true);
+        return null;
+    }
+  };
+
+  /** One op of a step on the document showing now. The reason it couldn't, or null. */
+  const runOp = async (op: StepOp): Promise<string | null> => {
+    const design = activeDesign;
+    switch (op.op) {
+      case "command":
+        return runCommand(op.command);
+      case "editLayers": {
+        const ids = resolveTarget(design, selectedIds, op.target);
+        if (!ids.ok) return ids.error;
+        const patches = editPatches(design, ids.value, op);
+        if (!patches.ok) return patches.error;
+        patchElements(patches.value, `action:${Date.now()}`);
+        return null;
+      }
+      case "addLayer":
+        return addElement(op.element.type, structuredClone(op.element) as Partial<LabelElement>) ? null : "this design has reached its layer limit";
+      case "deleteLayers": {
+        const ids = resolveTarget(design, selectedIds, op.target);
+        if (!ids.ok) return ids.error;
+        deleteElements(ids.value);
+        return null;
+      }
+      case "selectLayers": {
+        const ids = selectionFor(design, op);
+        if (!ids.ok) return ids.error;
+        setSelection(ids.value);
+        return null;
+      }
+      case "setDocument":
+        patchDesign(op.patch);
+        return null;
+      case "addGuides":
+        setGuides([...designGuides, ...op.guides.map((g) => ({ ...g, id: newId() }))], `action-guides:${Date.now()}`);
+        return null;
+      case "clearGuides":
+        if (designGuides.length) setGuides([], `action-guides:${Date.now()}`);
+        return null;
+      case "unsupported":
+        return op.reason;
+    }
+  };
+  /** The steps recorded so far, for the Actions panel to show as they come. */
+  const liveSteps = useMemo(() => (designs.recording ? toSteps(designs.recorded) : []), [designs.recording, designs.recorded]);
+
+  /** The newest render's runOp: what is selected changes as the steps play. */
+  const runOpRef = useRef(runOp);
+  runOpRef.current = runOp;
+
+  /**
+   * Play an action on the document showing now: every step that is switched
+   * on, in order, through the same code as doing it by hand — as one undo
+   * step. If a step can't apply, playing stops and what it had done is
+   * undone, so a document is never left half done.
+   */
+  const playAction = async (action: ActionDef) => {
+    if (playing || designs.recording) return;
+    const steps = action.steps.filter(playable);
+    if (steps.length === 0) {
+      notify("info", `“${action.name}” has no steps switched on.`);
+      return;
+    }
+    if (transform) commitTransform();
+    if (crop) commitCrop();
+    const before = designs.mark();
+    stopRequested.current = false;
+    playbackRef.current = { notes: [] };
+    const end = designs.beginGroup(`Action: ${action.name}`);
+    let failure: { index: number; label: string; error: string } | null = null;
+    let done = 0;
+    try {
+      for (const [index, step] of steps.entries()) {
+        if (stopRequested.current) break;
+        setPlaying({ name: action.name, step: index + 1, total: steps.length, label: step.label });
+        await nextRender();
+        for (const op of step.ops) {
+          const notes = playbackRef.current;
+          if (notes) notes.notes = [];
+          let error: string | null;
+          try {
+            error = await runOpRef.current(op);
+          } catch (e) {
+            error = e instanceof Error ? e.message : "something went wrong";
+          }
+          error ??= playbackRef.current?.notes.find((n) => n.tone === "error")?.message ?? null;
+          if (error) {
+            failure = { index, label: step.label, error };
+            break;
+          }
+          await nextRender();
+        }
+        if (failure) break;
+        done++;
+      }
+    } finally {
+      end();
+      playbackRef.current = null;
+      setPlaying(null);
+    }
+    const changed = designs.mark() !== before;
+    if (failure) {
+      if (changed) designs.undo();
+      notify(
+        "error",
+        `“${action.name}” stopped at step ${failure.index + 1}, “${failure.label}”: ${failure.error.replace(/\.$/, "")}. ` +
+          (changed ? "The steps before it were undone, so the document is as it was." : "Nothing was changed.")
+      );
+    } else if (done < steps.length) {
+      notify("info", `Stopped “${action.name}” after ${done} of ${steps.length} steps. Undo takes back what it did.`);
+    } else {
+      notify("info", changed ? `Played “${action.name}” (${done} ${done === 1 ? "step" : "steps"}). Undo takes it all back in one step.` : `Played “${action.name}” — it changed nothing here.`);
+    }
   };
 
   const cmd: MenuCommands = {
@@ -1819,7 +2208,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     // Undo during Free Transform throws the transform away first.
     undo: () => (transform ? cancelTransform() : undo()),
     redo: () => (transform ? cancelTransform() : redo()),
-    duplicate: () => duplicateElements(selectedIds),
+    duplicate: duplicateSelected,
     deleteSelection,
     selectAll,
     deselect: () => setSelection([]),
@@ -1848,8 +2237,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
       setToolDefaults("shape", { kind: shapeKind });
       setTool("shape");
     },
-    arrange: (to) => arrangeElements(selectedIds, to),
-    reorder: (direction) => (selected || selectedGroup) && reorderElement((selected ?? selectedGroup)!.id, direction),
+    arrange: arrangeSelected,
+    reorder: reorderSelected,
     align: (a) => alignSelection(a),
     alignToLabel: (a) => alignSelection(a, "canvas"),
     distribute: distributeSelection,
@@ -1904,6 +2293,12 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     newWorkspace: () => setDialog("newWorkspace"),
     manageWorkspaces: () => setDialog("manageWorkspaces"),
     shortcuts: () => setDialog("shortcuts"),
+    presetLibrary: () => setDialog("presets"),
+    findReplace: () => setFindOpen(true),
+    linkMatching: linkLayers,
+    unlinkLayers: unlinkSelected,
+    stepLinked: (direction) => stepLinkedLayer(direction),
+    setLinkSync: setLinkPrefs,
     memory: openMemory,
     clearHistory: purgeHistory,
     setTool,
@@ -1986,6 +2381,12 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     aiCan: ai.can,
     maskTarget: maskLayer?.id ?? null,
     hasActivePath: !!paths.active,
+    link: {
+      sync: linkPrefs.sync,
+      geometry: linkPrefs.geometry,
+      selectedLinked: designs.selectedElements.some(isLinked),
+      otherDesigns: documents.length > 1 && !isContentsDesign(activeDesign),
+    },
     transform: transform
       ? { mode: transform.mode, canWarp: canWarp(transform), warpStyle: transform.warp?.style ?? null }
       : null,
@@ -2051,12 +2452,17 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (event: KeyboardEvent) => {
-    if (dialog || newProject || homeSettings || smart.dialogOpen) return; // the dialog owns the keyboard
-    // On Home, only "open a file" means anything; editor shortcuts would act on a hidden design.
+    if (dialog || newProject || homeSettings || smart.dialogOpen || playing) return; // the dialog (or a playing action) owns the keyboard
+    const binding = eventToBinding(event);
+    // On Home, only the actions marked for Home (opening a file) mean anything;
+    // editor shortcuts would act on a hidden design.
     if (viewRef.current === "home") {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
-        event.preventDefault();
-        importRef.current?.click();
+      if (!binding || isTypingTarget(event.target)) return;
+      for (const action of actionsFor(getKeymap(), binding, { selectionTool: false, home: true })) {
+        if (runShortcut(action.id)) {
+          event.preventDefault();
+          return;
+        }
       }
       return;
     }
@@ -2069,7 +2475,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key;
 
-    // Free Transform owns Enter (apply), Esc (cancel) and undo while it runs.
+    // Free Transform owns Enter (apply), Esc (cancel) and Delete while it runs.
     if (transform && !mod) {
       if (key === "Enter") {
         event.preventDefault();
@@ -2083,84 +2489,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
       }
       if (key === "Delete" || key === "Backspace") return;
     }
-
-    if (mod) {
-      const lower = key.toLowerCase();
-      const handled = (() => {
-        // Rulers and guides, as in Photoshop: Ctrl+R rulers, Ctrl+; guides,
-        // Ctrl+Alt+; lock guides, Ctrl+Shift+; snap to guides.
-        if (event.code === "KeyR" && !event.altKey && !event.shiftKey) return cmd.toggleRulers(), true;
-        // Ctrl+Backspace (⌘+Delete): fill with the background colour; Shift keeps transparency.
-        if (key === "Backspace" && !event.altKey) return void fills.quickFill("background", event.shiftKey), true;
-        // View ▸ Grid (Ctrl+', as in Photoshop; G is the Paint Bucket).
-        if (event.code === "Quote" || key === "'") return setShowGrid((g) => !g), true;
-        if (event.code === "Semicolon" || key === ";") {
-          if (event.altKey) cmd.toggleLockGuides();
-          else if (event.shiftKey) cmd.toggleSnapGuides();
-          else cmd.toggleGuides();
-          return true;
-        }
-        // Ctrl+T, as in every design app. Browsers keep Ctrl+T for a new tab
-        // in an ordinary window, so Ctrl+Alt+T (Photopea's choice) works too.
-        if (event.code === "KeyT" && !event.shiftKey) return startTransform("free"), true;
-        // Filter ▸ Last Filter (Ctrl+Alt+F; plain Ctrl+F stays the browser's Find).
-        if (event.code === "KeyF" && event.altKey) return cmd.lastFilter(), true;
-        // Filter ▸ Camera Raw Filter (Shift+Ctrl+A, as in Photoshop).
-        if (event.code === "KeyA" && event.shiftKey && !event.altKey) return cmd.filter("cameraRaw"), true;
-        // Filter ▸ Liquify (Shift+Ctrl+X) and Filter ▸ Vanishing Point (Alt+Ctrl+V), as in Photoshop.
-        if (event.code === "KeyX" && event.shiftKey && !event.altKey) return cmd.filter("liquify"), true;
-        if (event.code === "KeyV" && event.altKey && !event.shiftKey) return cmd.filter("vanishingPoint"), true;
-        if (transform && (lower === "z" || lower === "y")) return cancelTransform(), true;
-        // Ctrl+Enter: the active path as a selection, as in Photoshop.
-        if (key === "Enter" && paths.active) return loadPathSelection(paths.active.target, event.shiftKey ? "add" : event.altKey ? "subtract" : "new"), true;
-        if (lower === "z" && event.shiftKey) return redo(), true;
-        if (lower === "z") return undo(), true;
-        if (lower === "y") return redo(), true;
-        if (lower === "p") return void handlePrint(), true;
-        // Ctrl+S saves the project to a file (not the browser's "save this web page").
-        if (lower === "s" && !event.shiftKey && !event.altKey) return saveProject(), true;
-        if (lower === "e" && event.shiftKey && !event.altKey) return openExport(), true;
-        if (lower === "o") return importRef.current?.click(), true;
-        // Pixel selection. Ctrl+A / Ctrl+D act on pixels while a selection
-        // tool is active (as in Photoshop) and on layers otherwise.
-        if (event.code === "KeyR" && event.altKey) return void sel.openRefine(), true;
-        if (lower === "d" && event.shiftKey) return sel.reselect(), true;
-        if (lower === "i" && event.shiftKey) return sel.invert(), true;
-        if (lower === "j") return void layerViaCopy(), true;
-        if (lower === "a" && isSelectionTool(tool)) return sel.selectAll(), true;
-        if (lower === "d" && isSelectionTool(tool)) return sel.deselect(), true;
-        if (lower === "a") return selectAll(), true;
-        if (lower === "d") return selectedCount > 0 && duplicateElements(selectedIds), true;
-        if (lower === "g" && event.shiftKey) return ungroupSelected(), true;
-        if (lower === "g") return groupSelected(), true;
-        if (key === "0") return setZoom(0), true;
-        if (key === "1") return zoomTo(1), true;
-        if (key === "=" || key === "+") return stepZoom(1), true;
-        if (key === "-") return stepZoom(-1), true;
-        if (event.code === "BracketRight" && selectedCount > 0) {
-          if (event.shiftKey) arrangeElements(selectedIds, "front");
-          else if (selected) reorderElement(selected.id, 1);
-          return true;
-        }
-        if (event.code === "BracketLeft" && selectedCount > 0) {
-          if (event.shiftKey) arrangeElements(selectedIds, "back");
-          else if (selected) reorderElement(selected.id, -1);
-          return true;
-        }
-        return false;
-      })();
-      if (handled) event.preventDefault();
-      return;
-    }
-    // Alt+Backspace (⌥+Delete): fill with the foreground colour; Shift keeps transparency.
-    if (event.altKey && key === "Backspace") {
-      event.preventDefault();
-      void fills.quickFill("foreground", event.shiftKey);
-      return;
-    }
-    if (event.altKey) return;
-
-    if (key === "Escape") {
+    // Esc and Enter are fixed keys (see FIXED_SHORTCUTS): they can't be rebound.
+    if (key === "Escape" && !mod) {
       if (contextMenu) setContextMenu(null);
       else if (sel.refine) sel.closeRefine(false);
       else if (ai.job) ai.cancel();
@@ -2169,87 +2499,204 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
       else setSelection([]);
       return;
     }
-    if (key === "Enter" && crop) {
+    if (key === "Enter" && !mod && crop) {
       event.preventDefault();
       commitCrop();
       return;
     }
-    // Edit ▸ Fill…: Shift+F5, or Shift+Backspace.
-    if (event.shiftKey && (key === "F5" || key === "Backspace")) {
-      event.preventDefault();
-      openFill();
-      return;
+
+    if (!binding) return;
+    // Everything else goes through the keymap, which the user can change in
+    // Keyboard shortcuts. Several actions may share keys in different
+    // contexts (Ctrl+A with or without a selection tool); the first that
+    // applies takes the key.
+    for (const action of actionsFor(getKeymap(), binding, { selectionTool: isSelectionTool(tool) })) {
+      if (event.repeat && !action.repeat) {
+        event.preventDefault();
+        return;
+      }
+      if (runShortcut(action.id)) {
+        event.preventDefault();
+        return;
+      }
     }
-    if ((key === "Delete" || key === "Backspace") && sel.hasSelection) {
-      // With pixels selected, Delete works on pixels, never on whole layers.
-      event.preventDefault();
-      void clearSelectedPixels();
-      return;
+  };
+
+  /** Run a keyboard action. False when it doesn't apply right now, so the next action on the same keys can. */
+  const runShortcut = (id: string): boolean => {
+    const bracket = (dir: 1 | -1, hardness: boolean): boolean => {
+      if (tool === "quick-select" || tool === "remove") {
+        if (hardness) return false;
+        const field = tool === "remove" ? "removeSize" : "size";
+        const current = ws.toolDefaults.select[field];
+        const next = Math.min(100, Math.max(0.2, Math.round(current * (dir > 0 ? 1.25 : 0.8) * 10) / 10));
+        setToolDefaults("select", { [field]: next });
+        return true;
+      }
+      if (tool === "brush" || tool === "eraser" || tool === "clone-stamp" || tool === "spot-heal") {
+        if (hardness) setBrush({ hardness: Math.min(Math.max(brush.hardness + dir * 25, 0), 100) });
+        else setBrush({ size: stepBrushSize(brush.size, dir) });
+        return true;
+      }
+      return false;
+    };
+    const reorder = (dir: 1 | -1) => {
+      if (selectedCount === 0) return false;
+      if (selected) reorderSelected(dir);
+      return true;
+    };
+    const arrange = (to: "front" | "back") => {
+      if (selectedCount === 0) return false;
+      arrangeSelected(to);
+      return true;
+    };
+    const pathSelection = (mode: "new" | "add" | "subtract") => {
+      if (!paths.active) return false;
+      loadPathSelection(paths.active.target, mode);
+      return true;
+    };
+    const run = (fn: () => unknown) => (fn(), true);
+
+    if (id.startsWith("toolCycle.") || id.startsWith("tool.")) {
+      const cycle = id.startsWith("toolCycle.");
+      const name = id.slice(id.indexOf(".") + 1);
+      const family = TOOL_FAMILIES.find((f) => f.id === name);
+      if (family) {
+        const current = familyOf(tool)?.id === family.id ? tool : familyTools[family.id] ?? family.tools[0];
+        setTool(cycle ? nextInFamily(current) : current);
+        return true;
+      }
+      if (name === "nextShape") {
+        const next = nextShape(ws.toolDefaults.shape.kind);
+        setToolDefaults("shape", { kind: next });
+        setTool("shape");
+        notify("info", `Shape tool: ${shapeLabel(next)}`);
+        return true;
+      }
+      const def = TOOLS.find((t) => t.id === name);
+      if (!def) return false;
+      setTool(def.id);
+      return true;
     }
-    if ((key === "Delete" || key === "Backspace") && selectedCount > 0) {
-      event.preventDefault();
-      deleteSelection();
-      return;
+
+    switch (id) {
+      case "file.import":
+        return run(() => importRef.current?.click());
+      case "file.save":
+        return run(saveProject);
+      case "file.export":
+        return run(openExport);
+      case "file.print":
+        return run(() => void handlePrint());
+      // While transforming, undo and redo leave the transform instead.
+      case "edit.undo":
+        return run(transform ? cancelTransform : undo);
+      case "edit.redo":
+        return run(transform ? cancelTransform : redo);
+      case "edit.duplicate":
+        return run(() => selectedCount > 0 && duplicateSelected());
+      case "edit.selectAllLayers":
+        return run(selectAll);
+      case "edit.delete":
+        // With pixels selected, Delete works on pixels, never on whole layers.
+        if (sel.hasSelection) return run(() => void clearSelectedPixels());
+        if (selectedCount > 0) return run(deleteSelection);
+        return false;
+      case "edit.transform":
+        return run(() => startTransform("free"));
+      case "edit.fill":
+        return run(() => openFill());
+      case "edit.fillForeground":
+        return run(() => void fills.quickFill("foreground", false));
+      case "edit.fillForegroundPreserve":
+        return run(() => void fills.quickFill("foreground", true));
+      case "edit.fillBackground":
+        return run(() => void fills.quickFill("background", false));
+      case "edit.fillBackgroundPreserve":
+        return run(() => void fills.quickFill("background", true));
+      case "edit.findReplace":
+        return run(() => setFindOpen(true));
+      case "layer.nextLinked":
+        return selected && isLinked(selected) ? run(() => stepLinkedLayer(1)) : false;
+      case "layer.prevLinked":
+        return selected && isLinked(selected) ? run(() => stepLinkedLayer(-1)) : false;
+      case "edit.swapColors":
+        return run(() => setBrush({ color: brush.secondaryColor, secondaryColor: brush.color }));
+      case "edit.defaultColors":
+        return run(() => setBrush({ color: "#000000", secondaryColor: "#ffffff" }));
+      case "select.all":
+        return run(sel.selectAll);
+      case "select.deselect":
+        return run(sel.deselect);
+      case "select.reselect":
+        return run(sel.reselect);
+      case "select.inverse":
+        return run(sel.invert);
+      case "select.refine":
+        return run(() => void sel.openRefine());
+      case "select.feather":
+        return run(() => sel.hasSelection && setDialog({ kind: "modify", modify: "feather" }));
+      case "select.fromPath":
+        return pathSelection("new");
+      case "select.addPath":
+        return pathSelection("add");
+      case "select.subtractPath":
+        return pathSelection("subtract");
+      case "layer.viaCopy":
+        return run(() => void layerViaCopy());
+      case "layer.group":
+        return run(groupSelected);
+      case "layer.ungroup":
+        return run(ungroupSelected);
+      case "layer.forward":
+        return reorder(1);
+      case "layer.backward":
+        return reorder(-1);
+      case "layer.front":
+        return arrange("front");
+      case "layer.back":
+        return arrange("back");
+      case "filter.last":
+        return run(cmd.lastFilter);
+      case "filter.cameraRaw":
+        return run(() => cmd.filter("cameraRaw"));
+      case "filter.liquify":
+        return run(() => cmd.filter("liquify"));
+      case "filter.vanishingPoint":
+        return run(() => cmd.filter("vanishingPoint"));
+      case "view.zoomIn":
+        return run(() => stepZoom(1));
+      case "view.zoomOut":
+        return run(() => stepZoom(-1));
+      case "view.fit":
+        return run(() => setZoom(0));
+      case "view.actualSize":
+        return run(() => zoomTo(1));
+      case "view.grid":
+        return run(() => setShowGrid((g) => !g));
+      case "view.rulers":
+        return run(cmd.toggleRulers);
+      case "view.guides":
+        return run(cmd.toggleGuides);
+      case "view.lockGuides":
+        return run(cmd.toggleLockGuides);
+      case "view.snapGuides":
+        return run(cmd.toggleSnapGuides);
+      case "view.focus":
+        return run(() => updateWs((p) => ({ focusMode: !p.focusMode })));
+      case "brush.smaller":
+        return bracket(-1, false);
+      case "brush.larger":
+        return bracket(1, false);
+      case "brush.softer":
+        return bracket(-1, true);
+      case "brush.harder":
+        return bracket(1, true);
+      case "help.shortcuts":
+        return run(() => setDialog("shortcuts"));
+      default:
+        return false;
     }
-    if (key === "F6" && event.shiftKey) {
-      event.preventDefault();
-      if (sel.hasSelection) setDialog({ kind: "modify", modify: "feather" });
-      return;
-    }
-    if (key === "?") return setDialog("shortcuts");
-    // Brush size and hardness: [ and ], with Shift for hardness.
-    const bracket =
-      event.code === "BracketRight" || key === "]" || key === "}"
-        ? 1
-        : event.code === "BracketLeft" || key === "[" || key === "{"
-          ? -1
-          : 0;
-    if ((tool === "quick-select" || tool === "remove") && bracket) {
-      const field = tool === "remove" ? "removeSize" : "size";
-      const current = ws.toolDefaults.select[field];
-      const next = Math.min(100, Math.max(0.2, Math.round(current * (bracket > 0 ? 1.25 : 0.8) * 10) / 10));
-      setToolDefaults("select", { [field]: next });
-      return;
-    }
-    if ((tool === "brush" || tool === "eraser" || tool === "clone-stamp" || tool === "spot-heal") && bracket) {
-      const dir = bracket as 1 | -1;
-      if (event.shiftKey) setBrush({ hardness: Math.min(Math.max(brush.hardness + dir * 25, 0), 100) });
-      else setBrush({ size: stepBrushSize(brush.size, dir) });
-      return;
-    }
-    if (event.repeat) return;
-    // M, L and W pick a tool family's current tool; with Shift they cycle it.
-    const family = familyForKey(key);
-    if (family) {
-      const current = familyOf(tool)?.id === family.id ? tool : familyTools[family.id] ?? family.tools[0];
-      setTool(event.shiftKey ? nextInFamily(current) : current);
-      return;
-    }
-    // Shift+U cycles the Shape tool through its shapes.
-    if (event.shiftKey && key.toLowerCase() === "u") {
-      const next = nextShape(ws.toolDefaults.shape.kind);
-      setToolDefaults("shape", { kind: next });
-      setTool("shape");
-      notify("info", `Shape tool: ${shapeLabel(next)}`);
-      return;
-    }
-    if (key.toLowerCase() === "x" && !event.shiftKey) {
-      setBrush({ color: brush.secondaryColor, secondaryColor: brush.color });
-      return;
-    }
-    if (key.toLowerCase() === "d" && !event.shiftKey) {
-      setBrush({ color: "#000000", secondaryColor: "#ffffff" });
-      return;
-    }
-    const toolKey = toolForKey(key);
-    if (toolKey) {
-      setTool(toolKey);
-      return;
-    }
-    if (key === "f") updateWs((p) => ({ focusMode: !p.focusMode }));
-    else if (key === "0") setZoom(0);
-    else if (key === "+" || key === "=") stepZoom(1);
-    else if (key === "-") stepZoom(-1);
   };
 
   useEffect(() => {
@@ -2385,6 +2832,27 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
   const panelBody = (id: PanelId): PanelChrome => {
     const p = ws.panels[id];
     switch (id) {
+      case "actions":
+        return {
+          id,
+          collapsed: p.collapsed,
+          subtitle: designs.recording ? "recording" : playing ? "playing" : undefined,
+          content: (
+            <ActionsPanel
+              recording={
+                designs.recording && recordTarget.current
+                  ? { name: recordTarget.current.name, appendTo: recordTarget.current.kind === "append" ? recordTarget.current.id : null, steps: liveSteps }
+                  : null
+              }
+              playing={!!playing}
+              onRecordNew={(name) => startRecording({ kind: "new", name })}
+              onRecordMore={(aid, name) => startRecording({ kind: "append", id: aid, name })}
+              onStopRecording={stopRecording}
+              onPlay={(action) => void playAction(action)}
+              onSaveFile={download}
+            />
+          ),
+        };
       case "layers":
         return {
           id,
@@ -2395,6 +2863,8 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
               groups={activeDesign.groups ?? []}
               design={activeDesign}
               previewNumber={state.print.startNumber}
+              linkSizes={linkCounts}
+              onStepLinked={(eid) => stepLinkedLayer(1, eid)}
               options={ws.layersPanel}
               onOptions={(patch) => updateWs((w) => ({ layersPanel: { ...w.layersPanel, ...patch } }))}
               onOpacity={(eid, opacity) => patchElement(eid, { opacity: opacity === 100 ? undefined : opacity })}
@@ -2489,7 +2959,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
               onDeleteElement={deleteElement}
               onDuplicateElement={duplicateElement}
               onReorderElement={reorderElement}
-              onArrange={(to) => arrangeElements(selectedIds, to)}
+              onArrange={arrangeSelected}
               align={alignProps}
               onReplaceImage={(eid) => openPlaceDialog(eid)}
               onStartCrop={startCrop}
@@ -2521,7 +2991,7 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
         return {
           id,
           collapsed: p.collapsed,
-          content: <BrushPanel brush={brush} onChange={setBrush} />,
+          content: <BrushPanel brush={brush} onChange={setBrush} onManagePresets={() => setDialog("presets")} />,
         };
       case "paths":
         return {
@@ -3058,6 +3528,10 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
               <Canvas
                 design={smart.applyPreview(canvasDesign)}
                 previewNumber={state.print.startNumber}
+                highlightId={
+                  (findOpen && findMark?.designId === activeDesign.id ? findMark.elementId : null) ??
+                  (linkMark?.designId === activeDesign.id ? linkMark.elementId : null)
+                }
                 selectedIds={selectedIds}
                 scale={scale}
                 showGrid={showGrid}
@@ -3135,6 +3609,42 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
                   onApply={(output) => void finishRefine(output)}
                 />
               )}
+              {designs.recording && recordTarget.current && (
+                <div
+                  role="status"
+                  aria-label="Recording an action"
+                  className="pointer-events-auto absolute left-3 top-3 z-30 flex items-center gap-1.5 rounded-[10px] border border-[var(--danger)] bg-[var(--surface)] py-1 pl-2.5 pr-1 shadow-2xl"
+                >
+                  <span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-[var(--danger)]" />
+                  <span className="text-[11px] font-medium text-[var(--text)]">
+                    Recording “{recordTarget.current.name}” · {liveSteps.length} {liveSteps.length === 1 ? "step" : "steps"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => stopRecording(true)}
+                    className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-[var(--accent)] px-2 text-[11px] font-medium text-[var(--accent-text)] hover:brightness-110"
+                  >
+                    <Icon name="stop" size={9} /> Stop
+                  </button>
+                </div>
+              )}
+              {selectedCount === 1 && selected && isLinked(selected) && !transform && !crop && (() => {
+                const family = linkFamily(state.designs, selected.linkId);
+                const at = family.findIndex((m) => m.designId === activeDesign.id && m.elementId === selected.id);
+                return (
+                  <LinkedLayerBar
+                    index={Math.max(at, 0)}
+                    total={family.length}
+                    designName={activeDesign.name}
+                    sync={linkPrefs.sync}
+                    geometry={linkPrefs.geometry}
+                    onStep={stepLinkedLayer}
+                    onSync={(sync) => setLinkPrefs({ sync })}
+                    onGeometry={(geometry) => setLinkPrefs({ geometry })}
+                    onUnlink={unlinkSelected}
+                  />
+                );
+              })()}
               {!sel.refine && (
                 <TaskBar
                   ai={ai}
@@ -3208,6 +3718,10 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
             designs={documents}
             prefs={home.prefs}
             onPrefs={(next) => home.update(next)}
+            onShortcuts={() => {
+              setHomeSettings(false);
+              setDialog("shortcuts");
+            }}
             onClose={() => setHomeSettings(false)}
           />
         )}
@@ -3251,10 +3765,43 @@ function App({ autosaveDisk }: { /** Where autosaves go; left out, the build's o
             onWorkspace={updateWs}
             onTogglePanel={togglePanel}
             onReset={resetWorkspace}
+            onShortcuts={() => setDialog("shortcuts")}
             onClose={() => setDialog(null)}
           />
         )}
         {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+        {playing && (
+          // Playing: the editor waits, so nothing done meanwhile lands in the middle of the action.
+          <div className="fixed inset-0 z-[90] flex items-start justify-center bg-black/10 pt-24" onPointerDown={(e) => e.preventDefault()}>
+            <div role="dialog" aria-label="Playing an action" className="flex min-w-[18rem] flex-col gap-2 rounded-[var(--radius)] border border-[var(--border-strong)] bg-[var(--surface)] p-3 shadow-2xl">
+              <span className="flex items-center gap-2 text-[12px] font-semibold text-[var(--text)]">
+                <span aria-hidden="true" className="ai-spinner" />
+                Playing “{playing.name}”
+              </span>
+              <span role="status" className="text-[11px] text-[var(--text-dim)]">
+                Step {playing.step} of {playing.total}: {playing.label}
+              </span>
+              <div className="h-1 overflow-hidden rounded-full bg-[var(--surface-3)]">
+                <div className="h-full bg-[var(--accent)] transition-[width]" style={{ width: `${(playing.step / playing.total) * 100}%` }} />
+              </div>
+              <span className="flex justify-end">
+                <Button onClick={() => (stopRequested.current = true)}>Stop after this step</Button>
+              </span>
+            </div>
+          </div>
+        )}
+        {findOpen && view === "editor" && (
+          <FindReplaceDialog
+            designs={state.designs}
+            activeId={activeDesign.id}
+            print={state.print}
+            onJump={goToLayer}
+            onHighlight={setFindMark}
+            onApply={applyFindReplace}
+            onClose={() => setFindOpen(false)}
+          />
+        )}
+        {dialog === "presets" && <PresetLibraryDialog onClose={() => setDialog(null)} onSaveFile={download} />}
         {typeof dialog === "object" &&
           dialog?.kind === "newGuide" &&
           (() => {
